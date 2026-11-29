@@ -1508,8 +1508,12 @@
     "keep",
     "quiet",
     "quiet_seconds",
+    "rehearse",
+    "release_branch",
+    "releases",
     "secrets",
     "source",
+    "steps",
     "to_dict"
    ],
    "init": [
@@ -1517,7 +1521,11 @@
     "environment",
     "keep",
     "quiet",
-    "source"
+    "rehearse",
+    "release_branch",
+    "releases",
+    "source",
+    "steps"
    ],
    "methods": {
     "from_dict": [
@@ -10965,10 +10973,12 @@
    "attrs": [
     "key",
     "name",
+    "records",
     "url"
    ],
    "init": [
     "name",
+    "records",
     "url"
    ],
    "methods": {}
@@ -11304,65 +11314,38 @@
   },
   "Step": {
    "attrs": [
-    "cargo",
+    "branch",
+    "builder",
     "command",
-    "env",
-    "hosts",
-    "images",
-    "inputs",
-    "kind",
+    "from_dict",
     "name",
-    "outputs",
-    "phase",
-    "publish",
+    "push",
+    "records",
+    "secrets",
+    "source",
     "timeout",
-    "to_dict",
-    "uses_cargo"
+    "timeout_seconds",
+    "to_dict"
    ],
    "init": [
-    "env",
-    "hosts",
-    "inputs",
+    "branch",
+    "builder",
+    "command",
     "name",
-    "outputs",
+    "push",
+    "records",
+    "secrets",
+    "source",
     "timeout"
    ],
    "methods": {
-    "command": [
-     "argv",
-     "cargo",
-     "env",
-     "hosts",
-     "inputs",
-     "name",
-     "outputs",
-     "timeout"
-    ],
-    "images": [
-     "branch",
-     "components",
-     "composition",
-     "name",
-     "platforms",
-     "repository",
-     "timeout"
-    ],
-    "publish": [
-     "argv",
-     "cargo",
-     "env",
-     "hosts",
-     "inputs",
-     "name",
-     "outputs",
-     "timeout"
+    "from_dict": [
+     "value"
     ],
     "to_dict": []
    },
    "returns": {
-    "command": "CommandStep",
-    "images": "ImagesStep",
-    "publish": "PublishStep"
+    "from_dict": "Step"
    }
   },
   "StorageProbe": {
@@ -15326,6 +15309,13 @@
    "cache-budget-invalid",
    "cache-over-budget",
    "cancelled",
+   "candidate-rehearsal-failed",
+   "candidate-release-failed",
+   "candidate-release-not-pinned",
+   "candidate-step-failed",
+   "candidate-step-push-rejected",
+   "candidate-step-timeout",
+   "candidate-step-unrecorded-change",
    "chart-artifact-changed",
    "chart-empty",
    "chart-invalid",
@@ -15760,6 +15750,10 @@
    "missing-precondition",
    "namespace-not-found",
    "network-not-granted",
+   "nix-prebuilt-missing",
+   "nix-rehearsal-timeout",
+   "nix-rehearsal-undeclared",
+   "nix-rehearsal-unreachable",
    "no-execution-recorded",
    "no-op-content-mismatch",
    "no-previous-release",
@@ -17169,6 +17163,9 @@
    "Ssh": {
     "class": "Ssh"
    },
+   "Step": {
+    "class": "Step"
+   },
    "Tag": {
     "class": "Tag"
    },
@@ -18067,6 +18064,8 @@
   "piceli.gitops",
   "piceli.gitops.alarms",
   "piceli.gitops.canary",
+  "piceli.gitops.candidate_releases",
+  "piceli.gitops.candidate_steps",
   "piceli.gitops.candidates",
   "piceli.gitops.config",
   "piceli.gitops.controller",
@@ -18100,6 +18099,7 @@
   "piceli.infra.builder_service",
   "piceli.infra.builders",
   "piceli.infra.builds",
+  "piceli.infra.candidate_step_runner",
   "piceli.infra.cluster",
   "piceli.infra.cluster_builds",
   "piceli.infra.cluster_init",
@@ -18135,6 +18135,7 @@
   "piceli.infra.promote",
   "piceli.infra.promotion",
   "piceli.infra.provenance",
+  "piceli.infra.records",
   "piceli.infra.remote_builds",
   "piceli.infra.render",
   "piceli.infra.sources",
@@ -18410,5 +18411,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.98.0"
+ "version": "0.99.0"
 }

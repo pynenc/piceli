@@ -477,21 +477,25 @@ from piceli.infra import BuildHost, DevBuilds, DevProfile
 from piceli.train import CargoCheck, CargoTests, Impact, Step, Train
 
 builds = DevBuilds(
-    node=None,                             # no in-cluster runs
+    node=None,  # no in-cluster runs
     image="ghcr.io/pynenc/piceli-builder@sha256:<digest>",
-    hosts=[BuildHost.docker("server", context="ssh://me@server.example.ts.net", slots=3)],
+    hosts=[
+        BuildHost.docker("server", context="ssh://me@server.example.ts.net", slots=3)
+    ],
     profiles=[DevProfile("rust", tools=["cargo"], prefetch="cargo")],
 )
 
 train = Train(
     "shop",
     builds=builds,
-    hosts=["server", "local"],           # the server first, the laptop next
-    local_slots=1,                       # the laptop runs one command at a time
+    hosts=["server", "local"],  # the server first, the laptop next
+    local_slots=1,  # the laptop runs one command at a time
     steps=[
         CargoCheck(),
         CargoTests(select=Impact(dev_targets=True)),
-        Step.command("fitness", [sys.executable, "scripts/fitness.py"], hosts=["local"]),
+        Step.command(
+            "fitness", [sys.executable, "scripts/fitness.py"], hosts=["local"]
+        ),
         Step.command(
             "stack",
             ["scripts/build_stack.sh"],
@@ -1008,7 +1012,11 @@ The UI shows the same document, live: `piceli ui serve --trains` (and
 ```python
 from piceli.infra import Otlp
 
-train = Train("shop", steps=[...], telemetry=Otlp("http://localhost:4318", protocol="http/protobuf"))
+train = Train(
+    "shop",
+    steps=[...],
+    telemetry=Otlp("http://localhost:4318", protocol="http/protobuf"),
+)
 ```
 
 Each run is one trace, sent over OTLP/HTTP to `/v1/traces` and `/v1/logs`
@@ -1079,7 +1087,9 @@ train = Train(
     steps=[...],
     notify=[
         Notify.desktop(),
-        Notify.webhook(url_env="SHOP_TRAIN_HOOK", headers_env={"Authorization": "SHOP_HOOK_TOKEN"}),
+        Notify.webhook(
+            url_env="SHOP_TRAIN_HOOK", headers_env={"Authorization": "SHOP_HOOK_TOKEN"}
+        ),
         Notify.command(["scripts/train_done.sh"], when="failure"),
     ],
 )

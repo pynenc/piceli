@@ -289,8 +289,14 @@ cluster's Tailscale tailnet instead (0.19.0):
 ```python
 from piceli.envs import Access
 
-Environment("main", namespace="shop-main", pipeline=pipeline, cluster=my_cluster,
-            follow={shop: "main"}, access=Access(tailnet=True, hostname="shop-{env}-{service}"))
+Environment(
+    "main",
+    namespace="shop-main",
+    pipeline=pipeline,
+    cluster=my_cluster,
+    follow={shop: "main"},
+    access=Access(tailnet=True, hostname="shop-{env}-{service}"),
+)
 # branch environments: Environment.per_branch(..., access=Access(tailnet=True))
 ```
 

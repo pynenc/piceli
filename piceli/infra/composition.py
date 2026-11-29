@@ -135,6 +135,20 @@ class Composition:
                     f"{env.name!r} does not follow it (candidate-source-unknown; "
                     f"it follows {', '.join(followed)})"
                 )
+        if candidate is not None and any(
+            getattr(candidate, what, None) for what in ("releases", "rehearse")
+        ):  # 0.99.0: prebuilt and rehearsed releases
+            from piceli.gitops.candidate_releases import check_declared
+
+            why = check_declared(candidate, self)
+            if why is not None:
+                raise _invalid(why)
+        if candidate is not None and getattr(candidate, "steps", None):  # 0.99.0
+            from piceli.gitops.candidate_steps import check_declared as steps_declared
+
+            why = steps_declared(candidate, self)
+            if why is not None:
+                raise _invalid(why)
         spaces = [item.namespace for item in named]
         if len(set(spaces)) != len(spaces):
             raise _invalid("two environments share a namespace")
@@ -156,6 +170,10 @@ class Composition:
         for source in declared:
             if sources.get(source.key, source).url != source.url:
                 raise _invalid(f"two sources are named {source.key!r}")
+            if sources.get(source.key, source).records != source.records:
+                raise _invalid(
+                    f"source {source.key!r} is declared with different records"
+                )
             sources[source.key] = source
         for item in self.environments:
             if not item.sources:
@@ -300,9 +318,7 @@ class Composition:
             "schema": COMPOSITION_SCHEMA,
             "name": self.name,
             "cluster": None if self.cluster is None else _cluster_dict(self.cluster),
-            "sources": [
-                {"name": source.key, "url": source.url} for source in self.sources
-            ],
+            "sources": [_source_dict(source) for source in self.sources],
             "components": [_component_dict(item) for item in self.components],
             "environments": [
                 _env_dict(item, self.cluster) for item in self.environments
@@ -341,8 +357,7 @@ class Composition:
             )
         try:
             sources = {
-                item["name"]: Source(item["url"], name=item["name"])
-                for item in value.get("sources") or ()
+                item["name"]: source_from(item) for item in value.get("sources") or ()
             }
             components = {
                 item["name"]: _component_from(item, sources)
@@ -559,6 +574,23 @@ def _env_from(
             **common,
         )
     return Environment(item["name"], stopped=item.get("stopped") is True, **common)
+
+
+def _source_dict(source: Source) -> dict[str, Any]:
+    """A source as plain data; ``records`` (0.99.0) only when declared, so
+    other compositions (and their hashes) are unchanged."""
+    return {
+        "name": source.key,
+        "url": source.url,
+        **({"records": list(source.records)} if source.records else {}),
+    }
+
+
+def source_from(item: Mapping[str, Any]) -> Source:
+    """Read :func:`_source_dict` back (0.99.0: with its ``records``)."""
+    return Source(
+        item["url"], name=item["name"], records=tuple(item.get("records") or ())
+    )
 
 
 def _component_dict(item: Component) -> dict[str, Any]:

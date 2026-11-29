@@ -86,10 +86,12 @@ environments = [
 ]
 ```
 
-- `Source(url, name=None)`: a Git repository; its name defaults to the
-  repository name of the URL. Never put credentials in the URL: every source
-  is fetched with **one** Git Secret (`--credentials-secret` of `gitops
-  enable`, and the build Job's `piceli-build-git`).
+- `Source(url, name=None, records=())`: a Git repository; its name defaults
+  to the repository name of the URL. Never put credentials in the URL: every
+  source is fetched with **one** Git Secret (`--credentials-secret` of
+  `gitops enable`, and the build Job's `piceli-build-git`). `records`
+  (0.99.0): paths whose pushes start no run, see
+  {ref}`records-only-commits`.
 - `Component(name, source=…, settings={…})`: the contract is the
   `[component.<name>]` table of the source's `piceli.toml` **at the commit
   the environment deploys**, so a contract change ships with the code.
@@ -232,6 +234,44 @@ hosts (another architecture cross-compiles: a Rust build with `cargo
 zigbuild`), and pushes one OCI index per image over them; with one platform
 it pushes that platform's image alone, as before.
 
+(records-only-commits)=
+
+### Records-only commits (0.99.0)
+
+Some pushes change only records: release signatures, build records and
+the like. They change nothing an environment runs, yet each one used to
+start a full run. Declare those paths on the source:
+
+```python
+hosts = Source(
+    "https://git.example.org/org/hosts.git",
+    records=["config/release-signatures/**", "config/build-record.json"],
+)
+```
+
+- Each entry is a glob of repository paths, relative to the repository
+  root (no leading `/`, no `..`). `*` matches within one path segment,
+  `**` any number of segments (`config/**` is everything below `config`),
+  and a pattern ending in `/` is a directory.
+- When a followed branch moves forward (the old head is in the history of
+  the new one) and **every** changed path matches, the move starts no run.
+  The controller logs `ENV: push SOURCE/BRANCH touches records only (N
+  files); no run`.
+- Anything else still runs as before: a push that also changes another
+  path, a forced push, the first sight of a branch, a tag, a `sync`, a push
+  to another source in the same poll, or a Git error while comparing.
+- The commit counts as verified as the commit the environment last ran (its
+  base), so a promotion gate (`Promotion`, {ref}`promotion-gate`) accepts
+  it without a new run.
+- In a composition that follows its own repository, a `Source` with the
+  repository's URL gives its `records` to that repository too. A
+  records-only push still reloads the composition module; it only starts no
+  run.
+
+**Caution.** A path that the composition module, a build or a component
+reads at run time is not a record: a change to it would not be deployed
+until the next real push.
+
 ### Status
 
 The status (`piceli gitops status --json`, ConfigMap `piceli-gitops-status`,
@@ -239,9 +279,11 @@ schema `piceli.gitops-status.v1`) gains, for a composition controller:
 
 - `sources.<name>`: `url`, `refs` (`{"refs/heads/main": sha,
   "refs/tags/v1.0.0": sha}`, the followed ones) and `last_poll`
-  (`error`, a code, when the last `ls-remote` failed);
+  (`error`, a code, when the last `ls-remote` failed); `records` when the
+  source declares them (0.99.0);
 - `envs.<env>.revision`: `{source: sha}`, `refs`: `{source: ref}`, and
-  `last_sync`: when it last finished deploying;
+  `last_sync`: when it last finished deploying; `records_only_last`
+  (0.99.0): the last records-only push, `{source, commit, base, files}`;
 - `envs.<env>.components.<name>`: `source`, `commit`, `digest` (the image's
   manifest digest), `source_digest` (the build cache key), `image`, `state`
   (`building`, `rolling`, `synced`, `unchanged`, `failed`), `health` and

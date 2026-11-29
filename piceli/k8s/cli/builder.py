@@ -163,6 +163,13 @@ def serve(
         declared, host, publish or [], publish_only, image
     )
     publisher = _publisher(publish or [], dev, chosen) if publish else None
+    # 0.99.0: the rehearsals its own composition declares, and how it reads
+    # their hosts' status (SSH, with this machine's keys).
+    rehearsals, host_status = (
+        _rehearsals(declared, [cluster, *publish]) if publish else ({}, None)
+    )
+    # 0.99.0: the candidate steps its own composition declares.
+    candidate_steps = _candidate_steps(declared, [cluster, *(publish or [])])
     registry = declared.registry
     cli = ContainerCli(chosen) if chosen.kind == "docker" else None
     try:
@@ -314,6 +321,9 @@ def serve(
             version_file=version_file.expanduser().absolute() if version_file else None,
             image_pinned=image is not None,
             switch_image=switch_image if images and cli is not None else None,
+            rehearsals=rehearsals,
+            host_status=host_status,
+            candidate_steps=candidate_steps,
         )
         try:
             _serve(
@@ -983,6 +993,44 @@ def _publisher(refs: list[str], dev: Any, chosen: Any) -> Any:
         )
     except (DevError, InfraError) as error:
         reject(error.code, str(error))
+
+
+def _rehearsals(declared: Any, refs: list[str]) -> tuple[dict[str, Any], Any]:
+    """0.99.0: ``{release: NixHost}`` of the ``Candidate(rehearse=...)`` the
+    loaded cluster's controller declares, found among the values of the
+    ``--cluster`` and ``--publish`` modules, and the reader of their hosts'
+    status (:func:`piceli.infra.builder_serve.host_status_reader`)."""
+    from piceli.app.render import load_module
+    from piceli.infra.builder_serve import host_status_reader, rehearsal_hosts
+
+    values: list[Any] = []
+    for ref in refs:
+        try:
+            module = load_module(ref.rpartition(":")[0] or ref, Path.cwd())
+        except Exception:  # already loaded once: a failure refused before
+            continue
+        values += list(vars(module).values())
+    return rehearsal_hosts(declared, values), host_status_reader(values)
+
+
+def _candidate_steps(declared: Any, refs: list[str]) -> dict[str, Any]:
+    """0.99.0: ``{name: HostStep}`` of the ``Candidate(steps=...)`` the
+    loaded cluster's controller declares, each with its source as the
+    ``--cluster`` and ``--publish`` modules declare it."""
+    from piceli.infra.candidate_step_runner import host_steps
+
+    if not getattr(getattr(declared.controller, "candidate", None), "steps", ()):
+        return {}  # nothing to load
+    from piceli.app.render import load_module
+
+    values: list[Any] = []
+    for ref in refs:
+        try:
+            module = load_module(ref.rpartition(":")[0] or ref, Path.cwd())
+        except Exception:  # already loaded once: a failure refused before
+            continue
+        values += list(vars(module).values())
+    return host_steps(declared, values)
 
 
 def register(root: typer.Typer) -> None:

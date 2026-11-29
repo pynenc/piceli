@@ -66,11 +66,15 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.98
+## What's new in 0.99
 
-- **Scheduling values for named workloads**: `HelmChart(scheduling=["web"])`
-  places only those workloads and their storage probe; a DaemonSet that
-  runs on every node keeps its own scheduling.
+- **Records-only commits**: `Source(records=["config/signatures/**"])`. A
+  push that changes only those paths starts no run, and counts as verified
+  through its parent's run.
+- **Candidates that hold the whole release**: `Candidate(steps=..., releases=...,
+  rehearse=...)` runs steps that commit release records, prebuilds the
+  NixReleases into the cache, and rehearses them on a canary host. The tag
+  release then only moves a pointer.
 
 ## Web UI
 

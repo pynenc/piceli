@@ -25,9 +25,7 @@ MANIFESTS = Path(__file__).parent / "manifests"
 
 
 def build(ctx):
-    objects = load_all(
-        module_name="", module_path="", folder_path=str(MANIFESTS)
-    )
+    objects = load_all(module_name="", module_path="", folder_path=str(MANIFESTS))
     return DeploymentComposition((component_from_objects("app", objects),))
 ```
 

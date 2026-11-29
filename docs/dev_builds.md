@@ -102,14 +102,14 @@ at all:
 ```python
 from piceli.infra import BuildHost, DevBuilds, DevProfile
 
-dev=DevBuilds(
-    node="builder-1",                      # or None: no in-cluster runs
+dev = DevBuilds(
+    node="builder-1",  # or None: no in-cluster runs
     image="ghcr.io/pynenc/piceli-builder@sha256:<digest>",
     hosts=[
         BuildHost.docker("laptop", slots=2, memory="7Gi"),
         BuildHost.docker("mini", context="ssh://me@mini.example.ts.net", slots=3),
-        BuildHost.cluster("builder-1"),    # the in-cluster builder, last
-        BuildHost.native("macos"),         # macOS-only builds, no container
+        BuildHost.cluster("builder-1"),  # the in-cluster builder, last
+        BuildHost.native("macos"),  # macOS-only builds, no container
     ],
     profiles=[DevProfile("rust", tools=["cargo"], prefetch="cargo")],
 )
@@ -192,8 +192,10 @@ with the engine's CLI, locally or over `ssh://`), on a native host
 `health.json` in its `state_dir`. The policy is per host:
 
 ```python
-BuildHost.docker("mini", context="ssh://me@mini", quarantine_after=3, quarantine_window="12h")
-BuildHost.native("macos", quarantine_after=None)   # never quarantined
+BuildHost.docker(
+    "mini", context="ssh://me@mini", quarantine_after=3, quarantine_window="12h"
+)
+BuildHost.native("macos", quarantine_after=None)  # never quarantined
 ```
 
 The in-cluster builder node's health is the GitOps controller's: see
@@ -235,7 +237,11 @@ own `rust-toolchain.toml`.
 ```python
 DevProfile(
     "web",
-    toolchains={"node": "shop/.nvmrc", "wasm-bindgen": "shop/Cargo.lock", "binaryen": "123"},
+    toolchains={
+        "node": "shop/.nvmrc",
+        "wasm-bindgen": "shop/Cargo.lock",
+        "binaryen": "123",
+    },
 )
 ```
 

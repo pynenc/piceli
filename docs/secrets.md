@@ -349,8 +349,9 @@ kustomize:
 
 ```python
 turn = app.secret("turn", {"turnserver.conf": ctx.secret("turn_conf")}, versioned=True)
-app.deployment("relay", image=ctx.image("relay"),
-               volumes={"/etc/turn": SecretVolume(turn)})
+app.deployment(
+    "relay", image=ctx.image("relay"), volumes={"/etc/turn": SecretVolume(turn)}
+)
 ```
 
 - The Secret is named `turn-<hash>`. The hash is 10 characters of a digest

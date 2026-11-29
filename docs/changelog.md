@@ -4,6 +4,41 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.99.0
+
+### Records-only commits start no run (ops#119)
+
+- `Source(records=["config/signatures/**", ...])` names paths that change
+  no environment's run (`*` stays within one path segment; `**` crosses
+  segments). A followed branch that moves by a fast-forward touching only
+  those paths starts no run. The log says so, and the environment keeps its
+  revision. A force-push, a first sight or a Git error runs as before.
+- Such a commit counts as verified through the commit whose run it follows
+  (`via` in the record of passed commits): `Promotion` and `piceli promote`
+  accept it, and the plan names that run. Candidates skip it.
+
+### A release candidate holds the whole release (ops#119)
+
+- `Candidate(steps=[Step(...)])`: once the copies are done, each step runs
+  its command on a build host, in a checkout of the release source. It gets
+  the candidate's record (`PICELI_CANDIDATE_FILE`) and its secrets. Piceli
+  commits the files it changed and pushes them with that host's own Git
+  write credential. Only paths that match the step's `records` and the
+  source's records are allowed. The command comes from the build host's
+  own composition, never from the controller.
+- `Candidate(releases=[web_release])`: when the head of `release_branch`
+  pins the candidate's commit in `flake.lock`, Piceli prebuilds the release
+  (closure signed and pushed to the cache, manifest uploaded, no pointer).
+  `ready` waits for every prebuild. A later tag at that commit is a
+  pointer-only publish: the build host checks the prebuilt closure and
+  writes the tag's manifest and pointer, and builds nothing.
+- `Candidate(rehearse=[canary_release])`: the build host points a canary
+  host (one that follows `Branch(...)`) at the prebuilt closure. It then
+  reads the host's status over SSH until the deploy and its checks passed,
+  failed or timed out. `ready` waits for it; a failure is
+  `candidate-rehearsal-failed`, with the host's reason.
+- `piceli gitops candidate list` shows each step, release and rehearsal.
+
 ## Version 0.98.0
 
 ### Scheduling values for named workloads (ops#118)

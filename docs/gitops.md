@@ -546,12 +546,14 @@ When the cluster's own builder node is down, or a laptop or a Mac mini
 builds faster, the controller can hand its builds to build hosts:
 
 ```python
-controller=Controller(on="node-a", builds=("hosts", "cluster"), host_wait="30m"),
-dev=DevBuilds(
-    node=None,
-    image="ghcr.io/pynenc/piceli-builder@sha256:<digest>",
-    hosts=[BuildHost.docker("laptop", memory="7Gi")],
-),
+controller = (Controller(on="node-a", builds=("hosts", "cluster"), host_wait="30m"),)
+dev = (
+    DevBuilds(
+        node=None,
+        image="ghcr.io/pynenc/piceli-builder@sha256:<digest>",
+        hosts=[BuildHost.docker("laptop", memory="7Gi")],
+    ),
+)
 ```
 
 - `builds=("hosts",)`: the controller never runs a build Job. It publishes
@@ -1095,14 +1097,20 @@ cluster = Cluster(
     api="https://10.0.0.1:6443",
     credentials="my-cluster",
     nodes=[
-        Node("node-a", arch="amd64", roles=["controller"],
-             target="ssh://root@10.0.0.1?runtime=k3s-containerd"),
-        Node("node-b", arch="arm64",
-             target="ssh://ops@10.0.0.2?runtime=containerd"),
+        Node(
+            "node-a",
+            arch="amd64",
+            roles=["controller"],
+            target="ssh://root@10.0.0.1?runtime=k3s-containerd",
+        ),
+        Node("node-b", arch="arm64", target="ssh://ops@10.0.0.2?runtime=containerd"),
     ],
     controller=Controller(on="node-a", builds=("hosts",), delivery="nodes"),
-    dev=DevBuilds(node=None, image="ghcr.io/pynenc/piceli-builder@sha256:<digest>",
-                  hosts=[BuildHost.docker("laptop")]),
+    dev=DevBuilds(
+        node=None,
+        image="ghcr.io/pynenc/piceli-builder@sha256:<digest>",
+        hosts=[BuildHost.docker("laptop")],
+    ),
 )
 ```
 
@@ -1351,11 +1359,18 @@ that holds its flake:
 from piceli.infra import NixCache, NixHost, NixRelease, Source, Tag
 
 hosts = Source("https://git.example.org/org/hosts.git")
-cache = NixCache("cache-1:<base64 public key>",
-                 url="s3://nix-cache?endpoint=s3.example.org&region=us-east-1",
-                 write_credentials="cache-s3-write")
-web = NixHost("web-1", server="ssh://root@web-1.example.org", flake=".#web-1",
-              follow=Tag("web-v*"), cache=cache)
+cache = NixCache(
+    "cache-1:<base64 public key>",
+    url="s3://nix-cache?endpoint=s3.example.org&region=us-east-1",
+    write_credentials="cache-s3-write",
+)
+web = NixHost(
+    "web-1",
+    server="ssh://root@web-1.example.org",
+    flake=".#web-1",
+    follow=Tag("web-v*"),
+    cache=cache,
+)
 web_release = NixRelease(web, source=hosts, builder="mini", auto_approve=False)
 ```
 
@@ -1404,8 +1419,11 @@ dev = DevBuilds(
     image="ghcr.io/pynenc/piceli-builder@sha256:<digest>",
     profiles=[DevProfile.for_nix()],
     hosts=[
-        BuildHost.docker("nix-builder", runs=False,  # it only publishes
-                         context="ssh://builder@builder-1.example.org"),
+        BuildHost.docker(
+            "nix-builder",
+            runs=False,  # it only publishes
+            context="ssh://builder@builder-1.example.org",
+        ),
         BuildHost.docker("laptop"),
     ],
 )
@@ -1536,6 +1554,92 @@ telemetry sends each as a trace `PUBLISH <name> <tag>` with a span per
 stage and the event `piceli.nix.release.finished` (see
 {doc}`opentelemetry`).
 
+#### Prebuilt releases: a pointer-only publish (0.99.0)
+
+A release candidate ({doc}`release_candidates`) can prebuild a
+`NixRelease`: build it at the head of its release branch, sign it and push
+it to the cache before any tag exists. When a tag later points at that same
+commit, the controller adds the prebuild to the tag's plan (`prebuilt`: the
+store path, the NAR (Nix archive) hash, the digest of the prebuild's
+manifest and the candidate's commit). The field is part of the plan's
+digest, so the approval covers it.
+
+The build host then builds nothing. It:
+
+1. fetches the source and checks that the tag points at the commit, as for
+   any tag;
+2. reads the prebuild's manifest from the cache: it must be signed by the
+   cache's key and name the plan's build, commit and attribute, and the
+   prebuild's store path and NAR hash;
+3. reads the store path's `.narinfo`: it must be there, signed by the
+   cache's key, with the same NAR hash;
+4. signs a new manifest for the tag (the tag and the plan's pin; the other
+   fields, `built_at` too, are the prebuild's) and uploads it and the tag's
+   pointer.
+
+No flake input is fetched and nothing is built or pushed, so the release
+takes seconds. A missing or different prebuild fails the publish with
+`nix-prebuilt-missing`, as any failed publish. A manifest that a tag
+publish of the same closure already rewrote is accepted, so a retry, or a
+second tag at the same commit, still publishes.
+
+The build host needs nothing new: the cache keys of `--publish`, as for any
+publish.
+
+#### Rehearsals on the build host (0.99.0)
+
+`Candidate(rehearse=...)` names releases of canary hosts that follow
+`Branch(...)`. Once such a release is prebuilt, the controller asks for a
+build of kind `nix-rehearse`. The release's builder:
+
+1. claims it as a publish: only as the release's builder, holding the
+   cache's keys, with the same claim proof;
+2. checks that its own composition declares the release in
+   `Candidate(rehearse=...)`, and that the plan names that release's host,
+   the branch it follows and its build. Otherwise it skips the build and
+   says why (`nix-rehearsal-undeclared` if it runs it anyway): a
+   controller cannot make it move another host's pointer;
+3. checks the prebuild in the cache, as above (`nix-prebuilt-missing`);
+4. signs and uploads the host's branch pointer
+   (`piceli/<build>/refs/heads/<branch>.json`) to the prebuild's own
+   manifest; it writes no manifest;
+5. reads the host's agent status over SSH every 10 seconds, as `piceli
+   host wait` does, until the host runs the commit with its checks
+   passed, fails it, or the plan's timeout passes (30 minutes by default);
+6. answers `nix-rehearsed`: `passed`, `failed` with the host's reason
+   (`host-deploy-failed`, `host-rolled-back`, `host-pinned`) or `timeout`
+   (`nix-rehearsal-timeout`; `nix-rehearsal-unreachable` when the host
+   could not be read), with the stages and checks of the host's attempt.
+
+A failure before the wait (a missing prebuild, a failed upload) is answered
+`build-failed`, as a publish's. The host reports its progress during the
+wait, so its claim stays live.
+
+What the build host needs for a rehearsal:
+
+- **The declaration.** The `NixRelease` and the
+  `Controller(candidate=Candidate(rehearse=...))` in the modules it loads:
+  the `--cluster MODULE:ATTR` module or a `--publish MODULE:ATTR` module.
+- **SSH access to the rehearsal host.** The user that runs `builder serve`
+  logs in with its own SSH keys and agent (no key comes from the
+  controller), as the host's SSH user: `Ssh(user=)` of its server, or the
+  user of its `ssh://` target. It only reads the agent's status file, so
+  no `sudo` is needed. Put that user's public key into the host's
+  authorized keys.
+- **The host's key, known.** Host key checking is strict: the host's key
+  must be in that user's `~/.ssh/known_hosts`, or, for a server Piceli
+  created, in the pinned host keys of its infrastructure's state directory
+  on the build host (the file `piceli host status --infra` uses). An
+  unknown key counts as unreachable.
+- **The address.** `Ssh(address=)` or the `ssh://` target; a server whose
+  address is only in the applied state needs that state directory on the
+  build host.
+
+Check it from the build host, as the user that runs the service: `piceli
+host status canary-1 --infra infra.py`.
+
+(promotion-gate)=
+
 #### A promotion gate and `piceli promote` (0.25.0)
 
 A host often runs a product from another repository, pinned as a flake
@@ -1547,10 +1651,14 @@ composition's environments ran with its release checks passed:
 from piceli.infra import NixRelease, Promotion
 
 app = Source("https://git.example.org/org/app.git")
-environments = [Environment("main", follow={app: "main"}, namespace="shop-main",
-                            stack=full, cluster=cluster)]
-web_release = NixRelease(web, source=hosts, builder="mini",
-                         gate=Promotion(input="app", environment="main"))
+environments = [
+    Environment(
+        "main", follow={app: "main"}, namespace="shop-main", stack=full, cluster=cluster
+    )
+]
+web_release = NixRelease(
+    web, source=hosts, builder="mini", gate=Promotion(input="app", environment="main")
+)
 ```
 
 `input` is the input's name in `flake.lock`; `environment` an
@@ -1613,6 +1721,17 @@ many deploys. The record is published in the history document as
   "first_run": "20261021T090000Z-1a2b3c4d", "first_at": "2026-10-21T09:05:00Z",
   "last_run": "20261023T101500Z-3f2c9a10", "last_at": "2026-10-23T10:20:00Z"}}}}
 ```
+
+**Records-only commits (0.99.0).** A push to the gated source that changes
+only its `Source(records=[...])` paths starts no run (see
+{ref}`records-only-commits`). The
+controller records it as verified through its base, the commit the
+environment last ran: its entry in `passed_commits` is the base's, plus
+`"via": "<base commit>"`. The gate accepts such a commit, and `pinned`
+names the base's run (`verified_run`), since no new run happened. A chain
+of records-only pushes resolves to the first base. Only commits whose base
+passed are added. `piceli promote` and release candidates never pick a
+`via` commit as the newest: they take its base.
 
 **The host checks it too.** `NixHost(..., gate=Promotion(input="app",
 environment="main"))` puts the gate into the agent's configuration: the

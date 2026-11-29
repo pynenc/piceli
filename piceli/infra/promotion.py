@@ -227,13 +227,21 @@ def remember(
     gates: Sequence[Promotion],
     *,
     limit: int = MAX_COMMITS,
+    records_only: Mapping[str, Mapping[str, str]] | None = None,
 ) -> None:
     """Merge the qualifying runs of ``history`` into ``store``, the record
     of passed commits (``{environment: {source: {commit: {first_run,
     first_at, last_run, last_at}}}}``), for the environments and sources
     ``gates`` name; others are dropped. Each source keeps its ``limit``
     commits passed last, so a verified commit still qualifies after it
-    rolled out of the history's runs."""
+    rolled out of the history's runs.
+
+    0.99.0: ``records_only`` (``{source: {commit: base}}``, the controller's
+    records-only pushes, :mod:`piceli.infra.records`) adds each commit whose
+    base passed, with the base's entry and ``"via": base``: it started no
+    run and counts as verified as its base (:func:`verify` and
+    :func:`passed` accept it with the base's run; :func:`newest` and the
+    ``limit`` skip it). A chain of such commits resolves to its first base."""
     wanted = {(gate.environment, gate.source_key) for gate in gates}
     for env in list(store):
         sources = store[env] if isinstance(store[env], dict) else {}
@@ -258,10 +266,16 @@ def remember(
                 entry.update(first_run=run_id, first_at=at)
             if at >= str(entry.get("last_at") or ""):
                 entry.update(last_run=run_id, last_at=at)
-        kept = sorted(
-            commits, key=lambda key: str(commits[key].get("last_at")), reverse=True
-        )[: max(0, limit)]
-        for commit in [key for key in commits if key not in kept]:
+        own = [key for key in commits if not _via(commits[key])]
+        kept = set(
+            sorted(own, key=lambda key: str(commits[key].get("last_at")), reverse=True)[
+                : max(0, limit)
+            ]
+        )
+        _records_only(commits, (records_only or {}).get(gate.source_key), kept)
+        for commit in [
+            key for key in commits if key not in kept and _via(commits[key]) not in kept
+        ]:
             del commits[commit]
         if not commits:
             del store[gate.environment][gate.source_key]
@@ -269,12 +283,41 @@ def remember(
                 del store[gate.environment]
 
 
+def _via(entry: Any) -> str | None:
+    """The base of a records-only entry (0.99.0), else ``None``."""
+    via = entry.get("via") if isinstance(entry, Mapping) else None
+    return via if isinstance(via, str) and _REV.fullmatch(via) else None
+
+
+def _records_only(
+    commits: dict[str, Any], moves: Mapping[str, str] | None, kept: set[str]
+) -> None:
+    """Add the records-only commits whose base is among ``kept`` (0.99.0)."""
+    if not isinstance(moves, Mapping):
+        return
+    for child, base in moves.items():
+        if not (_REV.fullmatch(str(child)) and isinstance(base, str)):
+            continue
+        seen = {child}
+        while base not in kept and base in moves and base not in seen:
+            seen.add(base)
+            base = moves[base]  # a chain: c2 -> c1 -> p
+        if base not in kept or base == child:
+            continue
+        if child in commits and not _via(commits[child]):
+            continue  # a run of its own
+        commits[child] = {**commits[base], "via": base}
+
+
 def recorded_runs(record: Any, gate: Promotion) -> list[dict[str, Any]]:
-    """The record's commits of the gate, as runs (their last passed run)."""
+    """The record's commits of the gate, as runs (their last passed run).
+
+    0.99.0: a records-only commit's run is its base's, with ``via``."""
     commits = ((record or {}).get(gate.environment) or {}).get(gate.source_key) or {}
     return [
         {"commit": commit, "run_id": str(entry.get("last_run") or ""),
-         "verified_at": entry.get("last_at")}
+         "verified_at": entry.get("last_at"),
+         **({"via": _via(entry)} if _via(entry) else {})}
         for commit, entry in commits.items()
         if isinstance(entry, Mapping) and _REV.fullmatch(str(commit))
     ]  # fmt: skip
@@ -300,8 +343,10 @@ def _runs(history: Any, gate: Promotion, record: Any) -> tuple[list[Any], bool]:
 def newest(history: Any, gate: Promotion, record: Any = None) -> dict[str, Any] | None:
     """The newest qualifying run (what ``piceli promote`` pins), or ``None``.
     ``record``: the record of passed commits (default: the history's
-    ``passed_commits``)."""
+    ``passed_commits``). 0.99.0: never a records-only commit (``via``):
+    it made no run, its base is newest."""
     runs, _ = _runs(history, gate, record)
+    runs = [run for run in runs if not run.get("via")]
     return runs[0] if runs else None
 
 
@@ -340,7 +385,7 @@ def verify(
             "the controller's history could not be read",
             {"environment": gate.environment},
         )
-    best = runs[0] if runs else None
+    best = next((run for run in runs if not run.get("via")), None)  # 0.99.0
     hint = (
         f"; the newest it passed is {best['commit'][:12]} (run {best['run_id']})"
         + (f": piceli promote {host} --from {gate.environment} pins it" if host else "")

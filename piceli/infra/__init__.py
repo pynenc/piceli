@@ -77,6 +77,7 @@ __all__ = [
     "Services",
     "Source",
     "Ssh",
+    "Step",
     "Tag",
     "Ui",
     "UserData",
@@ -319,14 +320,23 @@ class Source:
         local path in tests); never credentials in it.
     :param name: Its name in plans and status (default: the repository name
         from the URL, ``shop`` for ``…/shop.git``).
+    :param records: (0.99.0) Glob patterns of repository paths that change
+        no environment's run (``["config/release-signatures/**",
+        "config/build-record.json"]``): a push that changes only such paths
+        starts no run, and its commit counts as verified as its parent's
+        (:mod:`piceli.infra.records`). ``*`` stays within one path segment,
+        ``**`` spans any number. A path the composition module or a build
+        reads is not a record.
     """
 
     url: str
     name: str | None = None
+    records: Sequence[str] = ()
 
     def __post_init__(self) -> None:
         from piceli.gitops import GitOpsError
         from piceli.gitops.config import check_repo_url
+        from piceli.infra.records import check_pattern
 
         try:
             object.__setattr__(self, "url", check_repo_url(self.url))
@@ -336,6 +346,16 @@ class Source:
             raise CompositionError(
                 "composition-invalid", f"source name {self.name!r} is not a DNS label"
             )
+        if not isinstance(self.records, list | tuple):
+            raise CompositionError(
+                "composition-invalid",
+                "Source(records=) is a list of path patterns",
+            )
+        try:
+            patterns = tuple(check_pattern(item) for item in self.records)
+        except ValueError as error:
+            raise CompositionError("composition-invalid", str(error)) from None
+        object.__setattr__(self, "records", tuple(dict.fromkeys(patterns)))
 
     @property
     def key(self) -> str:
@@ -465,11 +485,13 @@ _LAZY = {
     "register_cluster": "piceli.infra.multicluster",
     "NixRelease": "piceli.infra.nix_releases",
     "Promotion": "piceli.infra.promotion",
+    "Step": "piceli.gitops.candidate_steps",  # 0.99.0
 }
 __getattr__, __dir__ = lazy_exports(__name__, _LAZY, globals())
 
 if TYPE_CHECKING:
     from piceli.gitops.alarms import Alarms
+    from piceli.gitops.candidate_steps import Step
     from piceli.gitops.candidates import Candidate, CandidateCopy
     from piceli.infra.multicluster import register_cluster
     from piceli.infra.nix_releases import NixRelease

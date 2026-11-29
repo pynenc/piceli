@@ -6,7 +6,9 @@
 - ``piceli gitops candidate release COMMIT``: mark a ready candidate
   released, so it stays whatever ``keep`` says;
 - ``piceli gitops candidate list [--json]``: each candidate, newest first:
-  ``candidate abc1234: ready`` or ``candidate abc1234: not ready: <reason>``.
+  ``candidate abc1234: ready`` or ``candidate abc1234: not ready: <reason>``;
+  0.99.0: then one line per prebuilt release (state, commit, store path or
+  reason) and its rehearsal.
 
 The controller declares them with ``Controller(candidate=Candidate(...))``
 (:mod:`piceli.gitops.candidates`); ``request`` and ``release`` use the
@@ -130,7 +132,7 @@ def list_candidates(
     as_json: JsonOption = False,
 ) -> None:
     """Each candidate the controller holds, newest first, and its state."""
-    from piceli.gitops.candidates import describe
+    from piceli.gitops.candidates import describe, describe_releases, describe_steps
 
     with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
         with _guard():
@@ -138,6 +140,10 @@ def list_candidates(
     found = list(body.get("candidates") or ())
     for item in found:
         say(describe(item))
+        for line in describe_steps(item):  # 0.99.0: steps come first
+            say(line)
+        for line in describe_releases(item):  # 0.99.0
+            say(line)
     if not found:
         say("no candidates")
     if as_json:

@@ -101,10 +101,13 @@ more than your product, let the agent release only your packages (0.45.0):
 from piceli.infra import Services
 
 shop = NixHost(
-    "web-1", ..., follow=Tag("web-v*"),
+    "web-1",
+    ...,
+    follow=Tag("web-v*"),
     flake=".#packages.x86_64-linux.shop",  # a package, not a system
-    scope=Services("/nix/var/nix/profiles/shop",
-                   units=["shop-api.service", "shop-worker.service"]),
+    scope=Services(
+        "/nix/var/nix/profiles/shop", units=["shop-api.service", "shop-worker.service"]
+    ),
     checks=[HostCheck.unit("shop-api.service", stable=10)],
 )
 ```
@@ -274,8 +277,12 @@ host's steps see the host's `/nix` read-only; give it a directory for roots
 (0.26.2), and they keep the same roots there:
 
 ```python
-BuildHost.docker("nix-builder", context="ssh://builder@builder-1.example.org",
-                 runs=False, roots_dir="/var/lib/piceli/gcroots")
+BuildHost.docker(
+    "nix-builder",
+    context="ssh://builder@builder-1.example.org",
+    runs=False,
+    roots_dir="/var/lib/piceli/gcroots",
+)
 ```
 
 `roots_dir` is an absolute directory of the host, writable by uid 65532

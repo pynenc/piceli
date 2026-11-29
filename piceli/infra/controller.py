@@ -206,6 +206,8 @@ def _cache_view(report: Mapping[str, Any]) -> dict[str, Any]:
 STOP_REASONS = ("declared", "requested")
 #: Failed attempts of one revision a record (and its successful run) keeps.
 MAX_FAILED_ATTEMPTS = 3
+#: 0.99.0: records-only moves remembered per source (the newest).
+MAX_RECORDS_ONLY = 200
 #: Characters of a failed attempt's log tail kept.
 ATTEMPT_TAIL_CHARS = 8000  # 2000 before 0.17.0: about 80 lines
 #: Workload kinds whose change in a plan rolls their pods.
@@ -345,8 +347,10 @@ class CompositionConfig:
     @property
     def sources(self) -> tuple[Source, ...]:
         """Every source of the config: the composition's and its own repository."""
+        from piceli.infra.composition import source_from
+
         found = {
-            item["name"]: Source(item["url"], name=item["name"])
+            item["name"]: source_from(item)
             for item in self.composition.get("sources") or ()
         }
         if self.repo is not None:
@@ -1042,6 +1046,8 @@ class CompositionController:
         self._builds: dict[str, dict[str, Any]] = {}
         #: 0.28.0: preview requests served this poll ({branch: request key}).
         self._preview_marks: dict[str, str] = {}
+        #: 0.99.0: records-only answers of this poll ({(key, old, new): paths}).
+        self._records_moves: dict[tuple[str, str, str], list[str] | None] = {}
         self.recovered = False  # interrupted steps and runs marked once, at start
         # 0.16: OpenTelemetry (piceli.gitops.otel); a no-op unless configured.
         from piceli.gitops.otel import ControllerTelemetry
@@ -1586,6 +1592,7 @@ class CompositionController:
         instances = self._instances()
         known = self.state["env_seen"]
         consumed: set[str] = set()
+        self._records_moves = {}  # 0.99.0: asked once per poll
         try:
             self._desired_of(instances, known, consumed)
         finally:
@@ -1603,7 +1610,10 @@ class CompositionController:
             for key, now in sorted(current.items()):
                 old = (before or {}).get(key) or {"heads": {}, "tags": {}}
                 for branch, sha in now["heads"].items():
-                    if old["heads"].get(branch) != sha:
+                    previous = old["heads"].get(branch)
+                    if previous != sha:
+                        if self._records_move(instance, key, branch, previous, sha):
+                            continue  # 0.99.0: records only, no run
                         triggers.append(f"push {key}/{branch}")
                 if before is not None:  # the first poll is the tags' baseline
                     new = [
@@ -1673,6 +1683,80 @@ class CompositionController:
                 "merged": f"merged into {rule.branches.fallback}",
             }.get(str(previews.down_reason(self.state, name)), "branch gone")
             self.log(f"{name}: {why}; tearing its environment down")
+
+    def _records_of(self, key: str) -> tuple[str, ...]:
+        """The ``records`` of the source ``key`` (0.99.0); in repo mode the
+        composition's own repository takes those of the declared source with
+        its URL."""
+        composition = self._composition
+        if composition is None:
+            return ()
+        declared = {source.key: source for source in composition.sources}
+        found = declared.get(key)
+        if found is None and self.repo is not None and key == self.repo.settings.name:
+            from piceli.gitops.config import check_repo_url
+
+            try:
+                url = check_repo_url(self.repo.settings.url)
+            except GitOpsError:
+                return ()
+            found = next((s for s in declared.values() if s.url == url), None)
+        return tuple(found.records) if found is not None else ()
+
+    def _records_move(
+        self,
+        instance: _Instance,
+        key: str,
+        branch: str,
+        old: str | None,
+        new: str,
+    ) -> bool:
+        """Whether the head of ``key``/``branch`` moved from ``old`` to
+        ``new`` changing only the source's ``records`` (0.99.0): then the
+        move starts no run, and ``state["records_only"][key][new]`` names
+        the commit whose run counts for it (:func:`piceli.infra.promotion.remember`).
+
+        Not records-only: no ``records``, the first sight (no ``old``), a
+        move that is no fast-forward, an empty change, or Git failed (the
+        run starts, as before)."""
+        from piceli.infra.records import records_only
+
+        patterns = self._records_of(key)
+        if not patterns or not old:
+            return False
+        asked = (key, old, new)
+        if asked not in self._records_moves:
+            try:
+                paths = self.sources.changed_paths(key, old, new)
+            except (GitOpsError, OSError, KeyError, ValueError):
+                paths = None
+            self._records_moves[asked] = (
+                paths if paths is not None and records_only(patterns, paths) else None
+            )
+        paths = self._records_moves[asked]
+        if paths is None:
+            return False
+        moves: dict[str, str] = self.state.setdefault("records_only", {}).setdefault(
+            key, {}
+        )
+        base = str(moves.get(old) or old)
+        moves.pop(new, None)
+        moves[new] = base  # the newest last
+        for commit in list(moves)[: max(0, len(moves) - MAX_RECORDS_ONLY)]:
+            del moves[commit]
+        record = self._envs().get(instance.name)
+        if record is not None:
+            record["records_only_last"] = {
+                "source": key,
+                "commit": new,
+                "base": base,
+                "files": len(paths),
+            }
+        self.log(
+            f"{instance.name}: push {key}/{branch} touches records only "
+            f"({len(paths)} files); no run"
+        )
+        return True
 
     def _tag(self, instance: _Instance) -> None:
         """A cluster's record names its cluster and environment (0.15)."""
@@ -1946,9 +2030,18 @@ class CompositionController:
 
                     self._refuse_undeclared(body)
                     self._refuse_quarantined(str(body.get("host") or ""))
-                    publish = self.nix.entry(body.get("id"))
-                    if publish is not None:  # 0.25.0: proves the cache's key
+                    # 0.25.0: a publish proves the cache's key; 0.99.0: so
+                    # does a candidate's rehearsal.
+                    publish = self.nix.claimable(body.get("id"))
+                    if publish is not None:
                         self.nix.check_claim(publish, body)
+                    asked = (self.state.get(remote_builds.STATE_KEY) or {}).get(
+                        str(body.get("id"))
+                    )
+                    if isinstance(asked, Mapping):  # 0.99.0: a candidate step
+                        from piceli.gitops.candidate_steps import check_claim
+
+                        check_claim(asked, body)
                     remote_builds.claim(self.state, body, self.clock())
                     if publish is not None:  # 0.26.0: credentials="controller"
                         self.nix.seal(publish, body, self._git_credential())
@@ -1958,7 +2051,16 @@ class CompositionController:
                 elif kind == "prebuilt":
                     self._prebuilt(body)
                 elif kind == "nix-published":
-                    self.nix.published(body)
+                    publish = self.nix.entry(body.get("id"))
+                    if publish is not None and publish.get("candidate"):
+                        self._candidate_answer(body, rehearsal=False)  # 0.99.0
+                    else:
+                        self.nix.published(body)
+                elif kind == "nix-rehearsed":  # 0.99.0: a candidate's rehearsal
+                    self._candidate_answer(body, rehearsal=True)
+                elif kind == "candidate-step-done":  # 0.99.0
+                    self._refuse_undeclared(body)
+                    self._candidate_step_done(body)
                 elif kind == "build-failed":
                     from piceli.infra import remote_builds
 
@@ -2409,6 +2511,7 @@ class CompositionController:
         environment waits for on build hosts; 0.42.0: and delete its
         in-cluster build Jobs."""
         from piceli.infra import cluster_builds, remote_builds
+        from piceli.infra.nix_releases import NIX_KINDS
 
         name = str(body.get("name"))
         owners = set(self._group_records(name))
@@ -2420,7 +2523,7 @@ class CompositionController:
         found = [
             key
             for key, entry in wanted.items()
-            if entry.get("owner") in owners and entry.get("kind") != "nix-publish"
+            if entry.get("owner") in owners and entry.get("kind") not in NIX_KINDS
         ]
         jobs = cluster_builds.owned(self.state, owners)
         if not found and not jobs:
@@ -4298,8 +4401,14 @@ class CompositionController:
         self._requests()
         self._desired()
         self._mark_previews()
+        # 0.99.0: a rehearsal release is published by its candidate only.
+        rehearsed = set(getattr(self._candidate_setting(), "rehearse", ()) or ())
         self.nix.poll(
-            self.composition.nix_releases,
+            [
+                item
+                for item in self.composition.nix_releases
+                if item.name not in rehearsed
+            ],
             self.refs,
             gate=self._promotion,
             lock=self._flake_lock,
@@ -4771,6 +4880,12 @@ class CompositionController:
             last_poll=_iso(now),
             last_error=None,
         )
+        # 0.99.0, only when declared: the paths whose pushes start no run.
+        records = self._records_of(key)
+        if records:
+            entry["records"] = list(records)
+        else:
+            entry.pop("records", None)
         return []
 
     def _load_composition(self, now: float) -> list[str]:
@@ -5100,6 +5215,8 @@ class CompositionController:
                     "url": value.get("url"),
                     "refs": value.get("refs") or {},
                     "last_poll": value.get("last_poll"),
+                    # Added in 0.99.0, only when declared: Source(records=).
+                    **({"records": value["records"]} if value.get("records") else {}),
                     **(
                         {
                             "error": value["last_error"],
@@ -5432,7 +5549,12 @@ class CompositionController:
         releases = self._composition.nix_releases if self._composition else ()
         gates = [item.gate for item in releases if item.gate is not None]
         gates += self._candidate_gates()
-        promotion.remember(record, document, gates)
+        promotion.remember(
+            record,
+            document,
+            gates,
+            records_only=self.state.get("records_only") or None,
+        )
         return record
 
     # ------------------------------------------------------------ candidates
@@ -5531,9 +5653,82 @@ class CompositionController:
             return
         try:
             document, passed = self._candidate_inputs()
-            candidates.poll(passed, document, sources=self._candidate_sources())
+            candidates.poll(
+                passed,
+                document,
+                sources=self._candidate_sources(),
+                releases=self._candidate_view(),
+                steps=self._candidate_steps_view(),  # 0.99.0
+            )
         except Exception as error:  # never fail a poll on it
             self.log(f"candidates not evaluated ({type(error).__name__})")
+
+    def _candidate_view(self) -> Any:
+        """What the candidates' releases need this poll (0.99.0,
+        :class:`~piceli.gitops.candidate_releases.ReleaseView`): the
+        composition's releases, the sources' heads, each commit's
+        ``flake.lock`` and the promotion gate."""
+        from piceli.gitops.candidate_releases import ReleaseView
+
+        composition = self._composition
+        if composition is None:
+            return None
+        return ReleaseView(
+            targets={item.name: item for item in composition.nix_releases},
+            refs=self.refs,
+            lock=self._flake_lock,
+            gate=self._promotion,
+            sources=[(source.key, source.url) for source in composition.sources],
+        )
+
+    def _candidate_steps_view(self) -> Any:
+        """What the candidates' steps need this poll (0.99.0,
+        :class:`~piceli.gitops.candidate_steps.StepView`): the composition's
+        sources and releases, the sources' heads."""
+        from piceli.gitops.candidate_steps import step_view
+
+        composition = self._composition
+        setting = self._candidate_setting()
+        if composition is None or setting is None:
+            return None
+        return step_view(composition, self.refs, setting)
+
+    def _candidate_answer(self, body: Mapping[str, Any], *, rehearsal: bool) -> None:
+        """A build host's ``nix-published`` of a candidate's prebuild, or its
+        ``nix-rehearsed`` (0.99.0). Without a ``Controller(candidate=)`` any
+        more, the wanted build goes and the answer is refused."""
+        candidates = self._candidates()
+        if candidates is None:
+            from piceli.infra import remote_builds
+
+            (self.state.get(remote_builds.STATE_KEY) or {}).pop(
+                str(body.get("id")), None
+            )
+            raise GitOpsError(
+                "gitops-request-invalid",
+                "this controller declares no Controller(candidate=)",
+            )
+        if rehearsal:
+            candidates.rehearsed(body)
+        else:
+            candidates.published(body)
+
+    def _candidate_step_done(self, body: Mapping[str, Any]) -> None:
+        """A build host's ``candidate-step-done`` (0.99.0). Without a
+        ``Controller(candidate=)`` any more, the wanted build goes and the
+        answer is refused."""
+        candidates = self._candidates()
+        if candidates is None:
+            from piceli.infra import remote_builds
+
+            (self.state.get(remote_builds.STATE_KEY) or {}).pop(
+                str(body.get("id")), None
+            )
+            raise GitOpsError(
+                "gitops-request-invalid",
+                "this controller declares no Controller(candidate=)",
+            )
+        candidates.step_done(body)
 
     def _candidate_request(self, body: Mapping[str, Any]) -> None:
         """``piceli gitops candidate request|release COMMIT``."""
