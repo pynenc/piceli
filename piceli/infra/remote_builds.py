@@ -205,6 +205,8 @@ _OUTCOMES = {
     "built": "built",
     "nix-published": "published",
     "build-failed": "failed",
+    "nix-rehearsed": "rehearsed",  # 0.99.0
+    "candidate-step-done": "step-done",  # 0.99.0
 }
 #: 0.76.0: steps kept of a host's answer (as the history keeps).
 MAX_STEPS = 64
@@ -324,7 +326,11 @@ def live_claim(entry: Mapping[str, Any], now: float) -> dict[str, Any] | None:
         float(claimed.get("epoch") or 0),
         float((entry.get("progress") or {}).get("epoch") or 0),
     )
-    limit = CLAIM_SECONDS if entry.get("kind") == "nix-publish" else CLAIM_STALE_SECONDS
+    # 0.99.0: a candidate's rehearsal (nix-rehearse) keeps it too.
+    from piceli.infra.nix_releases import NIX_KINDS
+
+    nix = entry.get("kind") in NIX_KINDS
+    limit = CLAIM_SECONDS if nix else CLAIM_STALE_SECONDS
     return dict(claimed) if now - last < limit else None
 
 
@@ -440,7 +446,10 @@ def refused(
     blocked = blocked_sources(state, host, entry, now)
     if blocked:
         return describe_blocked(host, blocked)
-    if entry.get("kind") != "nix-publish":
+    from piceli.infra.nix_releases import NIX_KINDS
+
+    # 0.99.0: a rehearsal too; a candidate step uses no container engine.
+    if entry.get("kind") not in (*NIX_KINDS, "candidate-step"):
         record = engine_hold(state, host, now)
         if record is not None:
             return describe_engine(host, record)

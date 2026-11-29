@@ -205,6 +205,16 @@ DYNAMIC |= {
     "build-host-engine-failed",
     "build-host-source-failed",
     "build-host-fallback-only",
+    # gitops/candidate_releases.py and candidate_steps.py: reasons a
+    # candidate's release, rehearsal or step records (0.99.0), kept as
+    # module constants
+    "candidate-release-failed",
+    "candidate-release-not-pinned",
+    "candidate-rehearsal-failed",
+    "candidate-step-failed",
+    "candidate-step-unrecorded-change",
+    "candidate-step-push-rejected",
+    "candidate-step-timeout",
 }
 # Registered for the CLI contract itself (piceli/cli_contract.py users).
 CONTRACT = {"unknown-error-code"}

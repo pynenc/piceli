@@ -56,6 +56,13 @@ one of them goes through the same gate, plan and approval; the record
 names its ``trigger_kind`` and ``requested_by``. ``piceli gitops cancel
 web-1`` drops a queued or running publish (``cancelled``).
 
+0.99.0: **prebuilt releases.** A release candidate
+(:mod:`piceli.gitops.candidate_releases`) prebuilds a release at the head
+of its branch; a later tag or branch plan of that commit names the prebuild
+(``prebuilt``: store path, NAR hash, the manifest's digest, the candidate),
+so the build host only moves pointers. A release a candidate rehearses
+(``Candidate(rehearse=)``) is never planned here.
+
 Importing this module is side-effect free.
 """
 
@@ -82,6 +89,9 @@ PLAN_SCHEMA = "piceli.nix-release-plan.v1"
 CLAIM_SCHEMA = "piceli.nix-publish-claim.v1"
 #: The kind of a wanted build that publishes a release.
 KIND = "nix-publish"
+#: 0.99.0: the kinds of wanted build a NixRelease's build host takes (a
+#: publish, a candidate's rehearsal): never an image build.
+NIX_KINDS = ("nix-publish", "nix-rehearse")
 #: Where the controller's state keeps the releases and their events.
 STATE_KEY = "nix_releases"
 HISTORY_KEY = "nix_release_history"
@@ -534,7 +544,118 @@ def check_plan(plan: Any) -> dict[str, Any]:
         isinstance(host, str) for host in plan.get("git_hosts") or ()
     ):
         raise ValueError("the plan's credentials field is malformed")
+    _check_prebuilt(plan.get("prebuilt"))  # 0.99.0
+    _check_rehearse(plan)  # 0.99.0
     return dict(plan)
+
+
+#: 0.99.0: the kind of a wanted build that rehearses a candidate's prebuilt
+#: release on its rehearsal host (a canary that follows a branch).
+REHEARSE_KIND = "nix-rehearse"
+#: 0.99.0: the fields of a plan's ``prebuilt`` and ``rehearse``.
+PREBUILT_FIELDS = frozenset({"store_path", "nar_hash", "manifest_sha256", "candidate"})
+REHEARSE_FIELDS = frozenset({"branch", "pointer", "timeout", "host"})
+#: 0.99.0: the longest rehearsal wait a plan may ask for (seconds).
+REHEARSE_MAX_SECONDS = 24 * 3600
+_STORE_PATH = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
+_NAR_HASH = re.compile(r"sha256:[0-9a-df-np-sv-z]{52}")
+_DIGEST = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def _check_prebuilt(value: Any) -> None:
+    """0.99.0: a plan's ``prebuilt`` is absent, or exactly the prebuild's
+    store path, NAR hash, manifest digest and candidate commit.
+    :raises ValueError: otherwise."""
+    if value is None:
+        return
+    if (
+        not isinstance(value, Mapping)
+        or set(value) != PREBUILT_FIELDS
+        or not all(isinstance(value[key], str) for key in PREBUILT_FIELDS)
+        or not _STORE_PATH.fullmatch(value["store_path"])
+        or not _NAR_HASH.fullmatch(value["nar_hash"])
+        or not _DIGEST.fullmatch(value["manifest_sha256"])
+        or not _COMMIT.fullmatch(value["candidate"])
+    ):
+        raise ValueError("the plan's prebuilt field is malformed")
+
+
+def _check_rehearse(plan: Mapping[str, Any]) -> None:
+    """0.99.0: a plan's ``rehearse`` is absent, or names the rehearsal
+    host, its branch, that branch's pointer of the plan's build and the
+    wait; a rehearsal writes only that pointer (no tag, no branch, no
+    pointers of its own) and moves a prebuild (``prebuilt``).
+    :raises ValueError: otherwise."""
+    from piceli.dev.nix import pointer_key, ref_name_ok
+
+    value = plan.get("rehearse")
+    if value is None:
+        return
+    timeout = value.get("timeout") if isinstance(value, Mapping) else None
+    if (
+        not isinstance(value, Mapping)
+        or set(value) != REHEARSE_FIELDS
+        or not isinstance(value["branch"], str)
+        or not ref_name_ok(value["branch"])
+        or not isinstance(value["host"], str)
+        or not _LABEL.fullmatch(value["host"])
+        or value["pointer"]
+        != pointer_key(str(plan.get("name")), "branch", value["branch"])
+        or isinstance(timeout, bool)
+        or not isinstance(timeout, int | float)
+        or not 0 < timeout <= REHEARSE_MAX_SECONDS
+    ):
+        raise ValueError("the plan's rehearse field is malformed")
+    if plan.get("pointers") or plan.get("tag") is not None or plan.get("branch"):
+        raise ValueError("a rehearsal's plan writes no tag, branch or pointers")
+    if plan.get("prebuilt") is None:
+        raise ValueError("a rehearsal's plan names its prebuild (prebuilt)")
+
+
+def check_published(
+    entry: Mapping[str, Any], body: Mapping[str, Any]
+) -> tuple[str, Mapping[str, Any], list[Mapping[str, Any]]]:
+    """A ``nix-published`` answer checked against its wanted publish
+    ``entry``: sent by the claim's holder, with a manifest signed by the
+    cache's key that names the plan's build, commit, tag (``None`` for a
+    candidate's prebuild, 0.99.0), attribute and ``pinned``, and the plan's
+    pointers. Returns ``(host, manifest, pointers)``.
+
+    :raises GitOpsError: ``gitops-request-invalid``."""
+    from piceli.dev.nix_verify import verify_manifest
+
+    host = str(body.get("host") or "")
+    if (entry.get("claimed") or {}).get("host") != host:
+        raise GitOpsError(
+            "gitops-request-invalid", f"build host {host} holds no claim of it"
+        )
+    plan = entry["plan"]
+    manifest = body.get("manifest")
+    if not isinstance(manifest, Mapping) or not verify_manifest(
+        manifest, str(plan["cache"]["public_key"])
+    ):
+        raise GitOpsError(
+            "gitops-request-invalid",
+            "the manifest is not signed by the cache's key",
+        )
+    for key, expected in (
+        ("name", plan["name"]),
+        ("commit", plan["commit"]),
+        ("tag", plan["tag"]),
+        ("attribute", plan["attribute"]),
+        ("pinned", plan.get("pinned")),
+    ):
+        if manifest.get(key) != expected:
+            raise GitOpsError(
+                "gitops-request-invalid", f"the manifest names another {key}"
+            )
+    pointers = [
+        item for item in body.get("pointers") or () if isinstance(item, Mapping)
+    ]
+    if [(item.get("ref"), item.get("commit")) for item in pointers] != plan_refs(plan):
+        raise GitOpsError("gitops-request-invalid", "the answer names another pointer")
+    return host, manifest, pointers
 
 
 def claim_message(build: str, host: str, recipient: str | None = None) -> bytes:
@@ -866,6 +987,11 @@ class Releases:
             hosts = git_hosts(self._sources)
             inputs = [item | {"credential": CONTROLLER} for item in inputs]
         plan = release_plan(target, commit, tag, pinned, inputs, hosts, branch=branch)
+        from piceli.gitops.candidate_releases import prebuilt_for
+
+        found = prebuilt_for(self.state, target, plan)
+        if found is not None:  # 0.99.0: a candidate prebuilt it: a pointer move
+            plan["prebuilt"] = found
         approved = record.get("approved_digest")
         for key in ("failure", "claimed", "published_now", "approval", "stages",
                     "refusal"):  # fmt: skip
@@ -1037,6 +1163,15 @@ class Releases:
         found = self._wanted().get(str(build))
         return found if isinstance(found, dict) and found.get("kind") == KIND else None
 
+    def claimable(self, build: Any) -> dict[str, Any] | None:
+        """The wanted publish or (0.99.0) rehearsal ``build``: its claim
+        proves the cache's key (:meth:`check_claim`); ``None`` for another
+        kind of build."""
+        found = self._wanted().get(str(build))
+        if isinstance(found, dict) and found.get("kind") in NIX_KINDS:
+            return found
+        return None
+
     def approve(self, body: Mapping[str, Any]) -> bool:
         """``piceli gitops approve NAME DIGEST`` of a release (``False``:
         ``NAME`` is no release); a valid ``traceparent`` (0.52.0) replaces
@@ -1153,45 +1288,13 @@ class Releases:
         """A build host's ``nix-published`` answer: the manifest signed by the
         cache's key, of the planned build, commit and tag, and the tag's
         pointer. :raises GitOpsError: ``gitops-request-invalid``."""
-        from piceli.dev.nix_verify import manifest_digest, verify_manifest
+        from piceli.dev.nix_verify import manifest_digest
 
         entry = self.entry(body.get("id"))
         if entry is None:
             raise GitOpsError("gitops-request-invalid", "no such wanted publish")
-        host = str(body.get("host") or "")
-        if (entry.get("claimed") or {}).get("host") != host:
-            raise GitOpsError(
-                "gitops-request-invalid", f"build host {host} holds no claim of it"
-            )
+        host, manifest, pointers = check_published(entry, body)
         plan = entry["plan"]
-        manifest = body.get("manifest")
-        if not isinstance(manifest, Mapping) or not verify_manifest(
-            manifest, str(plan["cache"]["public_key"])
-        ):
-            raise GitOpsError(
-                "gitops-request-invalid",
-                "the manifest is not signed by the cache's key",
-            )
-        for key, expected in (
-            ("name", plan["name"]),
-            ("commit", plan["commit"]),
-            ("tag", plan["tag"]),
-            ("attribute", plan["attribute"]),
-            ("pinned", plan.get("pinned")),
-        ):
-            if manifest.get(key) != expected:
-                raise GitOpsError(
-                    "gitops-request-invalid", f"the manifest names another {key}"
-                )
-        pointers = [
-            item for item in body.get("pointers") or () if isinstance(item, Mapping)
-        ]
-        if [(item.get("ref"), item.get("commit")) for item in pointers] != plan_refs(
-            plan
-        ):
-            raise GitOpsError(
-                "gitops-request-invalid", "the answer names another pointer"
-            )
         record = self.records().get(str(entry.get("release")))
         del self._wanted()[entry["id"]]
         if record is None or record.get("build_id") != entry["id"]:
@@ -1363,6 +1466,11 @@ class Publisher:
         credentials (:func:`piceli.dev.nix_inputs.fetch_inputs`); ``None``:
         a plan that names inputs is refused.
     :raises DevError, InfraError: a cache's key is missing or is not its key.
+
+    0.99.0: a plan with ``prebuilt`` (a release candidate built it already)
+    is published as a pointer move (:meth:`publish_prebuilt`): nothing is
+    fetched, built or pushed. :meth:`rehearse` writes a rehearsal host's
+    branch pointer to a candidate's prebuild.
     """
 
     def __init__(
@@ -1427,6 +1535,8 @@ class Publisher:
         cache = self.cache_for(entry)
         if cache is None:
             raise DevError("dev-nix-cache-invalid", "no key for the plan's cache")
+        if plan.get("prebuilt") is not None:  # 0.99.0: a pointer move, no build
+            return self.publish_prebuilt(entry, say, stage)
         from piceli.tempfiles import temporary_directory
 
         # 0.26.0: the fetched inputs' GC roots live here until the build ended
@@ -1498,6 +1608,192 @@ class Publisher:
         if reference is not None:
             say(f"  the build reads the fetched inputs from {reference}")
         return reference
+
+    def publish_prebuilt(
+        self,
+        entry: Mapping[str, Any],
+        say: Callable[[str], None],
+        stage: Callable[[str], Any],
+    ) -> dict[str, Any]:
+        """0.99.0: publish the plan of ``entry`` from its candidate's
+        prebuild (``plan["prebuilt"]``): no input fetched, nothing built or
+        pushed. The prebuild's manifest and narinfo are checked in the
+        cache (:func:`prebuilt_manifest`), a manifest for this plan (its
+        tag, its pin) is signed with the prebuild's published fields, then
+        it and the plan's pointers are uploaded. The ``nix-published``
+        fields, as :meth:`publish`.
+
+        :raises DevError: ``nix-prebuilt-missing``, or an upload failed."""
+        from piceli.dev.model import DevError
+        from piceli.dev.nix import sign_manifest, upload_manifest, upload_pointers
+
+        plan = check_plan(entry.get("plan"))
+        cache = self.cache_for(entry)
+        if cache is None:
+            raise DevError("dev-nix-cache-invalid", "no key for the plan's cache")
+        with stage("publish"):
+            secret, s3_keys = cache_keys(cache)
+            found = prebuilt_manifest(cache, plan, s3_keys)
+            say(
+                f"publishing the prebuild {found['store_path']} of candidate "
+                f"{plan['prebuilt']['candidate'][:12]} (nothing to build)"
+            )
+            unsigned = {
+                k: v for k, v in found.items() if k not in ("signature", "pinned")
+            }
+            unsigned["tag"] = plan.get("tag")
+            if plan.get("pinned") is not None:
+                unsigned["pinned"] = dict(plan["pinned"])
+            signed = sign_manifest(unsigned, secret)
+            url = upload_manifest(cache, signed, s3_keys=s3_keys)
+            pointers = upload_pointers(
+                cache, signed, plan.get("pointers") or [], secret, s3_keys=s3_keys,
+                traceparent=entry.get("traceparent"),
+            )  # fmt: skip
+            del secret
+        say(f"published; manifest {url}")
+        for body in pointers:
+            say(
+                f"  {body['ref']} -> {str(body['commit'])[:12]} ({body['published_at']})"
+            )
+        return {
+            "manifest": signed,
+            "pointers": [
+                {k: body[k] for k in ("ref", "commit", "published_at")}
+                for body in pointers
+            ],
+        }
+
+    def rehearse(
+        self,
+        entry: Mapping[str, Any],
+        say: Callable[[str], None],
+        stage: Callable[[str], Any],
+    ) -> dict[str, Any]:
+        """0.99.0: point the rehearsal host's branch at the candidate's
+        prebuild: the prebuild's manifest and narinfo are checked
+        (:func:`prebuilt_manifest`), then only the branch pointer
+        ``plan["rehearse"]["pointer"]`` is signed and uploaded, naming that
+        manifest (no new manifest: the prebuild's carries the plan's pin,
+        which the host agent checks). The signed pointer.
+
+        :raises DevError: ``nix-prebuilt-missing``, or the upload failed."""
+        from piceli.dev.model import DevError
+        from piceli.dev.nix import upload_pointers
+
+        plan = check_plan(entry.get("plan"))
+        rehearse = plan.get("rehearse")
+        if not isinstance(rehearse, Mapping):
+            raise ValueError("the plan names no rehearsal")
+        cache = self.cache_for(entry)
+        if cache is None:
+            raise DevError("dev-nix-cache-invalid", "no key for the plan's cache")
+        with stage("publish"):
+            secret, s3_keys = cache_keys(cache)
+            found = prebuilt_manifest(cache, plan, s3_keys)
+            written = upload_pointers(
+                cache, found, [str(rehearse["pointer"])], secret, s3_keys=s3_keys,
+                traceparent=entry.get("traceparent"),
+            )  # fmt: skip
+            del secret
+        body = written[0]
+        say(
+            f"  {body['ref']} -> {str(body['commit'])[:12]} ({body['published_at']}): "
+            f"rehearsal on {rehearse['host']}"
+        )
+        return dict(body)
+
+
+def read_object(cache: Any, s3_keys: tuple[str, str] | None, key: str) -> bytes | None:
+    """0.99.0: the object ``key`` of the cache (``None``: not there), read
+    as the publisher writes it (:class:`piceli.dev.nix.CacheObjects`)."""
+    from piceli.dev.nix import CacheObjects
+
+    return CacheObjects(cache, s3_keys).get(key)
+
+
+def prebuilt_manifest(
+    cache: Any,
+    plan: Mapping[str, Any],
+    s3_keys: tuple[str, str] | None,
+    read: Callable[[Any, Any, str], bytes | None] | None = None,
+) -> dict[str, Any]:
+    """0.99.0: the signed manifest of the plan's prebuild, once it checks
+    out in the cache: signed by the cache's key, its build, commit and
+    attribute the plan's, its store path and NAR hash ``prebuilt``'s, its
+    digest ``prebuilt.manifest_sha256``; and the store path's ``.narinfo``
+    present, signed by that key, with the same ``NarHash``.
+
+    A tag publish of the commit rewrites the manifest at that key (its tag
+    and pin, the same closure): a manifest with a tag, naming the same
+    store path and NAR hash, is taken although its digest differs, so a
+    retry or a second tag of the commit still publishes. A commit-only
+    manifest must be the recorded one.
+
+    :raises DevError: ``nix-prebuilt-missing``."""
+    import json
+
+    from piceli.dev.model import DevError
+    from piceli.dev.nix_verify import (
+        manifest_digest,
+        narinfo_fields,
+        verify_manifest,
+        verify_narinfo,
+    )
+
+    reader = read or read_object
+    prebuilt = plan.get("prebuilt") or {}
+    public = cache.trusted_key()
+    short = f"{plan.get('name')}@{str(plan.get('commit'))[:12]}"
+
+    def missing(why: str) -> DevError:
+        return DevError("nix-prebuilt-missing", f"the prebuild of {short}: {why}")
+
+    try:
+        raw = reader(cache, s3_keys, str(plan["manifest"]))
+    except DevError as error:
+        raise missing(f"the cache did not answer ({error.code})") from None
+    try:
+        found = json.loads(raw) if raw is not None else None
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise missing("its manifest is not in the cache")
+    if not verify_manifest(found, public):
+        raise missing("its manifest is not signed by the cache's key")
+    for field, wanted in (
+        ("name", plan.get("name")),
+        ("commit", plan.get("commit")),
+        ("attribute", plan.get("attribute")),
+        ("store_path", prebuilt.get("store_path")),
+        ("nar_hash", prebuilt.get("nar_hash")),
+    ):
+        if found.get(field) != wanted:
+            raise missing(f"its manifest names another {field.replace('_', ' ')}")
+    expected = str(prebuilt.get("manifest_sha256") or "").removeprefix("sha256:")
+    if manifest_digest(found).removeprefix("sha256:") != expected and (
+        found.get("tag") is None
+    ):
+        # A commit-only manifest that is not the prebuild's: another build.
+        raise missing("its manifest is not the one the candidate recorded")
+    store_path = str(found["store_path"])
+    try:
+        info = reader(
+            cache, s3_keys, f"{Path(store_path).name.split('-', 1)[0]}.narinfo"
+        )
+    except DevError as error:
+        raise missing(f"the cache did not answer ({error.code})") from None
+    if info is None:
+        raise missing("its narinfo is not in the cache")
+    text = info.decode("utf-8", "replace")
+    fields = narinfo_fields(text)
+    if not verify_narinfo(text, public):
+        raise missing("its narinfo is not signed by the cache's key")
+    if fields.get("StorePath") != store_path or fields.get("NarHash") != found.get(
+        "nar_hash"
+    ):
+        raise missing("its narinfo is another path's")
+    return found
 
 
 def cache_keys(cache: Any) -> tuple[str, tuple[str, str] | None]:

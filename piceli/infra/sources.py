@@ -11,7 +11,9 @@
 - the files below a directory at a commit with their blob ids
   (``git ls-tree -r``): what a pipeline image's change key is made of;
 - whether a commit is in another's history (``git rev-list --count``): a
-  branch merged into ``main``.
+  branch merged into ``main``;
+- the paths a push changed (``git diff --name-only``, 0.99.0): a push that
+  changes only a source's ``records`` starts no run.
 
 Git runs as :class:`piceli.gitops.repo.GitRemote` runs it: no prompt, the
 credentials only from the mounted Secret directory (one for every source),
@@ -153,6 +155,28 @@ class SourceSet:
             key, "rev-list", "--count", f"{target}..{commit}", what="rev-list"
         )
         return out.decode().strip() == "0"
+
+    def changed_paths(self, key: str, old: str, new: str) -> list[str] | None:
+        """The repository paths that differ from ``old`` to ``new`` (0.99.0:
+        records-only pushes, :mod:`piceli.infra.records`), after fetching
+        the mirror. ``None`` when ``old`` is not in the history of ``new``
+        (a forced push) or either commit is unknown.
+
+        :raises GitOpsError: Git failed otherwise (the fetch)."""
+        if not (_COMMIT.fullmatch(old) and _COMMIT.fullmatch(new)):
+            return None
+        self.fetch(key)
+        try:
+            if not self.contains(key, new, old):
+                return None
+        except GitOpsError:
+            return None  # an unknown commit
+        out = self._git(
+            key, "diff", "--name-only", "--no-renames", "-z", old, new, what="diff"
+        )
+        return [
+            item for item in out.decode("utf-8", "surrogateescape").split("\0") if item
+        ]
 
     def read(self, key: str, commit: str, path: str) -> bytes | None:
         """The bytes of ``path`` at ``commit`` (``None``: absent)."""

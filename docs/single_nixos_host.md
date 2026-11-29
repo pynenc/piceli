@@ -111,8 +111,9 @@ host = NixHost(
         HostCheck.unit("nginx.service"),
         HostCheck.http("http://127.0.0.1/healthz", timeout=90),
     ],
-    report=HostReport("https://otel.example.org:4318",
-                      headers_file="/run/secrets/piceli/otlp-headers"),
+    report=HostReport(
+        "https://otel.example.org:4318", headers_file="/run/secrets/piceli/otlp-headers"
+    ),
     age_identity="web-1-age",
 )
 

@@ -53,7 +53,7 @@ Alarms(
         Notify.ntfy(name="team-b", url_env="TEAM_B_NTFY"),
     ],
     routes=[
-        Route(targets=["ops"]),                                  # everything
+        Route(targets=["ops"]),  # everything
         Route(environments=["team-a-*"], targets=["team-a"]),
         Route(labels={"org": "team-b"}, events=["env-failed"], targets=["team-b"]),
     ],

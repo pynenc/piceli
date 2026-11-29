@@ -96,6 +96,13 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`cache-budget-invalid`](#error-cache-budget-invalid) | maintenance | no |
 | [`cache-over-budget`](#error-cache-over-budget) | maintenance | no |
 | [`cancelled`](#error-cancelled) | artifacts-delivery | yes |
+| [`candidate-rehearsal-failed`](#error-candidate-rehearsal-failed) | gitops | yes |
+| [`candidate-release-failed`](#error-candidate-release-failed) | gitops | yes |
+| [`candidate-release-not-pinned`](#error-candidate-release-not-pinned) | gitops | yes |
+| [`candidate-step-failed`](#error-candidate-step-failed) | gitops | yes |
+| [`candidate-step-push-rejected`](#error-candidate-step-push-rejected) | gitops | yes |
+| [`candidate-step-timeout`](#error-candidate-step-timeout) | gitops | yes |
+| [`candidate-step-unrecorded-change`](#error-candidate-step-unrecorded-change) | gitops | no |
 | [`chart-artifact-changed`](#error-chart-artifact-changed) | chart | no |
 | [`chart-empty`](#error-chart-empty) | chart | no |
 | [`chart-invalid`](#error-chart-invalid) | chart | no |
@@ -530,6 +537,10 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`missing-precondition`](#error-missing-precondition) | kubernetes | no |
 | [`namespace-not-found`](#error-namespace-not-found) | kubernetes | no |
 | [`network-not-granted`](#error-network-not-granted) | build-spec | no |
+| [`nix-prebuilt-missing`](#error-nix-prebuilt-missing) | gitops | yes |
+| [`nix-rehearsal-timeout`](#error-nix-rehearsal-timeout) | gitops | yes |
+| [`nix-rehearsal-undeclared`](#error-nix-rehearsal-undeclared) | gitops | no |
+| [`nix-rehearsal-unreachable`](#error-nix-rehearsal-unreachable) | gitops | yes |
 | [`no-execution-recorded`](#error-no-execution-recorded) | release | no |
 | [`no-op-content-mismatch`](#error-no-op-content-mismatch) | execution | no |
 | [`no-previous-release`](#error-no-previous-release) | release | no |
@@ -4448,6 +4459,62 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 ## GitOps handoff (`piceli publish`, `piceli render --out`) and the GitOps controller (`piceli gitops …`, `piceli promote`)
 
+(error-candidate-rehearsal-failed)=
+### `candidate-rehearsal-failed`
+
+**Candidate rehearsal failed.** A release candidate rehearses each release of `Candidate(rehearse=)` (0.99.0): the build host moves the rehearsal host's branch pointer to the prebuilt closure and waits for the host to deploy it and run its checks. The host reported `failed`, the wait timed out, or the build host could not start the rehearsal. The candidate is `failed`; its detail reads `RELEASE: REASON: TEXT` and the rehearsal lists its checks.
+
+- **Fix:** Read the rehearsal in `piceli gitops candidate list --json` and the host's own status (`piceli host status`), fix the cause, then run `piceli gitops candidate request COMMIT` to rehearse again.
+- **Retry-safe:** yes
+
+(error-candidate-release-failed)=
+### `candidate-release-failed`
+
+**Candidate prebuild failed.** A release candidate prebuilds the NixReleases named in `Candidate(releases=, rehearse=)` (0.99.0), and the build host that claimed one answered `build-failed`: the source could not be fetched at the head of `release_branch`, the Nix build failed, or signing, pushing or uploading the manifest failed. A named release the composition no longer declares fails the same way. The candidate is `failed`; its detail reads `RELEASE: REASON: TEXT`.
+
+- **Fix:** Read the candidate's `releases` in `piceli gitops candidate list --json`, fix the cause, then run `piceli gitops candidate request COMMIT`: only the failed parts start again.
+- **Retry-safe:** yes
+
+(error-candidate-release-not-pinned)=
+### `candidate-release-not-pinned`
+
+**Release branch pins another commit.** A release candidate prebuilds a NixRelease at the head of its source's `release_branch` (0.99.0), and only when that head's `flake.lock` pins the gate's input to the candidate's commit. The head pins another commit (or the branch, or its `flake.lock`, could not be read), so the candidate waits in `building`; its detail names the head and what it pins.
+
+- **Fix:** Update the release branch so its `flake.lock` pins the candidate's commit (for example `nix flake lock --update-input app` at that commit) and push it; the controller prebuilds on its next poll.
+- **Retry-safe:** yes
+
+(error-candidate-step-failed)=
+### `candidate-step-failed`
+
+**Candidate step failed.** A step of a release candidate (`Candidate(steps=[Step(...)])`) failed on its build host: its command exited non-zero or could not start, the host lacks one of the step's secrets, the checkout was not at the branch's head, or the host could not run it at all. Nothing was pushed; the later steps and the prebuilds wait.
+
+- **Fix:** Read the step's reason and log tail in `piceli gitops candidate list`, fix the command or the build host, then run `piceli gitops candidate request COMMIT`.
+- **Retry-safe:** yes
+
+(error-candidate-step-push-rejected)=
+### `candidate-step-push-rejected`
+
+**Candidate step push refused.** The build host could not push a candidate step's commit: the branch moved again after one retry on its new head, the records conflict with the new head, the push credential is for another host, or the remote refused it (no write access).
+
+- **Fix:** Check the build host's write `git-token` (`piceli secrets git-token NAME --host HOST --prompt`) and the branch's protection, then `piceli gitops candidate request COMMIT`.
+- **Retry-safe:** yes
+
+(error-candidate-step-timeout)=
+### `candidate-step-timeout`
+
+**Candidate step timed out.** A candidate step's command ran longer than its `Step(timeout=)` and was stopped, or its build host did not answer in that time and 15 minutes more. Nothing was pushed by the stopped command.
+
+- **Fix:** Make the command faster or raise `Step(timeout=)`; check that the build host is up; then `piceli gitops candidate request COMMIT`.
+- **Retry-safe:** yes
+
+(error-candidate-step-unrecorded-change)=
+### `candidate-step-unrecorded-change`
+
+**Candidate step changed other paths.** A candidate step's command changed a path that matches neither the step's `records=` nor its source's `Source(records=)`, so its commit could start a run. Nothing was pushed.
+
+- **Fix:** Make the command write only its record files, or add their paths to `Step(records=)` and `Source(records=)`; then `piceli gitops candidate request COMMIT`.
+- **Retry-safe:** no
+
 (error-checks-failed-rolled-back)=
 ### `checks-failed-rolled-back`
 
@@ -4750,6 +4817,38 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Wait ran out of time.** `piceli gitops enable --wait` or `piceli promote HOST --from ENV --wait` saw neither every target running the expected revision with its checks passed nor a failure before `--timeout`: a build may be slow, waiting for a build host or an approval, or the controller has not polled yet. The command exits 2.
 
 - **Fix:** Read the last progress lines; check `piceli gitops status` (and `piceli host status` for a host); wait longer with a larger `--timeout`.
+- **Retry-safe:** yes
+
+(error-nix-prebuilt-missing)=
+### `nix-prebuilt-missing`
+
+**Prebuilt release not in the cache.** A publish or rehearsal that moves a release candidate's prebuild (the plan's `prebuilt`) found it missing or different in the cache: no manifest at `piceli/NAME/COMMIT.json`, a manifest not signed by the cache's key or naming another build, commit, attribute, store path or NAR hash, or the store path's `.narinfo` missing, unsigned or another path's. Nothing was built and no pointer was written.
+
+- **Fix:** Check the cache (a garbage collection may have removed the prebuild), then prepare the candidate again (`piceli gitops candidate request COMMIT`) so it prebuilds the release again, or publish the tag without the prebuild (`piceli gitops sync NAME`).
+- **Retry-safe:** yes
+
+(error-nix-rehearsal-timeout)=
+### `nix-rehearsal-timeout`
+
+**Rehearsal did not finish in time.** The rehearsal host answered, but neither ran the candidate's prebuild with its checks passed nor failed it before the rehearsal's timeout: its agent did not poll, is pinned elsewhere, or is still realising a large closure.
+
+- **Fix:** Read `piceli host status NAME --json` on the rehearsal host, then retry the candidate (`piceli gitops candidate request COMMIT`).
+- **Retry-safe:** yes
+
+(error-nix-rehearsal-undeclared)=
+### `nix-rehearsal-undeclared`
+
+**Rehearsal not declared on the build host.** A `nix-rehearse` build asked the build host to move the branch pointer of a release that the build host's own composition does not declare in `Candidate(rehearse=...)`, or names another host, branch or build than it declares. The build host refused it: a controller cannot make it move another host's pointer.
+
+- **Fix:** Serve the build host from the same composition as the controller (`piceli builder serve --cluster MODULE:ATTR`), with the release in `Candidate(rehearse=...)` and its NixHost following that branch.
+- **Retry-safe:** no
+
+(error-nix-rehearsal-unreachable)=
+### `nix-rehearsal-unreachable`
+
+**Rehearsal host not reachable.** The build host wrote the rehearsal host's branch pointer, then could not read that host's agent status over SSH until the rehearsal's timeout: no route, a host key it does not know, a refused login, or no status file.
+
+- **Fix:** From the build host, as the user that runs `piceli builder serve`, check `piceli host status NAME --infra MODULE` works: its SSH key is in the host's authorized keys and the host key is in `~/.ssh/known_hosts` (or the server's pinned keys in the infrastructure's state). Then retry the candidate (`piceli gitops candidate request COMMIT`).
 - **Retry-safe:** yes
 
 (error-promote-dirty)=

@@ -85,6 +85,17 @@ so the controller waits for it to restart. A build whose in-cluster fallback
 Job runs is still offered (``fallback`` on the wanted build): this host
 claims it, takes it over, and the controller stops the Job.
 
+0.99.0: a release candidate's prebuilds come as ordinary ``nix-publish``
+builds; a later tag publish whose plan names the prebuild (``prebuilt``)
+builds nothing: the host checks the prebuild in the cache and writes the
+manifest and pointers (:meth:`~piceli.infra.nix_releases.Publisher.publish_prebuilt`).
+A ``nix-rehearse`` build (:meth:`BuilderServe.rehearse`) is claimed like a
+publish, and only for a release this host's own composition declares in
+``Candidate(rehearse=...)`` (:attr:`BuilderServe.rehearsals`): the host
+writes the rehearsal host's branch pointer to the prebuild, reads that
+host's status over SSH until it runs the commit with its checks passed,
+fails it or times out, and answers ``nix-rehearsed``.
+
 Nothing here holds a Tailscale, registry or cluster credential of its own:
 the profile reaches the API, the API reaches the registry; the nodes are
 reached with this host's own SSH access (its keys, its agent).
@@ -130,6 +141,15 @@ TAIL_CHARS_LINES = 120
 #: to its ownership check, and its stable path keeps the cargo targets valid
 #: from one build to the next.
 SOURCES = "/cache/builder-src"
+#: 0.99.0: the wanted builds a ``--publish`` host serves: a NixRelease's
+#: publish and a candidate's rehearsal.
+NIX_KINDS = ("nix-publish", "nix-rehearse")
+#: 0.99.0: seconds between two status reads of a rehearsal host (as
+#: ``piceli host wait --interval``), and the wait when the plan names none.
+REHEARSE_POLL_SECONDS = 10.0
+REHEARSE_TIMEOUT_SECONDS = 1800.0
+#: 0.99.0: how often a rehearsal's wait asks whether it is still wanted.
+_REHEARSE_CANCEL_SECONDS = 60.0
 
 
 #: ``builder serve``'s exit code when the controller runs another Piceli
@@ -723,6 +743,19 @@ class BuilderServe:
     image_pinned: bool = False
     switch_image: Callable[[str], Any] | None = None
     _image_said: str | None = None
+    #: 0.99.0: the releases this host's own composition declares in
+    #: ``Candidate(rehearse=...)``, ``{release: NixHost}``
+    #: (:func:`rehearsal_hosts`); a ``nix-rehearse`` of any other is refused.
+    rehearsals: Mapping[str, Any] = field(default_factory=dict)
+    #: 0.99.0: the candidate steps this host's own composition declares,
+    #: ``{name: HostStep}`` (:func:`piceli.infra.candidate_step_runner.host_steps`);
+    #: a ``candidate-step`` of any other, or of another host, is refused.
+    candidate_steps: Mapping[str, Any] = field(default_factory=dict)
+    #: 0.99.0: reads a rehearsal ``NixHost``'s agent status (default: over
+    #: SSH with this host's keys, :func:`host_status_reader` without an
+    #: infrastructure).
+    host_status: Callable[[Any], Mapping[str, Any]] | None = None
+    rehearse_poll: float = REHEARSE_POLL_SECONDS
 
     def _skip(self, build: str, why: str) -> None:
         """Say once, plainly, why this host leaves ``build`` (0.27.1)."""
@@ -882,8 +915,21 @@ class BuilderServe:
                 continue
             if str(entry.get("id")) in self.answered:
                 continue
-            if entry.get("kind") == "nix-publish":
+            if entry.get("kind") == "candidate-step":  # 0.99.0
+                if entry.get("builder") != self.host:
+                    continue
+                why = self._undeclared_step(entry)
+                if why is not None:
+                    self._skip(str(entry.get("id")), why)
+                    continue
+            elif entry.get("kind") in NIX_KINDS:
                 if not self._can_publish(entry):
+                    continue
+                # 0.99.0: a rehearsal only of a release this host's own
+                # composition declares as one.
+                why = self._undeclared_rehearsal(entry)
+                if why is not None:
+                    self._skip(str(entry.get("id")), why)
                     continue
             elif not self.images:
                 if not self._skipping_said:
@@ -893,7 +939,7 @@ class BuilderServe:
                         "it leaves every image build to the other build hosts"
                     )
                 continue
-            if self.engine and entry.get("kind") != "nix-publish":
+            if self.engine and entry.get("kind") not in (*NIX_KINDS, "candidate-step"):
                 # 0.75.0: its container engine failed to start builds.
                 record = self.engine
                 self._skip(
@@ -947,6 +993,38 @@ class BuilderServe:
             )
         return False
 
+    def _undeclared_rehearsal(self, entry: Mapping[str, Any]) -> str | None:
+        """0.99.0: why this host refuses the ``nix-rehearse`` ``entry``, or
+        ``None`` (also for any other kind). Its own composition
+        (:attr:`rehearsals`) must declare the release in
+        ``Candidate(rehearse=...)``, and the plan must name that release's
+        host, the branch it follows and its build: a controller cannot make
+        this host move another host's pointer."""
+        if entry.get("kind") != "nix-rehearse":
+            return None
+        release = str(entry.get("release") or "")
+        host = self.rehearsals.get(release)
+        if host is None:
+            return (
+                f"this host's composition declares no Candidate(rehearse=...) with "
+                f"release {release}; it moves no host's pointer for it"
+            )
+        plan = entry.get("plan") or {}
+        rehearse = plan.get("rehearse") or {}
+        branch = getattr(getattr(host, "follow", None), "name", None)
+        if (
+            not isinstance(rehearse, Mapping)
+            or rehearse.get("host") != getattr(host, "name", None)
+            or rehearse.get("branch") != branch
+            or plan.get("name") != str(getattr(host, "build", ""))
+        ):
+            return (
+                f"the rehearsal of {release} names another host, branch or build "
+                f"than this host's composition declares ({getattr(host, 'name', '')}, "
+                f"{branch}); refused"
+            )
+        return None
+
     def claim(self, entry: Mapping[str, Any]) -> bool:
         """Claim ``entry`` and wait until the controller confirms it (another
         host may win the same poll)."""
@@ -964,7 +1042,7 @@ class BuilderServe:
             self._openers[build], recipient = new_recipient()
         proof = (
             self.publisher.proof(entry, self.host, recipient)
-            if entry.get("kind") == "nix-publish"
+            if entry.get("kind") in NIX_KINDS  # 0.99.0: a rehearsal too
             else None
         )
         key, body = build_claim_request(build, self.host, proof, recipient)
@@ -1165,10 +1243,24 @@ class BuilderServe:
             except Exception:  # the standby expires by itself
                 pass
 
+    def _undeclared_step(self, entry: Mapping[str, Any]) -> str | None:
+        """0.99.0: why this host refuses the ``candidate-step`` ``entry``, or
+        ``None``: its own composition must declare the step, on this host,
+        to the same branch, source and URL."""
+        from piceli.infra.candidate_step_runner import refusal
+
+        return refusal(
+            entry, self.candidate_steps.get(str(entry.get("step") or "")), self.host
+        )
+
     def run(self, entry: Mapping[str, Any]) -> str:
         """Build (or publish) the claimed ``entry`` and answer; its id."""
         if entry.get("kind") == "nix-publish":
             return self.release(entry)
+        if entry.get("kind") == "nix-rehearse":  # 0.99.0
+            return self.rehearse(entry)
+        if entry.get("kind") == "candidate-step":  # 0.99.0
+            return self.candidate_step(entry)
         build = str(entry["id"])
         self.say(f"builder: building {', '.join(entry.get('images') or ())} ({build})")
         began = self.clock()
@@ -1270,7 +1362,7 @@ class BuilderServe:
         answer ``nix-published`` or ``build-failed`` with the output's tail."""
         import contextlib
 
-        from piceli.gitops.state import build_failed_request, nix_published_request
+        from piceli.gitops.state import nix_published_request
         from piceli.infra import nix_releases
 
         build = str(entry["id"])
@@ -1343,22 +1435,7 @@ class BuilderServe:
             self.say(f"builder: {build} was cancelled; stopped")
             return build
         except Exception as error:  # every refusal answers, with its tail
-            from piceli.errors import ERRORS
-
-            code = getattr(error, "code", None)
-            reason = (
-                f"{code}: {error}" if isinstance(code, str) and code in ERRORS else
-                str(error) if isinstance(error, BuildFailed | ValueError) else
-                f"the publish failed ({type(error).__name__})"
-            )  # fmt: skip
-            at = self._progress.current if self._progress is not None else None
-            self.channel.add_request(
-                *build_failed_request(
-                    build, self.host, reason, "\n".join(tail), stage=at
-                )
-            )
-            self.answered.add(build)
-            self.say(f"builder: {build} failed: {reason}")
+            self._publish_failed(build, error, tail)
             return build
         receipt = {
             "host": self.host,
@@ -1375,6 +1452,231 @@ class BuilderServe:
         self.answered.add(build)
         self.say(f"builder: {build} published in {receipt['seconds']:.0f}s")
         return build
+
+    def rehearse(self, entry: Mapping[str, Any]) -> str:
+        """0.99.0: rehearse a candidate's prebuilt release on its rehearsal
+        host: check the prebuild in the cache, sign and upload the host's
+        branch pointer to it, then read the host's status (every
+        :attr:`rehearse_poll` seconds, as ``piceli host wait``) until it runs
+        the commit with its checks passed, fails it, or the plan's timeout.
+        Answers ``nix-rehearsed``; a failure before the wait (a missing
+        prebuild, an upload) answers ``build-failed``, as a publish does."""
+        import contextlib
+
+        from piceli.gitops.state import nix_rehearsed_request
+        from piceli.infra import nix_releases
+
+        build = str(entry["id"])
+        plan = entry.get("plan") or {}
+        found_rehearse = plan.get("rehearse")
+        rehearse = found_rehearse if isinstance(found_rehearse, Mapping) else {}
+        self.say(
+            f"builder: rehearsing {entry.get('release')} "
+            f"{str(plan.get('commit'))[:12]} on {rehearse.get('host')} ({build})"
+        )
+        tail: deque[str] = deque(maxlen=TAIL_CHARS_LINES)
+
+        def line(text: str) -> None:
+            tail.append(text)
+            self.say(text)
+            self._report()
+
+        @contextlib.contextmanager
+        def stage(name: str) -> Any:
+            self._stage(name)  # reported; a cancelled rehearsal stops
+            yield
+
+        self._progress = self._reporter(build, tail)
+        # The claim stays live through a long wait: a report at least every
+        # KEEPALIVE_SECONDS (an entry's claim lapses after 10 silent minutes).
+        with self._progress.alive():
+            try:
+                nix_releases.check_plan(plan)
+                why = self._undeclared_rehearsal(entry)
+                if why is not None:
+                    from piceli.dev.model import DevError
+
+                    raise DevError("nix-rehearsal-undeclared", why)
+                host = self.rehearsals[str(entry.get("release"))]
+                pointer = self.publisher.rehearse(entry, line, stage)
+            except builds.Cancelled:
+                self.answered.add(build)
+                self.say(f"builder: {build} was cancelled; stopped")
+                return build
+            except Exception as error:  # every refusal answers, with its tail
+                self._publish_failed(build, error, tail)
+                return build
+            try:
+                with stage("wait"):
+                    found = self._await_rehearsal(
+                        host, str(plan["commit"]), str(pointer["published_at"]),
+                        float(rehearse.get("timeout") or REHEARSE_TIMEOUT_SECONDS),
+                        line,
+                    )  # fmt: skip
+            except builds.Cancelled:
+                self.answered.add(build)
+                self.say(f"builder: {build} was cancelled; stopped")
+                return build
+        self.channel.add_request(
+            *nix_rehearsed_request(
+                build, self.host, found["outcome"], reason=found.get("reason"),
+                message=found.get("message"), attempt=found.get("attempt"),
+                published_at=str(pointer["published_at"]),
+                waited_seconds=found.get("waited_seconds"),
+            )
+        )  # fmt: skip
+        self.answered.add(build)
+        self.say(
+            f"builder: {build} rehearsal {found['outcome']}"
+            + (f" ({found['reason']})" if found.get("reason") else "")
+        )
+        return build
+
+    def candidate_step(self, entry: Mapping[str, Any]) -> str:
+        """0.99.0: run a candidate's step as this host's own composition
+        declares it (:func:`piceli.infra.candidate_step_runner.run_step`):
+        fetch the source at the entry's head, run the command, commit and
+        push its records; answer ``candidate-step-done``. A failure before
+        the command (the source, a secret, the push credential) answers
+        ``build-failed``."""
+        from piceli.gitops.state import candidate_step_done_request
+        from piceli.infra.candidate_step_runner import (
+            load_push_credential,
+            load_secrets,
+            run_step,
+        )
+
+        build = str(entry["id"])
+        tail: deque[str] = deque(maxlen=TAIL_CHARS_LINES)
+
+        def line(text: str) -> None:
+            tail.append(text)
+            self.say(text)
+            self._report()
+
+        self.say(f"builder: candidate step {entry.get('label') or build} ({build})")
+        self._progress = self._reporter(build, tail)
+        with self._progress.alive():  # the claim stays live through the command
+            try:
+                why = self._undeclared_step(entry)
+                if why is not None:
+                    raise BuildFailed(why)
+                own = self.candidate_steps[str(entry["step"])]
+                source, head = next(iter(sorted((entry.get("commits") or {}).items())))
+                url = own.url or str((entry.get("urls") or {}).get(source) or "")
+                checkout = self.root / "checkouts" / f"step-{source}-{_slug(url)}"
+                self._stage("fetch")
+                export_source(url, head, checkout, self.root / "git", self.git)
+                secrets = load_secrets(own.step.secrets)
+                push = load_push_credential(own.step.push)
+                self._stage("build")
+                answer = run_step(
+                    entry, own.step, checkout=checkout, git=self.git,
+                    secrets=secrets, push_credential=push, clock=self.clock,
+                    say=line, branch=own.branch, source_records=own.records,
+                )  # fmt: skip
+                secrets = push = {}  # forgotten
+            except builds.Cancelled:
+                self.answered.add(build)
+                self.say(f"builder: {build} was cancelled; stopped")
+                return build
+            except Exception as error:  # every refusal answers, with its tail
+                self._publish_failed(build, error, tail)
+                return build
+        self.channel.add_request(*candidate_step_done_request(build, self.host, answer))
+        self.answered.add(build)
+        self.say(
+            f"builder: {build} step {entry.get('step')} {answer['outcome']}"
+            + (f" ({answer['reason']})" if answer.get("reason") else "")
+        )
+        return build
+
+    def _await_rehearsal(
+        self,
+        host: Any,
+        commit: str,
+        published_at: str,
+        timeout: float,
+        say: Callable[[str], None],
+    ) -> dict[str, Any]:
+        """0.99.0: wait for ``host`` to deploy ``commit`` (the publication at
+        ``published_at`` or later), as ``piceli host wait`` judges it
+        (:func:`piceli.hosts.remote.outcome`). ``{outcome, reason, message,
+        attempt, waited_seconds}``.
+
+        :raises Cancelled: the controller no longer wants the rehearsal."""
+        from piceli.hosts.remote import matches, outcome
+
+        read = self.host_status or host_status_reader(())
+        started = self.clock()
+        asked = started
+        last_error: str | None = None
+        last_message: str | None = None
+        while True:
+            try:
+                status = dict(read(host) or {})
+                last_error = None
+            except Exception as error:  # unreachable for now: read again
+                code = str(getattr(error, "code", None) or "host-unreachable")
+                if code != last_error:
+                    say(f"  cannot read the status of {host.name}: {error} [{code}]")
+                status, last_error = {}, code
+                last_message = str(error)[:200]
+            state, reason = (
+                outcome(status, commit, published_at) if status else ("waiting", None)
+            )
+            attempt = status.get("last_attempt")
+            attempt = attempt if matches(attempt, commit) else None
+            waited = round(self.clock() - started, 1)
+            self._report()
+            if state == "deployed":
+                say(f"  {host.name} runs {commit[:12]} with its checks passed")
+                return {"outcome": "passed", "reason": None, "message": None,
+                        "attempt": attempt, "waited_seconds": waited}  # fmt: skip
+            if state == "failed":
+                say(f"  {host.name} did not deploy {commit[:12]}: {reason}")
+                return {"outcome": "failed", "reason": reason,
+                        "message": f"{host.name} did not deploy {commit[:12]}",
+                        "attempt": attempt, "waited_seconds": waited}  # fmt: skip
+            if self.clock() - started >= timeout:
+                if last_error is not None:
+                    return {"outcome": "timeout",
+                            "reason": "nix-rehearsal-unreachable",
+                            "message": f"{host.name}: {last_message}"[:300],
+                            "attempt": attempt, "waited_seconds": waited}  # fmt: skip
+                return {"outcome": "timeout", "reason": "nix-rehearsal-timeout",
+                        "message": f"{host.name} did not run {commit[:12]} "
+                                   f"after {timeout:.0f}s",
+                        "attempt": attempt, "waited_seconds": waited}  # fmt: skip
+            if (
+                self._progress is not None
+                and self.clock() - asked >= _REHEARSE_CANCEL_SECONDS
+            ):
+                asked = self.clock()
+                if not self._progress.wanted():
+                    raise builds.Cancelled(str(self._progress.build))
+            self.sleep(self.rehearse_poll)
+
+    def _publish_failed(
+        self, build: str, error: Exception, tail: Sequence[str]
+    ) -> None:
+        """0.99.0: answer ``build-failed`` for a NixRelease build that raised
+        (its registered code, else a short text), with the output's tail."""
+        from piceli.errors import ERRORS
+        from piceli.gitops.state import build_failed_request
+
+        code = getattr(error, "code", None)
+        reason = (
+            f"{code}: {error}" if isinstance(code, str) and code in ERRORS else
+            str(error) if isinstance(error, BuildFailed | ValueError) else
+            f"the publish failed ({type(error).__name__})"
+        )  # fmt: skip
+        at = self._progress.current if self._progress is not None else None
+        self.channel.add_request(
+            *build_failed_request(build, self.host, reason, "\n".join(tail), stage=at)
+        )
+        self.answered.add(build)
+        self.say(f"builder: {build} failed: {reason}")
 
     def attach(
         self,
@@ -1687,6 +1989,56 @@ for src in /work/src/*/; do
 done
 piceli "$@"
 """
+
+
+def rehearsal_hosts(cluster: Any, values: Sequence[Any]) -> dict[str, Any]:
+    """0.99.0: ``{release: NixHost}`` of the releases the composition
+    declares in ``Controller(candidate=Candidate(rehearse=...))``:
+    ``cluster`` is the ``Cluster`` that ``builder serve --cluster`` loaded,
+    ``values`` the values of the composition's modules (its
+    ``NixRelease`` s). A name no ``NixRelease`` has is left out."""
+    from piceli.infra.nix_releases import NixRelease
+
+    candidate = getattr(getattr(cluster, "controller", None), "candidate", None)
+    named = getattr(candidate, "rehearse", None) or ()
+    releases = {item.name: item for item in values if isinstance(item, NixRelease)}
+    found: dict[str, Any] = {}
+    for item in named:
+        release = item if isinstance(item, NixRelease) else releases.get(str(item))
+        if release is not None:
+            found[release.name] = release.host
+    return found
+
+
+def host_status_reader(values: Sequence[Any]) -> Callable[[Any], dict[str, Any]]:
+    """0.99.0: reads a ``NixHost``'s agent status over SSH as ``piceli host
+    status --infra MODULE`` does: the server's ``Ssh(address=)`` (or the
+    ``ssh://`` target), else the applied address of the ``Infrastructure``
+    among ``values`` that declares the server, with its pinned host keys
+    when this machine has them; always ``~/.ssh/known_hosts``. It logs in as
+    the user running ``builder serve``, with that user's SSH keys and agent.
+
+    :raises HostError, InfraError: from the read."""
+
+    def read(host: Any) -> dict[str, Any]:
+        from piceli.hosts.remote import read_status
+        from piceli.infra import Infrastructure
+        from piceli.k8s.cli.host import ssh_for
+
+        infra = None
+        if not isinstance(host.server, str):
+            infra = next(
+                (
+                    item
+                    for item in values
+                    if isinstance(item, Infrastructure) and host.server in item.servers
+                ),
+                None,
+            )
+        target, known = ssh_for(host, infra)
+        return read_status(target, known_hosts=known)
+
+    return read
 
 
 def docker_container(

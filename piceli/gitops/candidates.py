@@ -193,6 +193,20 @@ class Candidate:
     :param source: The name of the environment's followed source whose commit
         names the candidate (0.85.0), as ``piceli gitops status`` lists the
         sources. ``None``: the first source the environment follows.
+    :param releases: (0.99.0) :class:`~piceli.infra.NixRelease` s (or their
+        names) the candidate prebuilds once its copies are done: the head of
+        ``release_branch`` of each release's source, when its ``flake.lock``
+        pins the candidate's commit (:mod:`piceli.gitops.candidate_releases`).
+        Kept as names.
+    :param rehearse: (0.99.0) Releases of rehearsal hosts (a ``NixHost``
+        that follows ``Branch(...)``): prebuilt too, then deployed on that
+        host, whose checks must pass before the candidate is ready.
+    :param release_branch: (0.99.0) The branch of each release's source whose
+        head is prebuilt.
+    :param steps: (0.99.0) :class:`~piceli.gitops.candidate_steps.Step` s run
+        in order on build hosts once the copies are done, before the
+        prebuilds: each commits release records to the release branch
+        (:mod:`piceli.gitops.candidate_steps`).
     """
 
     environment: str
@@ -200,6 +214,10 @@ class Candidate:
     keep: int = 5
     copies: tuple[CandidateCopy, ...] = ()
     source: str | None = None
+    releases: tuple[str, ...] = ()
+    rehearse: tuple[str, ...] = ()
+    release_branch: str = "main"
+    steps: tuple[Any, ...] = ()
 
     def __post_init__(self) -> None:
         from piceli.gitops import GitOpsError
@@ -239,6 +257,19 @@ class Candidate:
         ):
             if len(set(values)) != len(values):
                 raise _invalid(f"Candidate(copies=) names a {what} twice")
+        for what in ("releases", "rehearse"):  # 0.99.0
+            object.__setattr__(self, what, _release_names(getattr(self, what), what))
+        if set(self.releases) & set(self.rehearse):
+            raise _invalid("Candidate(releases=, rehearse=) name a release twice")
+        from piceli.dev.nix import ref_name_ok
+
+        if not isinstance(self.release_branch, str) or not ref_name_ok(
+            self.release_branch
+        ):
+            raise _invalid("Candidate(release_branch=) is a branch's name")
+        from piceli.gitops.candidate_steps import check_steps
+
+        object.__setattr__(self, "steps", check_steps(self.steps))  # 0.99.0
 
     @property
     def quiet_seconds(self) -> int:
@@ -262,10 +293,23 @@ class Candidate:
             # 0.85.0: written only when set, so a declaration without it
             # keeps its configuration hash.
             **({"source": self.source} if self.source is not None else {}),
+            # 0.99.0: the same.
+            **({"releases": list(self.releases)} if self.releases else {}),
+            **({"rehearse": list(self.rehearse)} if self.rehearse else {}),
+            **(
+                {"release_branch": self.release_branch}
+                if self.release_branch != "main"
+                else {}
+            ),
+            **(
+                {"steps": [item.to_dict() for item in self.steps]} if self.steps else {}
+            ),
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> Candidate:
+        from piceli.gitops.candidate_steps import Step
+
         if not isinstance(value, Mapping):
             raise _invalid("candidate is Candidate(...)")
         return cls(
@@ -276,7 +320,26 @@ class Candidate:
                 CandidateCopy.from_dict(item) for item in value.get("copies") or ()
             ),
             source=value.get("source") or None,
+            releases=tuple(value.get("releases") or ()),
+            rehearse=tuple(value.get("rehearse") or ()),
+            release_branch=str(value.get("release_branch") or "main"),
+            steps=tuple(Step.from_dict(item) for item in value.get("steps") or ()),
         )
+
+
+def _release_names(value: Any, what: str) -> tuple[str, ...]:
+    """``Candidate(releases=)`` or ``rehearse=``: NixReleases or their names,
+    as names (0.99.0)."""
+    from piceli.infra.nix_releases import NixRelease
+
+    if isinstance(value, str | NixRelease) or not isinstance(value, Sequence):
+        raise _invalid(f"Candidate({what}=) is a list of NixRelease or their names")
+    names = tuple(item.name if isinstance(item, NixRelease) else item for item in value)
+    if not all(isinstance(item, str) and _LABEL.fullmatch(item) for item in names):
+        raise _invalid(f"Candidate({what}=) is a list of NixRelease or their names")
+    if len(set(names)) != len(names):
+        raise _invalid(f"Candidate({what}=) names a release twice")
+    return names
 
 
 def ledger_name(commit: str, component: str) -> str:
@@ -420,6 +483,12 @@ class Candidates:
         self._repository = repository
         self.state_dir = state_dir
         self._jobs: dict[str, _Job] = {}
+        from piceli.gitops.candidate_releases import CandidateReleases
+
+        #: 0.99.0: the prebuilt and rehearsed releases.
+        self.releases = CandidateReleases(state, candidate, clock=clock, log=log)
+        #: 0.99.0: what the steps need this poll (StepView), set by poll.
+        self.steps_view: Any = None
 
     # ------------------------------------------------------------ records
     @property
@@ -471,7 +540,9 @@ class Candidates:
         found: dict[str, dict[str, Any]] = {}
         for source in sources:
             for commit, entry in (record.get(source) or {}).items():
-                if isinstance(entry, Mapping):
+                # 0.99.0: a records-only commit (``via`` its base) made no
+                # run of its own, so no candidate of its own.
+                if isinstance(entry, Mapping) and not entry.get("via"):
                     found[str(commit)] = dict(entry)
         return found
 
@@ -502,6 +573,8 @@ class Candidates:
         document: Any = None,
         *,
         sources: Sequence[str] = (),
+        releases: Any = None,
+        steps: Any = None,
     ) -> None:
         """One poll: note the newest passed commit, cancel what it
         supersedes, start what is due, take in the copies' results, prune.
@@ -510,8 +583,16 @@ class Candidates:
             (``{env: {source: {commit: {last_run, last_at, ...}}}}``).
         :param document: The history document (the digests of a run).
         :param sources: The environment's source keys; ``Candidate(source=)``
-            (else the first one) names the candidate's commit."""
+            (else the first one) names the candidate's commit.
+        :param releases: (0.99.0) The controller's
+            :class:`~piceli.gitops.candidate_releases.ReleaseView`; without
+            one, a candidate with releases waits after its copies.
+        :param steps: (0.99.0) The
+            :class:`~piceli.gitops.candidate_steps.StepView`; without one, a
+            candidate with steps waits after its copies."""
         self._sources = tuple(sources)
+        self.releases.view = releases
+        self.steps_view = steps
         now = self.clock()
         if (why := self.unknown_source()) is not None:
             if self.state.get(SOURCE_ERROR_KEY) != why:
@@ -572,6 +653,10 @@ class Candidates:
         job = self._jobs.get(commit)
         if job is not None:
             job.cancel.set()
+        self.releases.drop(record)  # 0.99.0: its wanted builds go
+        from piceli.gitops import candidate_steps
+
+        candidate_steps.drop(self.state, record)  # 0.99.0
         record.update(
             state="cancelled",
             since=_iso(self.clock()),
@@ -589,13 +674,26 @@ class Candidates:
             due = _epoch(record.get("quiet_until"))
             if due is None or now >= due:
                 self._begin(commit, record, now)
+        if (
+            state == "ready"
+            and self.releases.names
+            and record.get("releases")
+            and not record.get("released")
+        ):
+            # 0.99.0: a newer head that still pins the commit prebuilds again.
+            self._copied(commit, record, now)
+            return
         if record.get("state") != "building":
             return
         if record.get("plan") is None:
             if not self._plan(commit, record, document):
                 return
-        if not self.candidate.copies:
-            self._ready(commit, record, now)
+        if not self.candidate.copies or (
+            commit not in self._jobs
+            and record.get("copies")
+            and all(value == "copied" for value in record["copies"].values())
+        ):
+            self._copied(commit, record, now)
             return
         job = self._jobs.get(commit)
         if job is None or (job.cancel.is_set() and job.done):
@@ -809,7 +907,7 @@ class Candidates:
         ]
         if not failures:
             if all(value == "copied" for value in record["copies"].values()):
-                self._ready(commit, record, now)
+                self._copied(commit, record, now)
             return
         name, reason = failures[0]
         attempts = int(record.get("attempts") or 0) + 1
@@ -824,6 +922,59 @@ class Candidates:
             )
             return
         self._fail(commit, record, str(reason), detail)
+
+    def _copied(self, commit: str, record: dict[str, Any], now: float) -> None:
+        """The copies are done (or there are none): the candidate is ready,
+        or (0.99.0) its steps run and its releases are prebuilt and rehearsed
+        first."""
+        if self.candidate.steps:  # 0.99.0: the steps first, in order
+            from piceli.gitops import candidate_steps
+
+            view = self.steps_view
+            if view is None:
+                record.update(reason=None, retry_at=None)
+                record["detail"] = "the steps wait for the controller's view"
+                return
+            verdict, reason, detail = candidate_steps.advance(
+                self.state, commit, record, self.candidate.steps,
+                environment=self.candidate.environment,
+                sources=view.sources, refs=view.refs,
+                release_sources=view.release_sources,
+                release_branch=self.candidate.release_branch,
+                now=now, log=self.log,
+            )  # fmt: skip
+            if verdict == "failed":
+                candidate_steps.drop(self.state, record)
+                self.releases.drop(record)
+                self._fail(commit, record, str(reason), str(detail or ""))
+                return
+            if verdict != "done":
+                record.update(reason=reason, retry_at=None)
+                if detail:
+                    record["detail"] = detail
+                else:
+                    record.pop("detail", None)
+                return
+        if not self.releases.names:
+            self._ready(commit, record, now)
+            return
+        verdict, reason, detail = self.releases.advance(commit, record, now)
+        if verdict == "ready":
+            if record.get("state") != "ready":
+                self._ready(commit, record, now)
+            return
+        if verdict == "failed":
+            self.releases.drop(record)
+            self._fail(commit, record, str(reason), str(detail or ""))
+            return
+        if record.get("state") == "ready":
+            record.update(state="building", since=_iso(now))
+            self.log(f"candidate {commit[:7]}: a newer head prebuilds again")
+        record.update(reason=reason, retry_at=None)
+        if detail:
+            record["detail"] = detail
+        else:
+            record.pop("detail", None)
 
     def _ready(self, commit: str, record: dict[str, Any], now: float) -> None:
         record.update(state="ready", since=_iso(now), reason=None)
@@ -861,6 +1012,10 @@ class Candidates:
                 or record.get("state") in ("waiting", "building")
             ):
                 continue
+            self.releases.drop(record)  # 0.99.0
+            from piceli.gitops import candidate_steps
+
+            candidate_steps.drop(self.state, record)  # 0.99.0
             del records[commit]
             self._jobs.pop(commit, None)
             self.log(f"candidate {commit[:7]}: dropped (keeping {self.candidate.keep})")
@@ -924,6 +1079,10 @@ class Candidates:
                 "digests": [],
             }
         record.update(requested=True, quiet_until=_iso(now))
+        self.releases.retry(record)  # 0.99.0: the failed parts start again
+        from piceli.gitops import candidate_steps
+
+        candidate_steps.retry(record)  # 0.99.0: a failed step runs again
         self._begin(full, record, now)
         self.log(f"candidate {full[:7]}: requested")
         return full
@@ -945,6 +1104,48 @@ class Candidates:
         self.log(f"candidate {full[:7]}: released")
         return full
 
+    def published(self, body: Mapping[str, Any]) -> None:
+        """A ``nix-published`` answer of a prebuild (0.99.0).
+
+        :raises GitOpsError: ``gitops-request-invalid``."""
+        self.releases.published(body)
+
+    def rehearsed(self, body: Mapping[str, Any]) -> None:
+        """A ``nix-rehearsed`` answer (0.99.0).
+
+        :raises GitOpsError: ``gitops-request-invalid``."""
+        self.releases.rehearsed(body)
+
+    def step_done(self, body: Mapping[str, Any]) -> None:
+        """A build host's ``candidate-step-done`` answer (0.99.0).
+
+        :raises GitOpsError: ``gitops-request-invalid``."""
+        from piceli.gitops import GitOpsError
+        from piceli.gitops.candidate_steps import KIND, apply_answer
+        from piceli.infra.remote_builds import STATE_KEY as WANTED
+
+        wanted = self.state.get(WANTED) or {}
+        entry = wanted.get(str(body.get("id")))
+        if not isinstance(entry, dict) or entry.get("kind") != KIND:
+            raise GitOpsError("gitops-request-invalid", "no such wanted step")
+        record = self.records.get(str(entry.get("candidate")))
+        step = ((record or {}).get("steps") or {}).get(str(entry.get("step")))
+        if (
+            record is None
+            or not isinstance(step, dict)
+            or step.get("build") != entry["id"]
+        ):
+            del wanted[entry["id"]]
+            self.log(f"candidate step {entry.get('label')}: a superseded step ended")
+            return
+        found = apply_answer(record, entry, body, now=self.clock())  # raises first
+        del wanted[entry["id"]]
+        commit = str(entry["candidate"])
+        self.log(
+            f"candidate {commit[:7]}: step {entry['step']} {found['state']}"
+            + (f" ({found['reason']})" if found.get("reason") else "")
+        )
+
     # ------------------------------------------------------------ status
     def status(self) -> list[dict[str, Any]]:
         """``[{commit, state, since, reason, copies, ...}]``, newest first."""
@@ -955,7 +1156,12 @@ def status_view(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The candidates of ``state`` as the status lists them, newest first:
     ``commit``, ``state``, ``since``, ``reason``, ``detail``, ``copies``
     (``{component: pending|copied|failed}``), ``released``, ``run``,
-    ``passed_at``, ``quiet_until`` (while waiting) and ``digests``."""
+    ``passed_at``, ``quiet_until`` (while waiting) and ``digests``; 0.99.0:
+    ``releases`` (``{name: {state, commit, build, store_path, nar_hash,
+    manifest_sha256, reason, detail, rehearsal?}}``) when it has some, and
+    ``steps`` (:func:`piceli.gitops.candidate_steps.status`) likewise."""
+    from piceli.gitops import candidate_steps
+
     records = state.get(STATE_KEY) or {}
     ordered = sorted(
         (key for key, item in records.items() if isinstance(item, Mapping)),
@@ -979,8 +1185,59 @@ def status_view(state: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "passed_at": record.get("passed_at"),
                 **({"quiet_until": record.get("quiet_until")} if waiting else {}),
                 "digests": list(record.get("digests") or ()),
+                **(
+                    {"releases": _releases_view(record["releases"])}
+                    if record.get("releases")
+                    else {}
+                ),
+                **(
+                    {"steps": candidate_steps.status(record)}
+                    if record.get("steps")
+                    else {}
+                ),
             }
         )
+    return found
+
+
+def _releases_view(releases: Mapping[str, Any]) -> dict[str, Any]:
+    """The releases of a candidate as the status lists them (0.99.0)."""
+    found: dict[str, Any] = {}
+    for name, release in sorted(releases.items()):
+        if not isinstance(release, Mapping):
+            continue
+        item = {
+            key: release.get(key)
+            for key in (
+                "state",
+                "commit",
+                "build",
+                "store_path",
+                "nar_hash",
+                "manifest_sha256",
+                "reason",
+                "detail",
+                "since",
+            )
+        }
+        if isinstance(release.get("claimed"), Mapping):
+            item["claimed"] = dict(release["claimed"])
+        rehearsal = release.get("rehearsal")
+        if isinstance(rehearsal, Mapping):
+            item["rehearsal"] = {
+                key: rehearsal.get(key)
+                for key in (
+                    "state",
+                    "reason",
+                    "detail",
+                    "host",
+                    "at",
+                    "build",
+                    "outcome",
+                    "waited_seconds",
+                )
+            } | {"checks": list(rehearsal.get("checks") or ())}
+        found[str(name)] = item
     return found
 
 
@@ -999,12 +1256,54 @@ def describe(item: Mapping[str, Any]) -> str:
     elif state == "building":
         copies = item.get("copies") or {}
         done = sum(1 for value in copies.values() if value == "copied")
-        why = f"building ({done}/{len(copies)} copied)" if copies else "building"
+        parts = [f"{done}/{len(copies)} copied"] if copies else []
+        releases = item.get("releases") or {}
+        if releases:  # 0.99.0
+            built = sum(
+                1 for value in releases.values() if value.get("state") == "built"
+            )
+            parts.append(f"{built}/{len(releases)} prebuilt")
+        why = f"building ({', '.join(parts)})" if parts else "building"
         if item.get("reason"):  # a transient failure waiting for its next try
             why += f", {item['reason']}" + (f" ({detail})" if detail else "")
     elif why and detail:
         why = f"{why} ({detail})"
     return f"{name}: not ready: {why or state}"
+
+
+def describe_releases(item: Mapping[str, Any]) -> list[str]:
+    """One line per release of a candidate (0.99.0): ``  web-1: built
+    abc123456789 /nix/store/...`` and its rehearsal, if any."""
+    lines = []
+    for name, release in sorted((item.get("releases") or {}).items()):
+        state = release.get("state")
+        commit = str(release.get("commit") or "")[:COMMIT_LENGTH]
+        line = f"  {name}: {state}" + (f" {commit}" if commit else "")
+        if state == "built" and release.get("store_path"):
+            line += f" {release['store_path']}"
+        elif release.get("reason"):
+            line += f" ({release.get('detail') or release['reason']})"
+        lines.append(line)
+        rehearsal = release.get("rehearsal")
+        if isinstance(rehearsal, Mapping):
+            host = rehearsal.get("host") or "?"
+            said = f"    rehearsal on {host}: {rehearsal.get('state')}"
+            if rehearsal.get("detail"):
+                said += f" ({rehearsal['detail']})"
+            checks = rehearsal.get("checks") or ()
+            if checks:
+                passed = sum(1 for check in checks if check.get("passed"))
+                said += f", {passed}/{len(checks)} checks passed"
+            lines.append(said)
+    return lines
+
+
+def describe_steps(item: Mapping[str, Any]) -> list[str]:
+    """0.99.0: one line per step of a listed candidate (indented), its log
+    tail under a failed one."""
+    from piceli.gitops.candidate_steps import describe as describe_step
+
+    return [f"  {line}" for line in describe_step(item.get("steps") or {})]
 
 
 def _load_credentials(secret: str) -> Any:

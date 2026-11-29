@@ -151,16 +151,30 @@ CHF, and `flavors=["a1-ram2-disk20-perf1"]`, its smallest (1 vCPU, 2 GB);
 [pairs you make yourself](#s3-pairs-you-make-yourself).
 
 ```python
-from piceli.infra import Bucket, Image, Infomaniak, Infrastructure, PrimaryIp, Rule, Server
+from piceli.infra import (
+    Bucket,
+    Image,
+    Infomaniak,
+    Infrastructure,
+    PrimaryIp,
+    Rule,
+    Server,
+)
 
 cloud = Infomaniak(credentials="cloud", prices={"a1-ram2-disk20-perf1": 4.70})
 base = Image("host-base", file="result/host.qcow2", sha256="9f86d0…")
 host = Server(
-    "host-1", provider=cloud, type="a1-ram2-disk20-perf1", image=base,
+    "host-1",
+    provider=cloud,
+    type="a1-ram2-disk20-perf1",
+    image=base,
     ipv4=PrimaryIp("host-1-port", protect=True),  # the port keeps the address
-    firewall=[Rule.tcp(443), Rule.udp(3478)], ssh_keys=["ssh-ed25519 AAAA… owner@example.com"],
+    firewall=[Rule.tcp(443), Rule.udp(3478)],
+    ssh_keys=["ssh-ed25519 AAAA… owner@example.com"],
 )  # no cluster=: a plain host
-infra = Infrastructure("web", servers=[host], buckets=[Bucket("my-cache", provider=cloud)])
+infra = Infrastructure(
+    "web", servers=[host], buckets=[Bucket("my-cache", provider=cloud)]
+)
 ```
 
 | Declared | Rendered |
@@ -300,10 +314,14 @@ EC2 credentials carry none: their name (`<infra>-<digest>`) and the ledger stand
 `infra apply` creates them:
 
 ```python
-nix_bucket = Bucket("my-cache", provider=cloud, keys=[
-    S3Key("cache-write"),                 # the build host: put and delete
-    S3Key("cache-read", access="read"),   # the hosts
-])
+nix_bucket = Bucket(
+    "my-cache",
+    provider=cloud,
+    keys=[
+        S3Key("cache-write"),  # the build host: put and delete
+        S3Key("cache-read", access="read"),  # the hosts
+    ],
+)
 cache = NixCache("cache-1:…", bucket=nix_bucket)  # write_credentials: cache-write
 ```
 
@@ -385,9 +403,13 @@ piceli secrets s3 cache-read --prompt
 ```
 
 ```python
-nix_bucket = Bucket("my-cache", provider=cloud)   # no keys=
-cache = NixCache("cache-1:…", bucket=nix_bucket,
-                 write_credentials="cache-write", read_credentials="cache-read")
+nix_bucket = Bucket("my-cache", provider=cloud)  # no keys=
+cache = NixCache(
+    "cache-1:…",
+    bucket=nix_bucket,
+    write_credentials="cache-write",
+    read_credentials="cache-read",
+)
 ```
 
 `piceli secrets status` lists both `missing` (0.26.2; `pending` before),
@@ -412,16 +434,32 @@ provider (1.3.3, Porkbun API v3, pinned with every platform's hashes);
 Porkbun holds no servers.
 
 ```python
-from piceli.infra import DnsRecord, Infomaniak, Infrastructure, Porkbun, PrimaryIp, Server
+from piceli.infra import (
+    DnsRecord,
+    Infomaniak,
+    Infrastructure,
+    Porkbun,
+    PrimaryIp,
+    Server,
+)
 
 cloud, dns = Infomaniak(credentials="cloud"), Porkbun(credentials="porkbun")
-host = Server("host-1", provider=cloud, type="a1-ram2-disk20-perf1",
-              image="debian-12", ipv4=PrimaryIp("host-1-port"))
-infra = Infrastructure("web", servers=[host], records=[
-    DnsRecord("example.com", "www", "A", server=host, provider=dns),
-    DnsRecord("example.com", "www", "AAAA", server=host, provider=dns),
-    DnsRecord("example.com", "@", "TXT", value="v=spf1 -all", provider=dns),
-])
+host = Server(
+    "host-1",
+    provider=cloud,
+    type="a1-ram2-disk20-perf1",
+    image="debian-12",
+    ipv4=PrimaryIp("host-1-port"),
+)
+infra = Infrastructure(
+    "web",
+    servers=[host],
+    records=[
+        DnsRecord("example.com", "www", "A", server=host, provider=dns),
+        DnsRecord("example.com", "www", "AAAA", server=host, provider=dns),
+        DnsRecord("example.com", "@", "TXT", value="v=spf1 -all", provider=dns),
+    ],
+)
 ```
 
 - **Addresses are references.** A record's answer for a server comes from

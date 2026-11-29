@@ -75,6 +75,10 @@ REQUEST_KINDS = (
     "candidate",
     # 0.89.0: an idle build host renews its lease (it is live, not dead)
     "build-host-lease",
+    # 0.99.0: a build host rehearsed a candidate's prebuild on its host
+    "nix-rehearsed",
+    # 0.99.0: a build host ran a candidate's step (committed its records)
+    "candidate-step-done",
 )  # fmt: skip
 #: Env states a status may carry.
 ENV_STATES = (
@@ -394,6 +398,82 @@ def nix_published_request(
     )
 
 
+#: 0.99.0: the outcomes of a rehearsal (``nix-rehearsed``).
+REHEARSAL_OUTCOMES = ("passed", "failed", "timeout")
+#: 0.99.0: at most this many stages and checks of a rehearsal's attempt.
+_REHEARSAL_ITEMS = 16
+
+
+def _rehearsal_attempt(attempt: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """0.99.0: a host attempt's stages and checks, bounded: ``{"stages":
+    {name: {state, seconds, reason?}}, "checks": [{name, passed, code?}]}``."""
+    if not isinstance(attempt, Mapping):
+        return None
+    stages: dict[str, Any] = {}
+    found = attempt.get("stages")
+    for item in (found if isinstance(found, list) else [])[:_REHEARSAL_ITEMS]:
+        if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
+            continue
+        seconds = item.get("seconds")
+        stage: dict[str, Any] = {
+            "state": str(item.get("state") or "")[:16] or None,
+            "seconds": seconds
+            if isinstance(seconds, int | float) and not isinstance(seconds, bool)
+            else None,
+        }
+        if item.get("reason"):
+            stage["reason"] = str(item["reason"])[:64]
+        stages[str(item["name"])[:32]] = stage
+    checks: list[dict[str, Any]] = []
+    found = attempt.get("checks")
+    for item in (found if isinstance(found, list) else [])[:_REHEARSAL_ITEMS]:
+        if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
+            continue
+        passed = item.get("passed", item.get("state") == "passed") is True
+        check: dict[str, Any] = {"name": str(item["name"])[:64], "passed": passed}
+        code = item.get("code") or (None if passed else "host-check-failed")
+        if code:
+            check["code"] = str(code)[:64]
+        checks.append(check)
+    return {"stages": stages, "checks": checks}
+
+
+def nix_rehearsed_request(
+    build: str,
+    host: str,
+    outcome: str,
+    *,
+    reason: str | None = None,
+    message: str | None = None,
+    attempt: Mapping[str, Any] | None = None,
+    published_at: str | None = None,
+    waited_seconds: float | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """0.99.0: the build host rehearsed the wanted ``nix-rehearse`` build
+    ``build``: it moved the rehearsal host's branch pointer to the
+    candidate's prebuild and waited for that host. ``outcome`` is
+    ``passed`` (the host runs it with its checks passed), ``failed`` (the
+    host refused it, failed it or rolled it back) or ``timeout``;
+    ``reason`` a registered code, ``message`` a short text, ``attempt`` the
+    host's attempt (its stages and checks, bounded), ``published_at`` the
+    pointer's, ``waited_seconds`` how long it waited."""
+    if outcome not in REHEARSAL_OUTCOMES:
+        raise GitOpsError("gitops-request-invalid", "not a rehearsal outcome")
+    return request(
+        "nix-rehearsed",
+        id=_build_id(build),
+        host=str(host)[:64],
+        outcome=outcome,
+        reason=str(reason)[:64] if reason else None,
+        message=str(message)[:300] if message else None,
+        attempt=_rehearsal_attempt(attempt),
+        published_at=str(published_at)[:40] if published_at else None,
+        waited_seconds=None
+        if waited_seconds is None
+        else round(max(0.0, float(waited_seconds)), 1),
+    )
+
+
 def built_request(
     build: str,
     host: str,
@@ -480,6 +560,34 @@ def build_failed_request(
         reason=str(reason)[:300],
         log_tail=str(log_tail)[-8000:],
         **extra,
+    )
+
+
+def candidate_step_done_request(
+    build: str, host: str, answer: Mapping[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """0.99.0: the candidate step ``build`` ran on ``host``: the fields of
+    :func:`piceli.infra.candidate_step_runner.run_step` (``outcome``
+    ``passed`` or ``failed``, the ``commit`` pushed or ``None``, the
+    ``files``, the ``reason`` code, a short ``message``, the masked
+    ``log_tail`` and the ``seconds``), bounded."""
+    seconds = answer.get("seconds")
+    files = answer.get("files")
+    return request(
+        "candidate-step-done",
+        id=_build_id(build),
+        host=str(host)[:64],
+        outcome=str(answer.get("outcome") or "failed")[:16],
+        commit=str(answer["commit"])[:40] if answer.get("commit") else None,
+        files=[str(item)[:4096] for item in files[:100]]
+        if isinstance(files, list)
+        else [],
+        reason=str(answer["reason"])[:64] if answer.get("reason") else None,
+        message=str(answer["message"])[:300] if answer.get("message") else None,
+        log_tail=str(answer.get("log_tail") or "")[-4000:],
+        seconds=round(float(seconds), 3)
+        if isinstance(seconds, int | float) and not isinstance(seconds, bool)
+        else None,
     )
 
 

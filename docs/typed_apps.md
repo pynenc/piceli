@@ -434,8 +434,17 @@ app.deployment(
         Container(
             name="fetch",
             image=ctx.image("tools"),
-            command=["piceli", "artifacts", "fetch-file", "--from", "oci://...",
-                     "--digest", "sha256:...", "--out", "/srv/downloads/app.tar"],
+            command=[
+                "piceli",
+                "artifacts",
+                "fetch-file",
+                "--from",
+                "oci://...",
+                "--digest",
+                "sha256:...",
+                "--out",
+                "/srv/downloads/app.tar",
+            ],
             volumes={"/srv/downloads": downloads},
         )
     ],

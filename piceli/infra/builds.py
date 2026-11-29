@@ -520,7 +520,9 @@ def _image_records(
     hosts_hold: set[str] = set()  # 0.89.0: builds a host took over from a Job
     for entry in controller.get("builds_wanted") or ():
         entry = _dict(entry)
-        if entry.get("kind") == "nix-publish":
+        from piceli.infra.nix_releases import NIX_KINDS
+
+        if entry.get("kind") in NIX_KINDS:  # 0.99.0: a rehearsal too
             continue
         if entry.get("fallback") and not entry.get("claimed"):
             continue  # 0.89.0: its in-cluster Job runs: the Job's record below
