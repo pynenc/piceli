@@ -119,6 +119,12 @@ OUTPUT_LINES = 20
 OUTPUT_CHARS = 2000
 
 
+def _count(number: int, noun: str) -> str:
+    """``1 generation``, ``3 generations``: the noun agrees with its count
+    (0.99.1, ops#120)."""
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
 class Failure(Exception):
     """A refused or failed step; ``code`` is a registered ``host-*`` code."""
 
@@ -1514,7 +1520,7 @@ class Agent:
         record["seconds"] = round(self.monotonic() - started, 3)
         self.reporter.event(
             "piceli.host.prune",
-            f"prune {record['state']}: {len(record['deleted'])} generations deleted",
+            f"prune {record['state']}: {_count(len(record['deleted']), 'generation')} deleted",
             trace, error=record["state"] == "failed", **{
                 "piceli.state": record["state"], "piceli.reason": record["reason"],
                 "piceli.keep": keep, "piceli.deleted": len(record["deleted"]),

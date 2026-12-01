@@ -187,3 +187,13 @@ def test_generations_are_declared_and_reach_the_boot_loader(
     assert "boot.loader.systemd-boot.configurationLimit = lib.mkDefault 3;" in text
     assert "users.users.root.linger = lib.mkDefault true;" in text  # 0.58.0
     assert 'nix_store = "${config.nix.package}/bin/nix-store";' in text
+
+
+@pytest.mark.parametrize(
+    ("number", "said"),
+    [(0, "0 generations"), (1, "1 generation"), (3, "3 generations")],
+)
+def test_the_prune_line_agrees_with_its_count(number: int, said: str) -> None:
+    from piceli.hosts.agent import _count
+
+    assert _count(number, "generation") == said

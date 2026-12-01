@@ -4,6 +4,14 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.99.1
+
+### The prune line agrees with its count (ops#120)
+
+- The host agent's `piceli.host.prune` event says "1 generation deleted"
+  and "3 generations deleted" (it said "1 generations"). The count stays
+  in the event's `piceli.deleted` field.
+
 ## Version 0.99.0
 
 ### Records-only commits start no run (ops#119)
