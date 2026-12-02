@@ -4,6 +4,26 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.99.2
+
+### A value change rolls only the workloads that read it (ops#121)
+
+- In a `piceli bundle --helm` chart, a workload's `configmaps-digest`
+  hashes only the values written into the ConfigMaps that workload reads
+  (it hashed every value). Changing a value that only the collector's
+  ConfigMap reads restarts only the collector; a value no ConfigMap reads
+  restarts nothing.
+
+### An unchanged upgrade after an install restarts nothing (ops#121)
+
+- The chart makes its generated Secret values once per render, and each
+  workload's `secrets-digest` hashes those same values, only for the
+  Secrets that workload reads. Before, at install, the digest was computed
+  from other random values than the ones stored, so the first `helm
+  upgrade` restarted every pod.
+- Upgrading to a chart built with 0.99.2 restarts each workload once, as
+  its digests take the new form.
+
 ## Version 0.99.1
 
 ### The prune line agrees with its count (ops#120)

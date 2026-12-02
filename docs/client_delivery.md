@@ -233,6 +233,24 @@ RSA; other sizes and IP addresses are refused (`bundle-secret-unsupported`):
 use the kustomize bundle for those. Build
 images from `--receipt` are refused: push them and declare them by digest.
 
+**What rolls on an upgrade** (0.99.2). Each workload's pod template carries
+two digest annotations, and a pod restarts only when one of them (or the
+pod template itself) changes:
+
+- `configmaps-digest` hashes the ConfigMaps the pod reads (volumes,
+  projected volumes, `envFrom`, `env.valueFrom`) and the values written into
+  those ConfigMaps. Changing a value that only another workload's ConfigMap
+  reads restarts only that workload; a value no ConfigMap reads
+  (`storageClass`, for example) restarts nothing.
+- `secrets-digest` hashes the generated and imported values of the Secrets
+  the pod reads. They are made once per render, so the digest matches what
+  the Secrets store, at install too: an install followed by an upgrade with
+  no change restarts nothing.
+
+Before 0.99.2 both digests hashed every value and every Secret, so any
+change restarted every workload, and the first upgrade after an install
+restarted them all. Upgrading to a 0.99.2 chart restarts each workload once.
+
 **Argo CD and `helm template`.** They render without a cluster, so `lookup`
 finds nothing and a generated value would change on every render (and roll
 the pods). There, the client creates the Secret (random values for the

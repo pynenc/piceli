@@ -62,6 +62,11 @@ kustomize base and ``prepare.sh``:
   ``nodeAffinity``). Since 0.98.0 ``scheduling=["web"]`` gives them only to
   the named workloads (a DaemonSet that runs on every node keeps its own),
   and to the probe when its claim is one of theirs.
+- **Rolling** (0.99.2). A workload's ``configmaps-digest`` hashes only the
+  values its own ConfigMaps read, and its ``secrets-digest`` only the
+  values of the Secrets it reads, made once per render: a value change
+  rolls only the workloads that read it, and an unchanged upgrade after an
+  install rolls nothing.
 
 Cluster-scoped objects (ClusterRoles and their bindings) are part of the
 release, so ``helm uninstall`` removes them. The chart is deterministic: the
@@ -651,6 +656,12 @@ def _group(expression: str) -> str:
     return expression if expression.startswith("(") else f"({expression})"
 
 
+def _digest(parts: Sequence[str]) -> str:
+    """``sha256:<hex>`` of ``parts`` joined by spaces (Sprig's ``cat``), as JSON."""
+    content = parts[0] if len(parts) == 1 else f"(cat {' '.join(parts)})"
+    return f'{{{{ printf "sha256:%s" (sha256sum {content}) | toJson }}}}'
+
+
 def _check_dependencies(
     when: Mapping[str, Sequence[str]],
     requires: Mapping[str, Sequence[str]],
@@ -800,6 +811,10 @@ class _Templater:
         #: 0.62.0: value path → its ``values.yaml`` default.
         self.value_defaults = dict(value_defaults or {})
         self.storage_env = dict(storage_env or {})
+        #: 0.99.2: ConfigMap name → the value paths its content reads.
+        self.config_reads: dict[str, frozenset[str]] = {}
+        #: 0.99.2: app Secret name → the generator outputs it holds.
+        self.secret_outputs: dict[str, tuple[str, ...]] = {}
         self.placed: set[tuple[str, int]] = set()  # (value path, target number)
         self.env_set: set[str] = set()
         self.sites: list[_Site] = []
@@ -952,34 +967,7 @@ class _Templater:
             return
         annotations = _dig(manifest, (*pod_path[:-1], "metadata", "annotations"))
         if isinstance(annotations, dict):
-            for name, helper in ((CONFIG_DIGEST, "config"), (SECRET_DIGEST, "secrets")):
-                key = self.naming.key(name)
-                if isinstance(annotations.get(key), str):
-                    digest = (
-                        f'{{{{ printf "sha256:%s" (sha256sum (cat {_literal(annotations[key])} '
-                        f'(include "{self.name}.{helper}" $))) | toJson }}}}'
-                    )
-                    if helper == "secrets" and self.secret_values:
-                        # 0.80.0: the names of the existing Secrets join the
-                        # digest, so another name rolls the pods.
-                        names = " ".join(
-                            f'({_value(path)} | default "")'
-                            for path in sorted(set(self.secret_values.values()))
-                        )
-                        digest = (
-                            f'{{{{ printf "sha256:%s" (sha256sum (cat {_literal(annotations[key])} '
-                            f'(include "{self.name}.{helper}" $) {names})) | toJson }}}}'
-                        )
-                    if helper == "secrets" and self.secret_names:
-                        # 0.31.0: an existing Secret: its name, never its values.
-                        digest = (
-                            "{{ if $.Values.existingSecret }}"
-                            '{{ printf "sha256:%s" (sha256sum (printf "existing:%s" '
-                            "$.Values.existingSecret)) | toJson }}{{ else }}"
-                            + digest
-                            + "{{ end }}"
-                        )
-                    annotations[key] = self.scalar(digest)
+            self.digests(annotations, pod)
         if self.secret_names or self.secret_values:
             self.existing_secret(pod)
         if _reads_release_name(pod, self.naming):
@@ -1008,6 +996,70 @@ class _Templater:
                 '{{ $names = append $names (dict "name" .) }}{{ end }}'
                 "{{ toJson $names }}",
             )
+
+    def digests(self, annotations: dict[str, Any], pod: Mapping[str, Any]) -> None:
+        """The pod template's digests cover only what this pod reads (0.99.2).
+
+        ``configmaps-digest``: the bundle's digest of the ConfigMaps the pod
+        reads, and the values written into those ConfigMaps (``config_reads``).
+        A value the pod template itself reads changes the template anyway.
+        ``secrets-digest``: the bundle's digest and the generated values held
+        by the Secrets the pod reads, from the same memoized
+        ``<name>.secrets`` the Secrets template writes, so an install followed
+        by an unchanged upgrade rolls nothing."""
+        from piceli.k8s.ops.content_digest import pod_references
+
+        refs = pod_references(pod)
+        config_key = self.naming.key(CONFIG_DIGEST)
+        own = annotations.get(config_key)
+        if isinstance(own, str):
+            reads = sorted(
+                {
+                    path
+                    for kind, name in refs
+                    if kind == "ConfigMap"
+                    for path in self.config_reads.get(name, ())
+                }
+            )
+            parts = [_literal(own)]
+            if reads:
+                listed = " ".join(_group(_value(path)) for path in reads)
+                parts.append(f"(toJson (list {listed}))")
+            annotations[config_key] = self.scalar(_digest(parts))
+        secret_key = self.naming.key(SECRET_DIGEST)
+        own = annotations.get(secret_key)
+        if not isinstance(own, str):
+            return
+        outputs = sorted(
+            {
+                output
+                for kind, name in refs
+                if kind == "Secret"
+                for output in self.secret_outputs.get(name, ())
+            }
+        )
+        parts = [_literal(own)]
+        if outputs:
+            picked = " ".join(_literal(output) for output in outputs)
+            parts.append(
+                f'(toJson (pick (include "{self.name}.secrets" $ | fromJson) {picked}))'
+            )
+        if self.secret_values:
+            # 0.80.0: the names of the existing Secrets join the digest, so
+            # another name rolls the pods.
+            parts += [
+                f'({_value(path)} | default "")'
+                for path in sorted(set(self.secret_values.values()))
+            ]
+        digest = _digest(parts)
+        if self.secret_names:
+            # 0.31.0: an existing Secret: its name, never its values.
+            digest = (
+                "{{ if $.Values.existingSecret }}"
+                '{{ printf "sha256:%s" (sha256sum (printf "existing:%s" '
+                "$.Values.existingSecret)) | toJson }}{{ else }}" + digest + "{{ end }}"
+            )
+        annotations[secret_key] = self.scalar(digest)
 
     def schedules(self, manifest: Mapping[str, Any]) -> bool:
         """0.98.0: whether the scheduling values reach this workload."""
@@ -1139,7 +1191,8 @@ def _secret_helper(
     optional_inputs: frozenset[str] = frozenset(),
     replaceable: Mapping[str, str] | None = None,
 ) -> str:
-    """``<name>.secrets``: every generator output as JSON, kept across upgrades.
+    """``<name>.secrets``: every generator output as JSON, kept across upgrades
+    and made once per render (0.99.2).
 
     An input named in ``optional_inputs`` (value names) may stay empty.
     0.80.0: ``replaceable`` (app Secret → the value that replaces it): a
@@ -1178,8 +1231,21 @@ def _secret_helper(
         for number, plan in enumerate(bundle.secrets)
         if plan.name in replaceable
     }
+    # 0.99.2: generated once per render. Every include of ``<name>.secrets``
+    # (the Secrets template, each workload's ``secrets-digest``) reads the
+    # same values, kept on the render's root context (shared by every
+    # template file); at install ``lookup`` finds nothing, so each include
+    # generated new random values and the digests never matched the stored
+    # Secrets.
+    cache = _literal(f"_{name}.secrets")
     lines = [
         f'{{{{- define "{name}.secrets" -}}}}',
+        f"{{{{- if not (hasKey . {cache}) -}}}}",
+        f'{{{{- $_ := set . {cache} (include "{name}.secretsMade" .) -}}}}',
+        "{{- end -}}",
+        f"{{{{- get . {cache} -}}}}",
+        "{{- end -}}",
+        f'{{{{- define "{name}.secretsMade" -}}}}',
         "{{- $out := dict -}}",
         '{{- $v := "" -}}',
     ]
@@ -1679,6 +1745,35 @@ def _secret_values(
     return where, keys
 
 
+def _config_reads(
+    objects: Sequence[BundleObject],
+    settings: Mapping[tuple[str, str], str],
+    values_at: Mapping[str, Sequence[tuple[list[str], str, int]]],
+    gates: Mapping[str, Collection[str]],
+) -> dict[str, frozenset[str]]:
+    """0.99.2: ConfigMap name → the value paths its rendered content reads.
+
+    The same reads :meth:`_Templater.manifest` writes: a setting per key
+    (``settings``: ``(ConfigMap, key)`` → value), each :class:`HelmValue`
+    aimed at it (``values_at``), and the boolean values that make it
+    optional or patch it (``gates``: file → value names). ``objects`` are
+    the base render and every variant."""
+    reads: dict[str, set[str]] = {}
+    for item in objects:
+        if item.kind != "ConfigMap":
+            continue
+        found = reads.setdefault(item.name, set())
+        for key in item.manifest.get("data") or {}:
+            value = settings.get((item.name, key))
+            if value is not None:
+                found.add(value)
+        found.update(
+            value for _p, value, _n in values_at.get(f"ConfigMap/{item.name}", ())
+        )
+        found.update(gates.get(item.file, ()))
+    return {name: frozenset(paths) for name, paths in reads.items()}
+
+
 def build_helm(
     bundle: Bundle,
     *,
@@ -1909,6 +2004,22 @@ def build_helm(
             f"optional object(s) {gated_and_patched} are also patched; patch only "
             "objects no value makes optional",
         )
+    templater.config_reads = _config_reads(
+        [*bundle.objects, *(item for v in variants.values() for item in v.objects)],
+        reverse,
+        values_at,
+        {
+            file: {name, *when.get(name, ())}
+            for file, name in (
+                *gated.items(),
+                *((file, owners[0]) for file, owners in changed.items()),
+            )
+        },
+    )
+    templater.secret_outputs = {
+        plan.name: tuple(output for _key, output in plan.keys)
+        for plan in bundle.secrets
+    }
 
     files: dict[str, bytes] = {}
     cluster_objects: list[str] = []
@@ -2236,7 +2347,7 @@ def build_helm(
         )
         + "\n"
     ).encode()
-    files["templates/_helpers.tpl"] = _helpers(bundle.name, inputs).encode()
+    files["templates/_helpers.tpl"] = _helpers(bundle.name).encode()
     if probe is not None:
         # 0.94.0: the name of the probe's claim, pod and namespaced objects.
         files["templates/_helpers.tpl"] += (
@@ -2470,9 +2581,9 @@ def _probe_template(bundle: Bundle, probe: StorageProbe, templater: _Templater) 
     return header + f"{{{{- if {flag} }}}}\n" + "".join(documents) + "{{- end }}\n"
 
 
-def _helpers(name: str, inputs: Mapping[str, str]) -> str:
-    omitted = " ".join(_literal(value) for value in sorted(inputs.values()))
-    config = f"(omit .Values {omitted})" if omitted else ".Values"
+def _helpers(name: str) -> str:
+    # 0.99.2: no ``<name>.config`` (every value): a workload's
+    # ``configmaps-digest`` reads only the values of its own ConfigMaps.
     return (
         f'{{{{- define "{name}.image" -}}}}\n'
         '{{- $registry := index . 2 | default "" -}}\n'
@@ -2481,9 +2592,6 @@ def _helpers(name: str, inputs: Mapping[str, str]) -> str:
         "{{- else -}}\n"
         "{{- index . 0 -}}\n"
         "{{- end -}}\n"
-        "{{- end -}}\n"
-        f'{{{{- define "{name}.config" -}}}}\n'
-        f"{{{{- toJson {config} -}}}}\n"
         "{{- end -}}\n"
         # 0.31.0: (list QUANTITY PERCENT) -> that share of the quantity, in bytes.
         f'{{{{- define "{name}.percentOf" -}}}}\n'
