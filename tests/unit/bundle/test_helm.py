@@ -607,7 +607,8 @@ def test_values_of_an_older_chart_render_with_the_defaults(
 
 def _stable(text: str) -> dict[tuple[str, str], dict[str, Any]]:
     """The objects without generated Secrets and digests: the Secrets are
-    random on each render, and the digests hash the whole values set."""
+    random on each render, and the digests hash them and the values the
+    workload's ConfigMaps read."""
     objects = {key: item for key, item in _objects(text).items() if key[0] != "Secret"}
     template = objects[("StatefulSet", "agent")]["spec"]["template"]["metadata"]
     for digest in ("piceli.io/secrets-digest", "piceli.io/configmaps-digest"):
@@ -957,3 +958,136 @@ def test_the_release_name_and_namespace_reach_the_env(tmp_path: Path) -> None:
     files = "\n".join(p.read_text() for p in plain.rglob("*.yaml"))
     assert "fieldPath: metadata.annotations['piceli.io/helm-release']" in files
     assert "piceli.io/helm-release:" not in files
+
+
+# ------------------------------------------------------------------ digests
+
+TWO_APP = """
+from piceli import (App, HelmChart, Pipeline, PodDefaults, Random, Resources,
+                    Secrets, Security, Target)
+
+app = App("shop", pod_defaults=PodDefaults(security=Security.restricted(
+    user=10001, read_only_root_filesystem=True)))
+secrets = Secrets(web_token=Random(32), collector_key=Random(32))
+web_secret = app.secret("web-secret", {"token": secrets.ref("web_token")})
+collector_secret = app.secret("collector-secret", {"key": secrets.ref("collector_key")})
+web_config = app.config("web-settings", {"greeting": "hello"})
+collector_config = app.config("collector-settings", {"endpoint": "otel:4317"})
+resources = Resources(cpu="10m", memory="16Mi", cpu_limit="100m", memory_limit="32Mi")
+app.deployment(
+    "web", image="registry.example/shop/web@sha256:" + "d" * 64,
+    env={"GREETING": web_config.key("greeting"), "TOKEN": web_secret.key("token")},
+    resources=resources,
+)
+app.deployment(
+    "collector", image="registry.example/shop/collector@sha256:" + "e" * 64,
+    env={"ENDPOINT": collector_config.key("endpoint"),
+         "KEY": collector_secret.key("key")},
+    resources=resources,
+)
+pipeline = Pipeline(app, Target.profile("client", namespace="shop"), secrets=secrets)
+chart = HelmChart(pipeline)
+"""
+WORKLOADS = ("web", "collector")
+
+
+def _two(tmp_path: Path) -> Path:
+    module = tmp_path / "two_app.py"
+    module.write_text(TWO_APP)
+    out = tmp_path / "two"
+    result = _run(f"{module}:chart", "--helm", "--out", str(out))
+    assert result.exit_code == 0, result.output
+    return out
+
+
+def _deployment_text(out: Path, name: str) -> str:
+    return (out / "templates" / f"{name}_deployment.apps_shop_{name}.yaml").read_text()
+
+
+def _annotation(
+    objects: dict[tuple[str, str], dict[str, Any]], name: str, key: str
+) -> str:
+    template = objects[("Deployment", name)]["spec"]["template"]["metadata"]
+    return str(template["annotations"][f"piceli.io/{key}"])
+
+
+def test_each_digest_reads_only_its_own_values_and_secrets(tmp_path: Path) -> None:
+    """0.99.2: no digest hashes every value; the Secrets are made once."""
+    out = _two(tmp_path)
+    helpers = (out / "templates" / "_helpers.tpl").read_text()
+    assert 'define "shop.config"' not in helpers
+    assert '{{- if not (hasKey . "_shop.secrets") -}}' in helpers
+    assert (
+        '{{- $_ := set . "_shop.secrets" (include "shop.secretsMade" .) -}}' in helpers
+    )
+    for name, mine, theirs in (
+        ("web", ("greeting", "web_token"), ("endpoint", "collector_key")),
+        ("collector", ("endpoint", "collector_key"), ("greeting", "web_token")),
+    ):
+        text = _deployment_text(out, name)
+        assert "shop.config" not in text
+        config = next(line for line in text.splitlines() if "configmaps-digest" in line)
+        secret = next(line for line in text.splitlines() if "secrets-digest" in line)
+        assert f"$.Values.{mine[0]}" in config
+        assert f"$.Values.{theirs[0]}" not in config
+        assert f'"{mine[1]}"' in secret and f'"{theirs[1]}"' not in secret
+
+
+def test_a_value_rolls_only_the_workloads_that_read_it(
+    helm: str, tmp_path: Path
+) -> None:
+    """0.99.2: a value one workload's ConfigMap reads changes only that
+    workload's ``configmaps-digest``; a value no ConfigMap reads changes none."""
+    out = _two(tmp_path)
+
+    def digests(*args: str) -> dict[str, str]:
+        result = _template(helm, out, *args)
+        assert result.returncode == 0, result.stderr
+        objects = _objects(result.stdout)
+        return {
+            name: _annotation(objects, name, "configmaps-digest") for name in WORKLOADS
+        }
+
+    default = digests()
+    assert all(value.startswith("sha256:") for value in default.values())
+    assert digests() == default  # stable across renders
+    greeting = digests("--set", "greeting=hi")
+    assert greeting["web"] != default["web"]
+    assert greeting["collector"] == default["collector"]
+    endpoint = digests("--set", "endpoint=otel:4318")
+    assert endpoint["collector"] != default["collector"]
+    assert endpoint["web"] == default["web"]
+    neither = digests(
+        "--set", "storageClass=fast", "--set", "image.registry=mirror.example/cache"
+    )
+    assert neither == default
+
+
+def _go_json(value: Any) -> str:
+    """``value`` as Sprig's ``toJson`` writes it (sorted keys, HTML escaped)."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def test_the_secrets_digest_hashes_the_stored_values(helm: str, tmp_path: Path) -> None:
+    """0.99.2: in one render (an install: ``lookup`` finds nothing) each
+    workload's ``secrets-digest`` hashes the very values its Secret stores,
+    so the first ``helm upgrade`` without a change rolls nothing."""
+    out = _two(tmp_path)
+    result = _template(helm, out)
+    assert result.returncode == 0, result.stderr
+    objects = _objects(result.stdout)
+    for name, secret, output in (
+        ("web", "web-secret", "web_token"),
+        ("collector", "collector-secret", "collector_key"),
+    ):
+        data = objects[("Secret", secret)]["data"]
+        stored = base64.b64decode(next(iter(data.values()))).decode()
+        line = next(
+            line for line in _deployment_text(out, name).splitlines()
+            if "secrets-digest" in line
+        )  # fmt: skip
+        own = line.split('(cat "', 1)[1].split('"', 1)[0]
+        content = f"{own} {_go_json({output: stored})}"
+        want = "sha256:" + hashlib.sha256(content.encode()).hexdigest()
+        assert _annotation(objects, name, "secrets-digest") == want, name
