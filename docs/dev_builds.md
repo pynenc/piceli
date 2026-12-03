@@ -138,7 +138,9 @@ refuses a second container of a name, so taking a slot is atomic, locally
 and over SSH) and a waiting run is a small attached container that goes
 away with its client; on a native host they are lock files. Waiting runs
 start in the order of the cluster's queue: priority (`round`, `agent`,
-`normal`), then fair share per requester, then age.
+`normal`), then fair share per requester, then age. While a `round` run
+runs, `agent` and `normal` runs wait (0.101.0), and a run whose client goes
+away ends within seconds (both under *The queue* below).
 
 A run on a docker host is the same as in a pod: the same wrapper, deltas,
 lineages, corrupted-cache repair and result (`host`: the host's name,
@@ -384,6 +386,31 @@ for 5 minutes, or one that waited past its client's `--queue-timeout`
 (2 hours for clients older than 0.54.0) as `dev-run-abandoned`. A
 restarted controller shows the last published cache use and recent runs
 until a new run ends.
+
+**A running `round` run is protected** (0.101.0). While a `round` run runs,
+`agent` and `normal` runs wait in the queue, even with a slot free; their
+`waiting_for` says `a round run is running; agent and normal runs wait for
+it`. Several `round` runs still share the slots. A waiting run keeps its
+`--queue-timeout`, so it is never stuck for ever. The same rule holds on
+the cluster queue and on every docker or native build host; `piceli dev
+hosts` lists each host's running and waiting runs, and why each one waits.
+
+**A run ends with its client** (0.101.0). When the client of a run goes
+away (killed, ended by `timeout`, a dropped SSH (Secure Shell) connection),
+the run stops too, and its slot is free again:
+
+- on a docker or native build host, a small supervisor starts the run's
+  command and watches its client: a native run's client holds a pipe to
+  it, a docker run's client touches a heartbeat file in the container every
+  2 seconds. Once the pipe closes, or the file is 15 seconds old, the
+  supervisor stops the command and every process it started (`SIGTERM`,
+  then `SIGKILL` 5 seconds later). The run is recorded as cancelled with
+  `dev-run-client-gone`, and `piceli dev hosts` shows it under `ended`;
+- on the cluster queue, a client beats every 30 s for the whole run, not
+  only while it waits. The queue deletes the Job of a running run whose
+  client has not beaten for 150 s, which stops its pod, and records it as
+  `dev-run-client-gone`. Jobs of clients older than 0.101.0 are left as
+  before.
 
 ## The shared cache
 
@@ -1016,6 +1043,7 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-run-out-of-memory` | Killed at the memory limit | Lower `CARGO_BUILD_JOBS` or ask for a bigger profile |
 | `dev-run-failed` | The pod ended without a result or could not start | Check the image; report it |
 | `dev-run-cancelled` | The Job was deleted (Ctrl-C) | Run again when wanted |
+| `dev-run-client-gone` | The run's client went away; the host or queue ended the run (0.101.0) | Run again from a client that stays until the run ends |
 | `dev-run-abandoned` | A queued run's client left (no mark for 5 minutes, or past its queue timeout) (0.54.0) | Run again when wanted |
 | `dev-queue-timeout` | No start within `--queue-timeout` | Wait or raise it |
 | `dev-run-unschedulable` | The run's pod found no node for `--unschedulable-seconds`; the message has the scheduler's reason | Under disk pressure, `piceli dev cache clear`; else free capacity on the node |

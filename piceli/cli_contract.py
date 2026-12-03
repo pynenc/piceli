@@ -2294,15 +2294,23 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "([output] symbols) by GNU build id, indexes those already on this "
             "host before taking builds, and serves them read-only on the "
             "debuginfod protocol (GET and HEAD /buildid/ID/debuginfo; nothing "
-            "secret; bind a private address, never a public one).",
+            "secret; bind a private address, never a public one). 0.101.0: at "
+            "start each indexed file is removed from its folder once the store "
+            "holds a copy of the same size; the ids of the symbol files of the "
+            "images the environments run (controller.symbols_deployed) are kept "
+            "like pinned ones and let go when no environment runs them; a "
+            "build's answer lists its symbol ids (kept in the provenance).",
         ),
         "builder symbols list": _C(
             "List the symbol files a build host keeps by GNU build id: id, size, "
-            "when it was kept, whether it is pinned and what recorded it.",
+            "when it was kept, whether it is pinned or deployed and what "
+            "recorded it.",
             reads=("~/.cache/piceli/builder/symbols (or --state-dir)",),
             contract="conforms",
             exit_codes=(0, 2),
-            notes="0.100.0. Read-only; piceli.builder-symbols.v1 under --json.",
+            notes="0.100.0. Read-only; piceli.builder-symbols.v1 under --json. "
+            "0.101.0: deployed (an environment runs the image; set by builder "
+            "serve) next to pinned (by hand).",
         ),
         "builder symbols pin": _C(
             "Keep a symbol file for good (a release or deploy recorded its "
@@ -2316,7 +2324,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
         ),
         "builder symbols prune": _C(
             "Remove all but the newest symbol files (--keep, default 30); "
-            "pinned ones always stay.",
+            "pinned and deployed ones always stay.",
             reads=("~/.cache/piceli/builder/symbols (or --state-dir)",),
             writes=("symbol files and the symbols index (removed)",),
             contract="conforms",
@@ -2329,11 +2337,17 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             ".debug file or any ELF with a build id note); a file already "
             "kept is left as it is.",
             reads=("the given folders",),
-            writes=("symbol files and the symbols index",),
+            writes=(
+                "symbol files and the symbols index",
+                "--move: removes each kept file from its folder (0.101.0)",
+            ),
             contract="conforms",
             exit_codes=(0, 2),
             notes="0.100.0. Files without a build id and non-ELF files are "
-            "counted as skipped.",
+            "counted as skipped. 0.101.0: --move removes each file once the "
+            "store holds a copy of the same size (never a symlink or a file "
+            "without a build id; one that cannot be removed is counted in "
+            "not_removed, never a failure).",
         ),
         "builder install": _C(
             "On a build host: write and start a service (systemd on Linux, "

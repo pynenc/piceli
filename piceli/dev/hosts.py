@@ -29,6 +29,22 @@ requester, age).
 platform, health, a free slot first); the CLI falls back to the next host
 when one turns out unavailable (``dev-host-unavailable``).
 
+0.101.0: **a run ends with its client.** The run's command runs under
+:mod:`piceli.dev.supervisor`, in its own process group. A native run's
+supervisor watches a pipe from its client; a docker run's supervisor (the
+container's first process) watches a heartbeat file that the client touches
+every :data:`BEAT_SECONDS` through a ``docker exec``. When the client goes
+away (killed, ``timeout``, a dropped SSH connection) the supervisor ends the
+run's whole process group within seconds, the slot frees, and the run is
+recorded as cancelled (``dev-run-client-gone``): a native host keeps the
+record under ``state_dir/queue/ended``, a docker host in the exited
+container until its slot is claimed again. ``piceli dev hosts`` shows them.
+
+0.101.0: **a running ``round`` run is protected.** While one runs on a host,
+``agent`` and ``normal`` runs wait in its queue
+(:func:`piceli.dev.scheduler.admit`, the same rule as the cluster
+scheduler's); several ``round`` runs still share the slots.
+
 Importing this module is side-effect free.
 """
 
@@ -40,6 +56,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -49,6 +66,8 @@ from typing import Any
 
 from piceli.dev.jobs import PRIORITY_LABEL, REQUESTER_LABEL, RUN_LABEL
 from piceli.dev.model import BuildHost, DevBuilds, DevError
+from piceli.dev.scheduler import ROUND_WAIT
+from piceli.dev.supervisor import CLIENT_GONE, CLIENT_GONE_EXIT
 
 HOST_LABEL = "piceli.io/dev-host"
 SLOT_LABEL = "piceli.io/dev-slot"
@@ -65,6 +84,23 @@ STALE_SECONDS = 60.0
 _ARCH = {"aarch64": "linux/arm64", "arm64": "linux/arm64",
          "x86_64": "linux/amd64", "amd64": "linux/amd64"}  # fmt: skip
 UNAVAILABLE = "dev-host-unavailable"
+#: 0.101.0: how often a docker run's client touches its heartbeat file, how
+#: old the file may get before the run is ended, and how long its processes
+#: get between ``SIGTERM`` and ``SIGKILL``.
+BEAT_SECONDS = 2.0
+STALE_BEAT_SECONDS = 15.0
+GRACE_SECONDS = 5.0
+#: The heartbeat file inside a docker run's container.
+HEARTBEAT_FILE = f"{WORK}/client-alive"
+#: What a docker run's ``docker exec`` lifeline runs: touch the heartbeat
+#: file for every line the client sends.
+TOUCH_SOURCE = (
+    "import os,sys\n"
+    "for _ in sys.stdin.buffer:\n"
+    " open(sys.argv[1],'a').close(); os.utime(sys.argv[1])\n"
+)
+#: 0.101.0: ended-run records a native host keeps.
+MAX_ENDED = 20
 #: 0.24: how a ``DevProfile(nix=True)`` run (and ``dev nix build
 #: --publish``) reaches a docker host's own Nix. 0.43: the container has no
 #: ``nix.conf``, so its client would ask the daemon for ``max-jobs = 1`` and
@@ -82,6 +118,11 @@ def roots_mount(path: str) -> tuple[str, ...]:
 
 
 NIX_PATH = "/nix/var/nix/profiles/default/bin:/nix/var/nix/profiles/system/sw/bin"
+
+
+def supervisor_source() -> str:
+    """:mod:`piceli.dev.supervisor` as a ``python3 -c`` program (0.101.0)."""
+    return Path(__file__).with_name("supervisor.py").read_text()
 
 
 def _iso_ms(seconds: float) -> str:
@@ -129,6 +170,10 @@ class HostQueue:
     def waiting(self) -> list[Entry]:  # pragma: no cover - interface
         raise NotImplementedError
 
+    def ended(self) -> list[dict[str, Any]]:
+        """0.101.0: runs the host ended because their client went away."""
+        return []
+
 
 def queue_position(
     queue_waiting: Sequence[Entry], running: Sequence[Entry], run: str
@@ -139,6 +184,63 @@ def queue_position(
     ordered = order([e.job() for e in queue_waiting], [e.job() for e in running])
     names = [job["metadata"]["labels"][RUN_LABEL] for job in ordered]
     return names.index(run) if run in names else len(names)
+
+
+def _ordered(
+    waiting: Sequence[Entry], running: Sequence[Entry]
+) -> list[Mapping[str, Any]]:
+    from piceli.dev.scheduler import order
+
+    return order([e.job() for e in waiting], [e.job() for e in running])
+
+
+def queue_view(queue: HostQueue, slots: int) -> dict[str, Any]:
+    """0.101.0: a host's running and waiting runs, each waiting one with
+    its place and why it waits (``waiting_for``), and its ended records."""
+    from piceli.dev.scheduler import admit, round_running, run_of, waiting_for
+
+    running = queue.running()
+    waiting = queue.waiting()
+    running_jobs = [item.job() for item in running]
+    ordered = _ordered(waiting, running)
+    taken = {item.slot for item in running}
+    free = len([n for n in range(slots) if n not in taken])
+    starting = {run_of(job) for job in admit(ordered, running_jobs, free)}
+    by_run = {item.run: item for item in waiting}
+    listed = []
+    for index, job in enumerate(ordered):
+        item = by_run[run_of(job)]
+        listed.append(
+            {
+                "run": item.run,
+                "requester": item.requester,
+                "priority": item.priority,
+                "created_at": item.created or None,
+                "position": index + 1,
+                "waiting_for": "its turn (starting)"
+                if item.run in starting
+                else waiting_for(
+                    None,
+                    slots,
+                    len(running),
+                    priority=item.priority,
+                    round_running=round_running(running_jobs),
+                ),
+            }
+        )
+    return {
+        "running": [
+            {
+                "run": item.run,
+                "requester": item.requester,
+                "priority": item.priority,
+                "slot": item.slot,
+            }
+            for item in running
+        ],
+        "waiting": listed,
+        "ended": queue.ended(),
+    }
 
 
 def acquire(
@@ -160,6 +262,8 @@ def acquire(
 
     :raises DevError: ``dev-queue-timeout``.
     """
+    from piceli.dev.scheduler import admit, round_running, run_of
+
     deadline = clock() + timeout
     shown = ""
     while True:
@@ -170,7 +274,10 @@ def acquire(
         taken = {item.slot for item in running}
         free = [n for n in range(slots) if n not in taken]
         place = queue_position(waiting, running, entry.run)
-        if place < len(free):
+        running_jobs = [item.job() for item in running]
+        # 0.101.0: one admission rule with the cluster scheduler's.
+        starts = admit(_ordered(waiting, running), running_jobs, len(free))
+        if any(run_of(job) == entry.run for job in starts):
             for slot in free:
                 if claim(slot):
                     return slot
@@ -178,6 +285,8 @@ def acquire(
             f"queued #{place + 1} of {len(waiting)} on {host} "
             f"({len(running)}/{slots} busy)"
         )
+        if entry.priority != "round" and round_running(running_jobs):
+            state += f": {ROUND_WAIT}"
         if state != shown:
             shown = state
             on_wait(state)
@@ -196,6 +305,34 @@ class FileQueue(HostQueue):
         (directory / "slots").mkdir(parents=True, exist_ok=True)
         (directory / "waiting").mkdir(parents=True, exist_ok=True)
         self.held: dict[int, int] = {}
+
+    def ended_path(self, run: str) -> Path:
+        """0.101.0: where a run's supervisor records that its client left."""
+        return self.directory / "ended" / f"{run}.json"
+
+    def ended(self) -> list[dict[str, Any]]:
+        found = []
+
+        def written(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                return 0.0
+
+        paths = sorted(
+            (self.directory / "ended").glob("*.json"), key=written, reverse=True
+        )
+        for index, path in enumerate(paths):
+            if index >= MAX_ENDED:
+                path.unlink(missing_ok=True)
+                continue
+            try:
+                value = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(value, dict):
+                found.append({"run": path.stem, **value})
+        return found
 
     def _alive(self, pid: int) -> bool:
         try:
@@ -356,13 +493,21 @@ class DockerQueue(HostQueue):
             "ps", "-a",
             "--filter", f"label={HOST_LABEL}={self.host}",
             "--filter", f"label={label}",
-            "--format", "{{.Names}}\t{{.State}}\t{{.Labels}}",
+            "--format", "{{.Names}}\t{{.State}}\t{{.Labels}}\t{{.Status}}",
         )  # fmt: skip
         found = []
         for line in listed.splitlines():
             name, _, rest = line.partition("\t")
-            state, _, labels = rest.partition("\t")
-            found.append({"name": name, "state": state, "labels": _labels(labels)})
+            state, _, rest = rest.partition("\t")
+            labels, _, status = rest.partition("\t")
+            found.append(
+                {
+                    "name": name,
+                    "state": state,
+                    "labels": _labels(labels),
+                    "status": status,
+                }
+            )
         return found
 
     @staticmethod
@@ -393,6 +538,21 @@ class DockerQueue(HostQueue):
             if item["state"] == "running"
         ]
 
+    def ended(self) -> list[dict[str, Any]]:
+        """0.101.0: exited slot containers whose client went away (kept
+        until their slot is claimed again)."""
+        return [
+            {
+                "run": self._entry(item).run,
+                "state": "cancelled",
+                "reason": CLIENT_GONE,
+                "status": item["status"],
+            }
+            for item in self._list(SLOT_LABEL)
+            if item["state"] == "exited"
+            and item["status"].startswith(f"Exited ({CLIENT_GONE_EXIT})")
+        ]
+
 
 def slot_name(host: str, slot: int) -> str:
     return f"piceli-dev-{host}-{slot}"
@@ -414,6 +574,74 @@ class _Started:
     container: str
     slot: int
     waiter: subprocess.Popen[bytes] | None = None
+    lifeline: Lifeline | None = None
+
+
+class Lifeline:
+    """0.101.0: a docker run's client touching the run's heartbeat file.
+
+    One ``docker exec -i`` stays open into the run's container; a thread
+    sends it a line every ``beat`` seconds and it touches
+    :data:`HEARTBEAT_FILE` for each. When the client dies the lines stop
+    (and the exec's input closes), so the file goes stale and the run's
+    supervisor ends the run. A dropped exec is started again.
+    """
+
+    def __init__(
+        self, cli: ContainerCli, container: str, *, beat: float = BEAT_SECONDS
+    ) -> None:
+        self.cli = cli
+        self.container = container
+        self.beat = beat
+        self.stopping = False
+        self.process: subprocess.Popen[bytes] | None = None
+        self.thread = threading.Thread(
+            target=self._loop, name=f"piceli-lifeline-{container}", daemon=True
+        )
+
+    def start(self) -> Lifeline:
+        self.thread.start()
+        return self
+
+    def _open(self) -> subprocess.Popen[bytes] | None:
+        try:
+            return self.cli.popen(
+                self.cli.argv(
+                    "exec", "-i", self.container,
+                    "python3", "-I", "-c", TOUCH_SOURCE, HEARTBEAT_FILE,
+                ),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )  # fmt: skip
+        except OSError:
+            return None
+
+    def _loop(self) -> None:
+        wake = threading.Event()
+        while not self.stopping:
+            process = self.process
+            if process is None or process.poll() is not None:
+                process = self.process = self._open()
+            try:
+                if process is not None and process.stdin is not None:
+                    process.stdin.write(b".\n")
+                    process.stdin.flush()
+            except (OSError, ValueError):
+                pass  # opened again on the next beat
+            wake.wait(self.beat)
+
+    def stop(self) -> None:
+        self.stopping = True
+        process = self.process
+        if process is None:
+            return
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+            process.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            process.kill()
 
 
 class DockerPort:
@@ -519,7 +747,9 @@ class DockerPort:
         finally:
             self._stop_waiting(waiter)
         container = slot_name(self.host.name, slot)
-        self.started[run] = _Started(container, slot)
+        self.started[run] = _Started(
+            container, slot, lifeline=Lifeline(self.cli, container).start()
+        )
         if json.loads(_env(job)["PICELI_DEV_SPEC"]).get("sources"):
             self._wait_for_have(container)
         return container
@@ -592,6 +822,10 @@ class DockerPort:
             return
         if state.get("Running") or not state.get("FinishedAt"):
             return
+        if state.get("ExitCode") == CLIENT_GONE_EXIT:
+            # 0.101.0: its supervisor ended it, its client is gone: free now.
+            self.cli.run("rm", "-f", name, timeout=60)
+            return
         try:
             finished = (
                 datetime.strptime(str(state["FinishedAt"])[:19], "%Y-%m-%dT%H:%M:%S")
@@ -637,6 +871,7 @@ class DockerPort:
             "-e", f"HOME={WORK}/home",
             "-e", f"TMPDIR={WORK}/tmp",
             "-e", f"PICELI_DEV_WRAPPER={self._wrapper()}",
+            "-e", f"PICELI_DEV_SUPERVISOR={supervisor_source()}",
             *self._platform_args(),
         ]  # fmt: skip
         if memory:
@@ -654,9 +889,16 @@ class DockerPort:
             if spec.get("sources")
             else ""
         )
+        # 0.101.0: the run under its supervisor (the container's first
+        # process), which ends it when the client's heartbeat stops.
+        inner = f'{nix}{fetch}exec python3 -I -c "$PICELI_DEV_WRAPPER"'
+        argv += ["-e", f"PICELI_DEV_RUN={inner}"]
         script = (
-            f"{nix}mkdir -p {WORK}/home {WORK}/tmp; {fetch}"
-            'exec python3 -I -c "$PICELI_DEV_WRAPPER"'
+            f"mkdir -p {WORK}/home {WORK}/tmp; "
+            'exec python3 -I -c "$PICELI_DEV_SUPERVISOR" '
+            f"--heartbeat {HEARTBEAT_FILE} --stale {STALE_BEAT_SECONDS:g} "
+            f"--grace {GRACE_SECONDS:g} --run {entry.run} "
+            '-- sh -c "$PICELI_DEV_RUN"'
         )
         return [*argv, "--entrypoint", "sh", image, "-c", script]
 
@@ -775,11 +1017,15 @@ class DockerPort:
             return "dev-run-failed"
         if state.get("OOMKilled"):
             return "dev-run-out-of-memory"
+        if state.get("ExitCode") == CLIENT_GONE_EXIT:
+            return CLIENT_GONE
         return "dev-run-failed"
 
     def delete(self, run: str) -> None:
         started = self.started.pop(run, None)
         if started is not None:
+            if started.lifeline is not None:
+                started.lifeline.stop()
             self.cli.run("rm", "-f", started.container, timeout=120)
         self.cli.run("rm", "-f", wait_name(self.host.name, run), timeout=60)
 
@@ -800,8 +1046,10 @@ class NativePort:
         sleep: Callable[[float], None] = time.sleep,
         poll: float = 0.5,
         python: str = sys.executable,
+        grace: float = GRACE_SECONDS,
     ) -> None:
         self.host = host
+        self.grace = grace
         self.dev = dev
         self.root = Path(
             host.state_dir or Path.home() / ".cache" / "piceli" / "dev" / host.name
@@ -892,13 +1140,28 @@ class NativePort:
                 timeout=600,
                 check=False,
             )
+        # 0.101.0: the wrapper under its supervisor, which ends it when this
+        # client goes away (the pipe on its input closes). The supervisor
+        # also holds the slot's lock until the run's processes are gone.
         self.processes[run] = subprocess.Popen(
-            [self.python, "-I", "-c", source],
+            [
+                self.python, "-I", "-c", supervisor_source(),
+                "--stdin", "--grace", f"{self.grace:g}", "--run", run,
+                "--record", str(self.queue.ended_path(run)),
+                "--remove", str(work),
+                "--", self.python, "-I", "-c", source,
+            ],
             env=self._environment(run),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-        )
+            pass_fds=tuple(
+                descriptor
+                for held, descriptor in self.queue.held.items()
+                if held == slot
+            ),
+        )  # fmt: skip
         return run
 
     def have(self, pod: str) -> dict[str, Any] | None:
@@ -949,20 +1212,29 @@ class NativePort:
     def ended(self, run: str) -> str:
         if run in self.cancelled or run not in self.processes:
             return "dev-run-cancelled"
+        if self.processes[run].returncode == CLIENT_GONE_EXIT:
+            return CLIENT_GONE
         return "dev-run-failed"
 
     def delete(self, run: str) -> None:
         process = self.processes.pop(run, None)
         if process is not None and process.poll() is None:
             self.cancelled.add(run)
+            # The supervisor ends the run's processes (SIGTERM, then SIGKILL
+            # after its grace), then itself.
             try:
                 os.killpg(process.pid, 15)
-                process.wait(timeout=10)
+                process.wait(timeout=self.grace + 10)
             except (ProcessLookupError, subprocess.TimeoutExpired):
                 try:
                     os.killpg(process.pid, 9)
                 except ProcessLookupError:
                     pass
+        if process is not None and process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
         slot = self.slots.pop(run, None)
         if slot is not None:
             self.queue.release(slot)
@@ -987,6 +1259,8 @@ class HostState:
     health: dict[str, Any] | None = None
     #: 0.53.0: the host cache's last budget check (:func:`host_cache`).
     cache: dict[str, Any] | None = None
+    #: 0.101.0: its runs, waiting runs and why they wait (:func:`queue_view`).
+    queue: dict[str, Any] | None = None
 
     @property
     def quarantined(self) -> str | None:
@@ -1011,6 +1285,8 @@ class HostState:
             "runs": self.host.runs,
             # 0.53.0: its cache use and lineages (docker and native hosts).
             "cache": self.cache,
+            # 0.101.0: running and waiting runs (why each waits), ended ones.
+            "queue": self.queue,
         }
 
 
@@ -1041,10 +1317,11 @@ def probe(host: BuildHost, cluster_up: Callable[[], bool] | None = None) -> Host
             Path(host.state_dir or Path.home() / ".cache/piceli/dev" / host.name)
             .expanduser() / "queue"
         )  # fmt: skip
+        view = queue_view(queue, host.slots)
         return HostState(
             host, True, platforms=tuple(host.platforms) or (native_platform(),),
-            running=len(queue.running()), waiting=len(queue.waiting()),
-            health=_health(host),
+            running=len(view["running"]), waiting=len(view["waiting"]),
+            health=_health(host), queue=view,
         )  # fmt: skip
     if host.kind == "cluster":
         up = cluster_up() if cluster_up is not None else True
@@ -1057,11 +1334,11 @@ def probe(host: BuildHost, cluster_up: Callable[[], bool] | None = None) -> Host
         own = cli.platform()
     except DevError as error:
         return HostState(host, False, str(error))
-    queue = DockerQueue(cli)
+    view = queue_view(DockerQueue(cli), host.slots)
     return HostState(
         host, True, platforms=tuple(host.platforms) or (own,),
-        running=len(queue.running()), waiting=len(queue.waiting()),
-        health=_health(host, cli),
+        running=len(view["running"]), waiting=len(view["waiting"]),
+        health=_health(host, cli), queue=view,
     )  # fmt: skip
 
 

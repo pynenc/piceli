@@ -143,6 +143,55 @@ def test_acquire_waits_its_turn_and_times_out(tmp_path: Path) -> None:
     assert raised.value.code == "dev-queue-timeout"
 
 
+def test_a_running_round_run_holds_back_agent_and_normal_runs_on_a_host(
+    tmp_path: Path,
+) -> None:
+    """0.101.0: with a slot free, a normal run still waits while a round run
+    runs (and says why); a second round run takes the free slot; the normal
+    run starts once the round runs end."""
+    from piceli.dev.hosts import queue_view
+    from piceli.dev.scheduler import ROUND_WAIT
+
+    queue = FileQueue(tmp_path / "q")
+    first = _entry("r-001", "coordinator", "round")
+    assert queue.claim(0, first)
+    late = _entry("r-002", "agent-1", "normal")
+    queue.register(late)
+    view = queue_view(queue, 3)
+    assert [(w["run"], w["waiting_for"]) for w in view["waiting"]] == [
+        ("r-002", ROUND_WAIT)
+    ]
+    clock = {"now": 0.0}
+    seen: list[str] = []
+
+    def tick(seconds: float) -> None:
+        clock["now"] += seconds
+
+    with pytest.raises(DevError) as raised:
+        acquire(
+            queue, late, 3, lambda n: queue.claim(n, late),
+            timeout=2, on_wait=seen.append, clock=lambda: clock["now"], sleep=tick,
+        )  # fmt: skip
+    assert raised.value.code == "dev-queue-timeout"  # never starved: it times out
+    assert seen and seen[0].endswith(ROUND_WAIT)
+    second = _entry("r-003", "coordinator", "round")
+    queue.register(second)
+    slot = acquire(
+        queue, second, 3, lambda n: queue.claim(n, second),
+        timeout=2, on_wait=seen.append, clock=lambda: clock["now"], sleep=tick,
+    )  # fmt: skip
+    assert slot == 1
+    queue.unregister(second.run)
+    queue.release(0)
+    queue.release(1)
+    slot = acquire(
+        queue, late, 3, lambda n: queue.claim(n, late),
+        timeout=2, on_wait=seen.append, clock=lambda: clock["now"], sleep=tick,
+    )  # fmt: skip
+    assert slot == 0
+    queue.release(0)
+
+
 # ------------------------------------------------------------------ choosing
 
 
@@ -332,6 +381,66 @@ def test_the_docker_port_starts_a_bounded_container_in_its_slot() -> None:
     assert (
         argv[-4:-1] == ["sh", IMAGE, "-c"] and "PICELI_DEV_ROLE=fetch" not in argv[-1]
     )
+
+
+def test_a_docker_run_runs_under_its_supervisor_and_ends_with_its_client() -> None:
+    """0.101.0: the container's first process is the supervisor, watching a
+    heartbeat file; a container it ended (client gone) frees its slot at
+    once and is reported as an ended run."""
+    from piceli.dev.hosts import ContainerCli, DockerQueue
+    from piceli.dev.jobs import run_job
+    from piceli.dev.supervisor import CLIENT_GONE_EXIT
+
+    host = BuildHost.docker("mini")
+    dev = _dev(host)
+    fake = FakeCli()
+    port = DockerPort(host, dev, cli=ContainerCli(host, runner=fake))
+    job = run_job(
+        dev, dev.profile(None), run="r-1",
+        spec={"command": ["true"], "cwd": "shop", "lineage_key": "shop-sh",
+              "sources": [{"name": "shop"}]},
+        requester="agent-1", priority="agent",
+    )  # fmt: skip
+    port.create(job)
+    assert port._claim(0, _entry("r-1"), job, IMAGE)
+    argv = fake.calls[-1]
+    script = argv[-1]
+    assert 'exec python3 -I -c "$PICELI_DEV_SUPERVISOR" --heartbeat' in script
+    assert '-- sh -c "$PICELI_DEV_RUN"' in script
+    env = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in argv if "=" in a}
+    assert "PICELI_DEV_ROLE=fetch" in env["PICELI_DEV_RUN"]
+    assert "def main(argv" in env["PICELI_DEV_SUPERVISOR"]
+
+    state = {"Running": False, "FinishedAt": "2026-10-17T10:00:00Z",
+             "ExitCode": CLIENT_GONE_EXIT}  # fmt: skip
+
+    def engine(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        fake.calls.append(argv)
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(state).encode(), b"")
+        if "ps" in argv:
+            line = (
+                "piceli-dev-mini-0\texited\tpiceli.io/dev-run=r-1,"
+                f"piceli.io/dev-slot=0\tExited ({CLIENT_GONE_EXIT}) 3 seconds ago\n"
+            )
+            return subprocess.CompletedProcess(argv, 0, line.encode(), b"")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    port.cli = ContainerCli(host, runner=engine)
+    port._reap("piceli-dev-mini-0")  # just ended, yet freed at once
+    assert fake.calls[-1][-3:] == ["rm", "-f", "piceli-dev-mini-0"]
+    port.started["r-1"] = port.started.get("r-1") or _started("piceli-dev-mini-0")
+    assert port.ended("r-1") == "dev-run-client-gone"
+    ended = DockerQueue(port.cli).ended()
+    assert ended == [{"run": "r-1", "state": "cancelled",
+                      "reason": "dev-run-client-gone",
+                      "status": f"Exited ({CLIENT_GONE_EXIT}) 3 seconds ago"}]  # fmt: skip
+
+
+def _started(container: str) -> Any:
+    from piceli.dev.hosts import _Started
+
+    return _Started(container, 0)
 
 
 def test_every_docker_run_gives_the_cache_volume_to_the_run_user() -> None:

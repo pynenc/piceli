@@ -370,3 +370,77 @@ def test_a_restarted_scheduler_keeps_the_last_cache_and_recent_runs() -> None:
     status = port.published[-1]
     assert status["cache"]["used_bytes"] == 7 and status["cache"]["fs_low"] is True
     assert [r["run"] for r in status["recent"]] == ["r2", "r1"]
+
+
+def test_a_running_round_run_holds_back_agent_and_normal_runs() -> None:
+    """0.101.0: a normal run waits while a round run runs, says why, and
+    starts once the round run ends; another round run still starts."""
+    from piceli.dev.scheduler import ROUND_WAIT
+
+    port = FakePort([
+        job("round-1", requester="coordinator", priority="round", suspend=False),
+        job("n1", requester="b", priority="normal", created="2026-10-08T07:00:01Z"),
+        job("a1", requester="c", created="2026-10-08T07:00:02Z"),
+    ])  # fmt: skip
+    scheduler = Scheduler(port, _dev(3), clock=lambda: 1000.0)
+    scheduler.tick()
+    assert port.unsuspended == []
+    queued = {q["run"]: q["waiting_for"] for q in port.published[-1]["queued"]}
+    assert queued == {"a1": ROUND_WAIT, "n1": ROUND_WAIT}
+    # A second round run shares the slots with the first.
+    port.items.append(
+        job("round-2", requester="coordinator", priority="round",
+            created="2026-10-08T07:00:03Z")
+    )  # fmt: skip
+    scheduler.tick()
+    assert port.unsuspended == ["round-2"]
+    for item in port.items[:1] + port.items[3:]:
+        item["status"]["conditions"] = [{"type": "Complete", "status": "True"}]
+    scheduler.tick()
+    assert port.unsuspended == ["round-2", "a1", "n1"]
+    assert port.published[-1]["queued"] == []
+
+
+def test_a_round_run_started_in_a_tick_holds_back_the_rest_of_it() -> None:
+    from piceli.dev.scheduler import admit
+
+    queued = [
+        job("a1", created="2026-10-08T07:00:01Z"),
+        job("r1", priority="round", created="2026-10-08T07:00:02Z"),
+        job("r2", priority="round", created="2026-10-08T07:00:03Z"),
+    ]
+    picked = admit(order(queued, []), [], 3)
+    assert [j["metadata"]["labels"]["piceli.io/dev-run"] for j in picked] == [
+        "r1",
+        "r2",
+    ]
+    # Without a round run nothing is held back.
+    plain = admit(order(queued[:1], []), [], 3)
+    assert [j["metadata"]["labels"]["piceli.io/dev-run"] for j in plain] == ["a1"]
+
+
+def test_a_running_run_whose_client_is_gone_is_ended() -> None:
+    """0.101.0: a client that beats while its run runs, then stops for
+    150 s: the run's Job is deleted and recorded as cancelled. A Job from an
+    older client (no beats while running) is left alone."""
+    from piceli.dev.scheduler import _seconds
+
+    now = _seconds("2026-10-08T08:00:00Z")
+    assert now is not None
+    beats = {"piceli.io/dev-client-beats": "running"}
+    port = FakePort([
+        _noted(job("gone", suspend=False),
+               **{"piceli.io/dev-client-at": "2026-10-08T07:57:00Z", **beats}),
+        _noted(job("here", suspend=False),
+               **{"piceli.io/dev-client-at": "2026-10-08T07:59:40Z", **beats}),
+        _noted(job("older-client", suspend=False),
+               **{"piceli.io/dev-client-at": "2026-10-08T07:00:00Z"}),
+    ])  # fmt: skip
+    finished: list[dict[str, Any]] = []
+    Scheduler(port, _dev(3), clock=lambda: now, on_finished=finished.append).tick()
+    assert port.deleted == ["piceli-dev-gone"]
+    assert [(f["run"], f["state"], f["reason"]) for f in finished] == [
+        ("gone", "cancelled", "dev-run-client-gone")
+    ]
+    running = [r["run"] for r in port.published[-1]["running"]]
+    assert running == ["here", "older-client"]

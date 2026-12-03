@@ -14,6 +14,14 @@ profiler can fetch the symbols of the exact binary it looks at (served by
 * Retention is its own, apart from the build cache prune: the newest
   :data:`DEFAULT_KEEP` ids stay, and every pinned id (one a release or deploy
   recorded) stays for good until it is unpinned by hand.
+* 0.101.0: the ids of the images a deployed environment runs are kept like
+  pinned ones (``deployed``, :meth:`SymbolStore.keep_deployed`, set from the
+  controller's status by ``builder serve``), and stop being kept that way
+  when no environment runs them; a pin by hand is never touched.
+* 0.101.0: a symbol file can be moved: its source is removed once a copy of
+  the same size is kept (:func:`collect` with ``remove``, and
+  :meth:`SymbolStore.index_directory` with ``move``), so the folder a build
+  writes does not grow by one file per build.
 
 Importing this module runs nothing.
 """
@@ -172,13 +180,26 @@ class SymbolScan:
     added: list[str] = field(default_factory=list)
     existing: list[str] = field(default_factory=list)
     skipped: int = 0
+    #: 0.101.0 (``move``): sources removed once kept, and those that could
+    #: not be removed.
+    removed: int = 0
+    not_removed: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "added": sorted(self.added),
             "existing": sorted(self.existing),
             "skipped": self.skipped,
+            "removed": self.removed,
+            "not_removed": self.not_removed,
         }
+
+    def merge(self, other: SymbolScan) -> None:
+        self.added += other.added
+        self.existing += other.existing
+        self.skipped += other.skipped
+        self.removed += other.removed
+        self.not_removed += other.not_removed
 
 
 def symbol_files(directory: Path) -> Iterator[Path]:
@@ -187,6 +208,24 @@ def symbol_files(directory: Path) -> Iterator[Path]:
         names.sort()
         for name in sorted(files):
             yield Path(current) / name
+
+
+def remove_source(source: Path, kept: Path) -> bool | None:
+    """0.101.0: remove ``source`` once ``kept`` holds a copy of it: ``True``
+    removed, ``None`` left (a symlink, or ``kept`` missing or of another size),
+    ``False`` it could not be removed (said by the caller, never a failure)."""
+    try:
+        if source.is_symlink() or not source.is_file():
+            return None
+        if kept.stat().st_size != source.lstat().st_size:
+            return None
+    except OSError:
+        return None
+    try:
+        source.unlink()
+    except OSError:
+        return False
+    return True
 
 
 class SymbolStore:
@@ -304,6 +343,7 @@ class SymbolStore:
                     "size": target.stat().st_size,
                     "refs": list(entry.get("refs") or ()) if entry else [],
                     "pinned": bool(entry and entry.get("pinned")),
+                    **({"deployed": True} if entry and entry.get("deployed") else {}),
                 }
                 entries[found] = entry
                 changed = True
@@ -317,20 +357,34 @@ class SymbolStore:
                 self._save(entries)
         return found
 
-    def index_directory(self, directory: Path, ref: str | None = None) -> SymbolScan:
+    def index_directory(
+        self, directory: Path, ref: str | None = None, move: bool = False
+    ) -> SymbolScan:
         """Keep every ELF file with a build id under ``directory``; a file
-        already kept changes nothing (unless ``ref`` is new for it)."""
+        already kept changes nothing (unless ``ref`` is new for it).
+
+        0.101.0, ``move``: each such file is removed once the store holds a
+        copy of the same size (:func:`remove_source`); other files, and the
+        files under a symlinked ``directory``, are never removed."""
         scan = SymbolScan()
+        move = move and not directory.is_symlink()
         for path in symbol_files(directory):
             found = None if path.is_symlink() else read_build_id(path)
             if found is None:
                 scan.skipped += 1
-            elif self.has(found) and ref is None:
+                continue
+            if self.has(found) and ref is None:
                 scan.existing.append(found)
             else:
                 existed = self.has(found)
                 self.add(path, ref, found)
                 (scan.existing if existed else scan.added).append(found)
+            if move:
+                gone = remove_source(path, self.path(found))
+                if gone:
+                    scan.removed += 1
+                elif gone is False:
+                    scan.not_removed += 1
         return scan
 
     # ---------------------------------------------------------- retention
@@ -364,10 +418,33 @@ class SymbolStore:
             self._save(entries)
         return True
 
+    def keep_deployed(self, build_ids: Iterable[str]) -> tuple[list[str], list[str]]:
+        """0.101.0: keep exactly ``build_ids`` (the ids of the images the
+        deployed environments run) like pinned ones; an id no longer among
+        them is let go (pruned again past the newest ``keep``). A pin by hand
+        is never changed; ids not in the store are ignored. Returns the ids
+        newly kept and those let go."""
+        wanted = {str(key) for key in build_ids if BUILD_ID.fullmatch(str(key))}
+        kept: list[str] = []
+        let_go: list[str] = []
+        with self._locked():
+            entries = self.entries()
+            for key, entry in sorted(entries.items()):
+                if key in wanted and not entry.get("deployed"):
+                    entry["deployed"] = True
+                    kept.append(key)
+                elif key not in wanted and entry.get("deployed"):
+                    entry.pop("deployed")
+                    let_go.append(key)
+            if kept or let_go:
+                self._save(entries)
+        return kept, let_go
+
     def prune(self, keep: int | None = None, dry_run: bool = False) -> list[str]:
-        """Remove every id that is neither pinned nor among the newest ``keep``
-        (default: the store's); returns the removed ids, oldest first. Also
-        forgets index entries whose file is gone and removes stray files."""
+        """Remove every id that is neither pinned (0.101.0: nor deployed)
+        nor among the newest ``keep`` (default: the store's); returns the
+        removed ids, oldest first. Also forgets index entries whose file is
+        gone and removes stray files."""
         limit = self.keep if keep is None else keep
         if limit < 0:
             raise ValueError("keep must be 0 or more")
@@ -376,7 +453,11 @@ class SymbolStore:
             present = {
                 key: value for key, value in entries.items() if self.path(key).is_file()
             }
-            loose = [key for key in present if not present[key].get("pinned")]
+            loose = [
+                key
+                for key, value in present.items()
+                if not value.get("pinned") and not value.get("deployed")
+            ]
             loose.sort(key=lambda key: (float(present[key].get("added") or 0), key))
             drop = loose[: max(0, len(loose) - limit)]
             if dry_run:
@@ -396,13 +477,19 @@ def _copy(source: Path, stream: BinaryIO) -> None:
         shutil.copyfileobj(origin, stream, 1024 * 1024)
 
 
-def collect(source: Path, destination: Path) -> dict[str, Any]:
+def collect(source: Path, destination: Path, remove: bool = False) -> dict[str, Any]:
     """Copy each ELF file with a build id under ``source`` to
     ``destination/<id>.debug`` (a build's output); a summary
-    ``{"ids": {id: size}, "skipped": n}``."""
+    ``{"ids": {id: size}, "skipped": n}``.
+
+    0.101.0, ``remove``: each copied file is then removed from ``source``
+    (only a file whose build id was collected and whose copy has its size;
+    never a symlink, never under a symlinked ``source``); the summary adds
+    ``removed`` and, when some could not be removed, ``not_removed``."""
     destination.mkdir(parents=True, exist_ok=True)
     ids: dict[str, int] = {}
     skipped = 0
+    copied: list[tuple[Path, Path]] = []
     for path in symbol_files(source):
         found = None if path.is_symlink() else read_build_id(path)
         if found is None:
@@ -413,7 +500,18 @@ def collect(source: Path, destination: Path) -> dict[str, Any]:
             shutil.copyfile(path, target)
             os.chmod(target, 0o644)
             ids[found] = target.stat().st_size
-    return {"ids": ids, "skipped": skipped}
+        copied.append((path, target))
+    summary: dict[str, Any] = {"ids": ids, "skipped": skipped}
+    if remove:
+        outcomes = (
+            [remove_source(path, target) for path, target in copied]
+            if not source.is_symlink()
+            else []
+        )
+        summary["removed"] = outcomes.count(True)
+        if outcomes.count(False):
+            summary["not_removed"] = outcomes.count(False)
+    return summary
 
 
 # ------------------------------------------------- folders declared by specs
@@ -480,18 +578,22 @@ def index_declared(
     checkouts: Path,
     caches: list[Path],
     say: Callable[[str], None] = lambda _line: None,
+    move: bool = False,
 ) -> SymbolScan:
     """Keep the symbol files already on this host in the folders the specs
     under ``checkouts`` declare (see :func:`declared_directories`), without
-    waiting for a build. A file already kept changes nothing."""
+    waiting for a build. A file already kept changes nothing.
+
+    0.101.0, ``move`` (``builder serve`` at start): each file kept is removed
+    from its folder once the store holds a copy of the same size."""
     total = SymbolScan()
     for directory in declared_directories(host_specs(checkouts), caches):
-        scan = store.index_directory(directory)
+        scan = store.index_directory(directory, move=move)
         say(
             f"builder: symbols: {directory}: {len(scan.added)} added, "
             f"{len(scan.existing)} already kept, {scan.skipped} skipped"
+            + (f", {scan.removed} moved" if move else "")
+            + (f", {scan.not_removed} could not be removed" if scan.not_removed else "")
         )
-        total.added += scan.added
-        total.existing += scan.existing
-        total.skipped += scan.skipped
+        total.merge(scan)
     return total

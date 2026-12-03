@@ -127,6 +127,12 @@ def test_a_build_copies_the_elf_files_with_a_build_id(tmp_path: Path) -> None:
     assert (out / "symbols" / f"{ID}.debug").read_bytes() == elf(bytes.fromhex(ID))
     assert sorted(path.name for path in (out / "symbols").iterdir()) == [f"{ID}.debug"]
     assert any(step["kind"] == "symbols" for step in receipt["steps"])
+    # 0.101.0: the copied file is moved out of the declared folder; the
+    # text file stays.
+    assert found["removed"] == 1
+    declared = tmp_path / "cache" / "target"
+    assert not list(declared.rglob("app.debug"))
+    assert list(declared.rglob("readme.txt"))
 
 
 def test_a_missing_symbols_directory_fails_the_build(tmp_path: Path) -> None:

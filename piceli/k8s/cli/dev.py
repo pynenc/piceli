@@ -711,6 +711,23 @@ def hosts(
                 f"{'':<12} {health['recent']} health event(s) within the window "
                 f"(quarantined at {(health.get('policy') or {}).get('after')})"
             )
+        queue = state.queue or {}
+        for item in queue.get("running") or ():  # 0.101.0
+            say(
+                f"{'':<12} running {item['run']} {item['requester']} "
+                f"({item['priority']})"
+            )
+        for item in queue.get("waiting") or ():
+            say(
+                f"{'':<12} waiting #{item['position']} {item['run']} "
+                f"{item['requester']} ({item['priority']}): {item['waiting_for']}"
+            )
+        for item in (queue.get("ended") or ())[:5]:
+            say(
+                f"{'':<12} ended   {item.get('run')}: {item.get('state')} "
+                f"({item.get('reason')})"
+                + (f" {item['message']}" if item.get("message") else "")
+            )
         cache = state.cache or {}
         if isinstance(cache.get("used_bytes"), int):
             say(

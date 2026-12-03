@@ -27,6 +27,15 @@ whose client stopped beating (``piceli.io/dev-client-at``, every 30 s) for
 (``dev-run-abandoned``); a restarted scheduler starts from the last
 published cache use and recent runs.
 
+0.101.0: while a ``round`` run is running, ``agent`` and ``normal`` runs
+wait (:func:`admit`; ``waiting_for`` says so); several ``round`` runs still
+share the slots, and a waiting run keeps its queue timeout. The docker and
+native build hosts admit with the same rule (:mod:`piceli.dev.hosts`). A
+running run whose client beats while it runs
+(``piceli.io/dev-client-beats: running``) and stopped beating for
+:data:`CLIENT_GONE_SECONDS` is ended (its Job deleted) and recorded as
+cancelled (``dev-run-client-gone``).
+
 0.53.0: the status's ``cache`` carries ``lineages``, each lineage as the
 last finished run's end-of-run trim saw it (``at`` is its time).
 
@@ -45,6 +54,7 @@ from typing import Any
 
 from piceli.dev.jobs import (
     CLIENT_AT_ANNOTATION,
+    CLIENT_BEATS_ANNOTATION,
     PRIORITY_LABEL,
     PROFILE_LABEL,
     QUEUE_TIMEOUT_ANNOTATION,
@@ -71,6 +81,12 @@ ABANDONED_SECONDS = 300.0
 #: 0.54.0: a queued run from an older client (no beat) is abandoned once it
 #: waited longer than its queue timeout, or this when it has none.
 LEGACY_QUEUE_SECONDS = 7200.0
+#: 0.101.0: a running run whose client beats while it runs is ended when its
+#: client has not beaten for this long (it beats every 30 s).
+CLIENT_GONE_SECONDS = 150.0
+CLIENT_GONE = "dev-run-client-gone"
+#: 0.101.0: why an ``agent`` or ``normal`` run waits behind a ``round`` run.
+ROUND_WAIT = "a round run is running; agent and normal runs wait for it"
 
 
 def _iso(seconds: float) -> str:
@@ -136,6 +152,35 @@ def order(
     return picked
 
 
+def _priority(job: Mapping[str, Any]) -> str:
+    return _labels(job).get(PRIORITY_LABEL, "agent")
+
+
+def round_running(running: Iterable[Mapping[str, Any]]) -> bool:
+    """0.101.0: whether a ``round`` run is among ``running``."""
+    return any(_priority(job) == "round" for job in running)
+
+
+def admit(
+    ordered: Iterable[Mapping[str, Any]],
+    running: Iterable[Mapping[str, Any]],
+    free: int,
+) -> list[Mapping[str, Any]]:
+    """0.101.0: the queued runs (in :func:`order`) that start in ``free``
+    slots now. While a ``round`` run is running, or one starts here, only
+    ``round`` runs start: ``agent`` and ``normal`` runs wait."""
+    protected = round_running(running)
+    picked: list[Mapping[str, Any]] = []
+    for job in ordered:
+        if len(picked) >= free:
+            break
+        if protected and _priority(job) != "round":
+            continue
+        picked.append(job)
+        protected = protected or _priority(job) == "round"
+    return picked
+
+
 def auto_slots(dev: DevBuilds, node: Mapping[str, Any] | None) -> int:
     """``DevBuilds(slots=)``, or what the node's allocatable CPU and memory hold."""
     if isinstance(dev.slots, int):
@@ -165,10 +210,20 @@ def run_summary(job: Mapping[str, Any], now: float) -> dict[str, Any]:
     return body
 
 
-def waiting_for(held: Mapping[str, Any] | None, slots: int, running: int) -> str:
-    """0.54.0: why a queued run has not started, in one line."""
+def waiting_for(
+    held: Mapping[str, Any] | None,
+    slots: int,
+    running: int,
+    *,
+    priority: str = "agent",
+    round_running: bool = False,
+) -> str:
+    """0.54.0: why a queued run has not started, in one line (0.101.0: a
+    ``round`` run running holds back ``agent`` and ``normal`` runs)."""
     if held is not None:
         return str(held.get("message") or held.get("cause"))
+    if round_running and priority != "round":
+        return ROUND_WAIT
     if running >= slots:
         return f"all {slots} slot(s) busy"
     return "its turn (starting)"
@@ -186,6 +241,19 @@ def abandoned(job: Mapping[str, Any], now: float) -> bool:
     if created is not None and now - created > patience + ABANDONED_SECONDS:
         return True  # its client gave up waiting long ago
     return beat is not None and now - beat > ABANDONED_SECONDS
+
+
+def client_gone(job: Mapping[str, Any], now: float) -> bool:
+    """0.101.0: whether the client of this running run stopped beating.
+
+    Only a Job whose client says it beats while the run runs
+    (:data:`~piceli.dev.jobs.CLIENT_BEATS_ANNOTATION`) is judged; an older
+    client beats only while queued."""
+    notes = (job.get("metadata") or {}).get("annotations") or {}
+    if notes.get(CLIENT_BEATS_ANNOTATION) != "running":
+        return False
+    beat = _seconds(notes.get(CLIENT_AT_ANNOTATION))
+    return beat is not None and now - beat > CLIENT_GONE_SECONDS
 
 
 def disk_pressure(node: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -447,6 +515,13 @@ class Scheduler:
                     pass
             elif state == "queued":
                 queued.append(job)
+            elif client_gone(job, now):
+                # 0.101.0: its client is gone; deleting the Job ends its pod.
+                self._finish(job, "cancelled", now, code=CLIENT_GONE)
+                try:
+                    self.port.delete(run_of(job))
+                except Exception:  # tried again next tick
+                    pass
             else:
                 running.append(job)
         slots = self.slots()
@@ -459,7 +534,7 @@ class Scheduler:
             if waiting and held != self._held:
                 self.say(f"dev scheduler: runs held: {held['message']}")
         self._held = held
-        for job in waiting[:free]:
+        for job in admit(waiting, running, free):
             self.port.unsuspend(run_of(job))
             job["spec"]["suspend"] = False
             running.append(job)
@@ -479,7 +554,13 @@ class Scheduler:
                 {
                     **run_summary(job, now),
                     "position": index + 1,
-                    "waiting_for": waiting_for(held, slots, len(running)),
+                    "waiting_for": waiting_for(
+                        held,
+                        slots,
+                        len(running),
+                        priority=_priority(job),
+                        round_running=round_running(running),
+                    ),
                 }
                 for index, job in enumerate(waiting)
             ],

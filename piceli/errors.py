@@ -6441,6 +6441,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "dev",
     ),
     _E(
+        "dev-run-client-gone",
+        "Run ended: its client went away",
+        "The client that started the run stopped answering (killed, `timeout`, a dropped SSH connection), so the build host ended the run's processes and freed its slot.",
+        "Run it again from a client that stays until the run ends; give long runs a longer `timeout`.",
+        True,
+        "dev",
+    ),
+    _E(
         "dev-queue-timeout",
         "Run did not start in time",
         "The run waited longer than `--queue-timeout` for a slot or for its pod to be scheduled.",

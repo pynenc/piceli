@@ -5,9 +5,10 @@ delivered by a build host (``piceli builder serve``), keeps a
 **provenance record**: the machine that built it (the build host's name, or
 the cluster node the Job ran on), the builder image, the source commits,
 the toolchains when the build reported them, and when it started and
-ended. The controller keeps the record with the component's image (its
-cache of built images, the environment's status and every run in the
-history), so a machine found faulty later can be traced to the images it
+ended (0.101.0: and the GNU build ids of its symbol files, ``symbols``,
+when the build declared them). The controller keeps the record with the
+component's image (its cache of built images, the environment's status and
+every run in the history), so a machine found faulty later can be traced to the images it
 made (``piceli gitops suspects --host NAME``) and those rebuilt elsewhere
 (``piceli gitops rebuild --host NAME``).
 
@@ -48,7 +49,10 @@ _KEYS = (
     "derived_from",
     "files",
     "layer",
+    "symbols",
 )
+#: 0.101.0: at most this many symbol build ids are kept in a record.
+MAX_SYMBOLS = 64
 
 
 def record(
@@ -66,13 +70,18 @@ def record(
     derived_from: Mapping[str, str] | None = None,
     files: Mapping[str, str] | None = None,
     layer: str | None = None,
+    symbols: Iterable[Any] = (),
 ) -> dict[str, Any]:
     """A provenance record (see the module doc); absent values are left out.
 
     ``train`` (0.26.0): the merge train run that built it (``name``,
     ``run``, ``tag``). 0.89.0, a derived image: ``derived_from``
     (``{"image", "digest"}`` of its base), the added ``files`` (image path
-    to sha256) and the ``layer`` digest."""
+    to sha256) and the ``layer`` digest. 0.101.0: ``symbols``, the GNU build
+    ids of the build's symbol files (``[output] symbols``), so the build host
+    keeps them while an environment runs the image."""
+    from piceli.artifacts.symbol_store import BUILD_ID
+
     found: dict[str, Any] = {
         "builder": builder,
         "host": str(host)[:64],
@@ -102,6 +111,10 @@ def record(
         if files
         else None,
         "layer": None if layer is None else str(layer)[:80],
+        "symbols": sorted(
+            {str(item) for item in symbols if BUILD_ID.fullmatch(str(item))}
+        )[:MAX_SYMBOLS]
+        or None,
     }
     return {key: value for key, value in found.items() if value is not None}
 
@@ -111,6 +124,7 @@ def from_receipt(receipt: Mapping[str, Any], host: str) -> dict[str, Any]:
     train's ``prebuilt`` offer (0.26.0: its receipt names the train run)."""
     toolchains = receipt.get("toolchains")
     train = receipt.get("train")
+    symbols = receipt.get("symbols")  # 0.101.0: a build host's symbol ids
     return record(
         builder="train" if isinstance(train, Mapping) else "host",
         train=train if isinstance(train, Mapping) else None,
@@ -121,6 +135,7 @@ def from_receipt(receipt: Mapping[str, Any], host: str) -> dict[str, Any]:
         finished_at=receipt.get("finished_at"),
         toolchains=toolchains if isinstance(toolchains, Mapping) else None,
         platforms=list(receipt.get("platforms") or ()),
+        symbols=symbols if isinstance(symbols, list) else (),
     )
 
 

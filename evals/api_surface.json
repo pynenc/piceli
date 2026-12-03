@@ -12791,6 +12791,7 @@
     ],
     "flags": [
      "--json",
+     "--move",
      "--state-dir"
     ],
     "subcommands": []
@@ -15506,6 +15507,7 @@
    "dev-registry-src-damaged",
    "dev-run-abandoned",
    "dev-run-cancelled",
+   "dev-run-client-gone",
    "dev-run-failed",
    "dev-run-invalid",
    "dev-run-out-of-memory",
@@ -18103,6 +18105,7 @@
   "piceli.dev.pack",
   "piceli.dev.pod",
   "piceli.dev.scheduler",
+  "piceli.dev.supervisor",
   "piceli.dev.toolchains",
   "piceli.dev.worktree",
   "piceli.envs",
@@ -18467,5 +18470,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.100.0"
+ "version": "0.101.0"
 }

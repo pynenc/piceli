@@ -575,7 +575,11 @@ def test_a_nix_profile_mounts_the_hosts_nix_into_docker_runs() -> None:
     argv = fake.calls[-1]
     joined = " ".join(argv)
     assert "-v /nix:/nix:ro" in joined and "-e NIX_REMOTE=daemon" in joined
-    assert argv[-1].startswith('export PATH="$PATH:/nix/var/nix/profiles/default/bin')
+    # 0.101.0: the run's script is in PICELI_DEV_RUN, under its supervisor.
+    run_script = next(a for a in argv if a.startswith("PICELI_DEV_RUN="))
+    assert run_script.startswith(
+        'PICELI_DEV_RUN=export PATH="$PATH:/nix/var/nix/profiles/default/bin'
+    )
     plain = DevBuilds(
         node=None, image=IMAGE, profiles=[DevProfile("rust")], hosts=[host]
     )

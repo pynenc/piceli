@@ -291,6 +291,12 @@ symbols = "{rust_arch}-unknown-linux-gnu/release/debug-files"
   `NT_GNU_BUILD_ID` note is kept; other files are skipped and counted
   (`outputs.symbols.skipped` in the receipt, and a line in the build log).
   The files are copied to `symbols/<id>.debug` in the output directory.
+- 0.101.0: each copied file is then **removed** from the declared directory
+  (moved), so the directory does not grow by one large file per build. Only
+  files whose build id was copied are removed; other files and symlinks
+  stay. A file that cannot be removed is said in the build log, never a
+  failure (`outputs.symbols.removed` counts the removed ones). Declare a
+  directory that holds only symbol files the build writes.
 - Adding the key changes the spec digest and the plan hash only of a spec
   that declares it. A spec may declare symbols with or without images.
 
@@ -311,8 +317,10 @@ The server is read-only (GET and HEAD of `/buildid/<id>/debuginfo`;
 the builder first keeps the symbol files already on the host in the folders
 its specs declare (under the host cache directory), then takes builds; after
 each build it keeps that build's files. A file already kept is not copied
-again. `piceli builder symbols index DIR...` does the same for folders you
-name.
+again. 0.101.0: at start each of those files is removed from its folder once
+the store holds a copy of the same size, so the left-overs of earlier builds
+go too. `piceli builder symbols index DIR...` does the same for folders you
+name, and removes them only with `--move`.
 
 Use it from any debuginfod client:
 
@@ -334,11 +342,23 @@ It prints the function and `file:line`. `eu-addr2line` and `llvm-addr2line`
 also read `DEBUGINFOD_URLS` for a binary without its symbols.
 
 Retention is separate from the build cache prune: the newest 30 files stay
-(`--symbols-keep N`) and every **pinned** file stays for good.
+(`--symbols-keep N`), every **pinned** file stays for good and every
+**deployed** file stays while an environment runs its image.
+
+- **Deployed** (0.101.0): a build's answer lists its symbol build ids; the
+  controller keeps them in the image's provenance and publishes the ids of
+  the images every environment runs or rolls out
+  (`controller.symbols_deployed` in its status). The builder reads that list
+  and keeps those files; when no environment runs an image any more, its
+  files fall back to the newest-30 rule. Builds that were never deployed
+  only follow that rule. Only an environment's current image counts: a
+  rollback to an older image keeps it while it is among the newest.
+- **Pinned**: by hand, for good. `piceli builder symbols pin ID` keeps one
+  (for example the build of a release); the builder never unpins it.
+
 `piceli builder symbols list` shows the files, with when they were kept,
-what recorded them and whether they are pinned; `piceli builder symbols
-pin ID` keeps one (for the build of a release); `piceli builder symbols
-prune [--keep N] [--dry-run]` removes the others. The files are in
+what recorded them and whether they are pinned or deployed;
+`piceli builder symbols prune [--keep N] [--dry-run]` removes the others. The files are in
 `symbols/<id[:2]>/<id>.debug` of the builder's state directory
 (`~/.cache/piceli/builder`, or `--state-dir`).
 
