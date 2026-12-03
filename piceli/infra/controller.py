@@ -150,6 +150,12 @@ FINAL_CODES = frozenset(
         "composition-invalid",
     }
 )
+#: 0.101.2: refusals another Piceli version may judge otherwise (a spec key
+#: only a newer version knows). A record failed with one keeps the version
+#: that judged it (``judged_by``); a controller of another version tries it
+#: once more. ``invalid-spec`` is a build spec's own refusal; on the
+#: controller's path it arrives wrapped as ``composition-invalid``.
+VERSION_CODES = frozenset({"composition-invalid", "invalid-spec"})
 #: How often the controller measures the in-cluster registry's claim (seconds).
 REGISTRY_USAGE_SECONDS = 600
 #: 0.35.0: how often the controller reads node disk pressure and cache use.
@@ -1154,6 +1160,7 @@ class CompositionController:
             "pushed_at": _iso(now),
             "updated_at": _iso(now),
         }
+        self._envs()[name].pop("judged_by", None)  # 0.101.2: judged again
         self.log(f"{name}: {trigger} -> {_commits(revision)}")
 
     def _fail(
@@ -1192,6 +1199,12 @@ class CompositionController:
                 reason=reason,
                 next_attempt_at=None,
             )
+            # 0.101.2: the version that judged a version-dependent refusal;
+            # a controller of another version tries it once more.
+            if reason in VERSION_CODES:
+                record["judged_by"] = _version()
+            else:
+                record.pop("judged_by", None)
             if same is not None:
                 # 0.41.0: the same code and output on the same inputs as the
                 # attempt before: a retry would fail the same way.
@@ -1219,6 +1232,51 @@ class CompositionController:
         self.log(
             f"{record['branch']}: {reason}{_failing(record, reason)}; retry in {delay}s"
         )
+
+    def _retry_judged(self) -> None:
+        """Try once more what another Piceli version refused (0.101.2).
+
+        A record failed with a :data:`VERSION_CODES` code under another
+        version, or before 0.101.2 (no ``judged_by``), goes back to pending
+        as a new revision would: a newer version may accept a spec key an
+        older one refused. A retry that fails the same way is stamped with
+        this version and stays failed.
+        """
+        version = _version()
+        waiting = [
+            (name, record)
+            for name, record in sorted(self._envs().items())
+            if record.get("state") == "failed"
+            and record.get("reason") in VERSION_CODES
+            and record.get("judged_by") != version
+            and record.get("revision")
+        ]
+        if not waiting:
+            return
+        instances = {item.name: item for item in self._instances()}
+        for name, record in waiting:
+            instance = instances.get(name)
+            if instance is None or self._stop_reason(instance) is not None:
+                continue
+            judged = record.get("judged_by")
+            under = f"Piceli {judged}" if judged else "an earlier Piceli"
+            self.log(
+                f"{name}: failed ({record['reason']}) under {under}; "
+                f"retried by {version}"
+            )
+            record.pop("judged_by", None)
+            self._set(
+                record,
+                state="pending",
+                trigger=f"upgrade {version}",
+                attempts=0,
+                next_attempt_at=None,
+                plan_hash=None,
+                reason=None,
+                failure=None,
+                stopped=None,
+                failed_attempts=[],
+            )
 
     @staticmethod
     def _inputs(record: Mapping[str, Any]) -> str:
@@ -4414,6 +4472,7 @@ class CompositionController:
         self._preview_poll()
         self._requests()
         self._desired()
+        self._retry_judged()  # 0.101.2: after an upgrade
         self._mark_previews()
         # 0.99.0: a rehearsal release is published by its candidate only.
         rehearsed = set(getattr(self._candidate_setting(), "rehearse", ()) or ())

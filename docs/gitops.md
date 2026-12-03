@@ -1898,6 +1898,16 @@ rollback on every poll).
 `Pipeline(prune=False)` turns pruning off; `piceli deploy` (outside an
 environment) prunes only with `Pipeline(prune=True)`.
 
+A failed environment whose reason may depend on the Piceli version
+(`composition-invalid`, for example a build spec key only a newer version
+knows) keeps the version that judged it (`judged_by`, 0.101.2). After an
+upgrade, the controller tries it once more, as if a new revision had
+arrived, and logs
+`main: failed (composition-invalid) under Piceli 0.101.1; retried by 0.101.2`.
+If it fails the same way, it stays `failed` under the new version until a
+new revision or `piceli gitops sync ENV`. Other final reasons, such as
+`checks-failed-rolled-back`, are not retried.
+
 (gitops-alarms)=
 ### Alarms (0.28.0)
 

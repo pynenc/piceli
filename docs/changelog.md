@@ -4,6 +4,16 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.101.2
+
+- **An upgraded controller retries what an older one refused.** A revision
+  using a spec key only a newer Piceli knows failed with
+  `composition-invalid` and stayed `failed` after the upgrade, until the
+  branch moved. A failed record now keeps the version that judged such a
+  refusal (`judged_by`); a controller of another version, or one finding no
+  stamp, tries it once more and stamps its own version, so a refusal that
+  stays is not retried again ({doc}`gitops`).
+
 ## Version 0.101.1
 
 ### A build moves symbol files only for a builder that keeps them
