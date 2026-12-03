@@ -291,8 +291,11 @@ symbols = "{rust_arch}-unknown-linux-gnu/release/debug-files"
   `NT_GNU_BUILD_ID` note is kept; other files are skipped and counted
   (`outputs.symbols.skipped` in the receipt, and a line in the build log).
   The files are copied to `symbols/<id>.debug` in the output directory.
-- 0.101.0: each copied file is then **removed** from the declared directory
-  (moved), so the directory does not grow by one large file per build. Only
+- 0.101.0: on a builder that keeps symbols (`builder serve --symbols-port`,
+  0.101.1), each copied file is then **removed** from the declared directory
+  (moved), so the directory does not grow by one large file per build. A
+  build that no builder keeps (no `--symbols-port`, or `piceli build` by
+  hand) leaves the directory as it is. Only
   files whose build id was copied are removed; other files and symlinks
   stay. A file that cannot be removed is said in the build log, never a
   failure (`outputs.symbols.removed` counts the removed ones). Declare a

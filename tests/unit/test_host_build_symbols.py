@@ -10,6 +10,7 @@ import pytest
 
 from piceli.artifacts.build_spec import BuildSpecError
 from piceli.artifacts.host_build import HostBuildGrant, HostBuildSpec
+from piceli.artifacts.host_execution import MOVE_SYMBOLS_ENV
 from piceli.artifacts.symbol_store import SymbolStore
 from piceli.infra.builder_serve import BuilderServe
 from tests.unit.host_build_support import FACTS_AMD64
@@ -116,7 +117,10 @@ def build(spec: HostBuildSpec, out: Path) -> dict[str, Any]:
     return spec.run(grant, out, runner=Recorder()).to_dict()
 
 
-def test_a_build_copies_the_elf_files_with_a_build_id(tmp_path: Path) -> None:
+def test_a_build_copies_the_elf_files_with_a_build_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(MOVE_SYMBOLS_ENV, "1")  # a builder that keeps them
     spec = planned(project(tmp_path / "p"), tmp_path / "cache")
     out = tmp_path / "out"
     receipt = build(spec, out)
@@ -127,8 +131,8 @@ def test_a_build_copies_the_elf_files_with_a_build_id(tmp_path: Path) -> None:
     assert (out / "symbols" / f"{ID}.debug").read_bytes() == elf(bytes.fromhex(ID))
     assert sorted(path.name for path in (out / "symbols").iterdir()) == [f"{ID}.debug"]
     assert any(step["kind"] == "symbols" for step in receipt["steps"])
-    # 0.101.0: the copied file is moved out of the declared folder; the
-    # text file stays.
+    # 0.101.0: the copied file is moved out of the declared folder (only for
+    # a builder that keeps it, 0.101.1); the text file stays.
     assert found["removed"] == 1
     declared = tmp_path / "cache" / "target"
     assert not list(declared.rglob("app.debug"))
@@ -188,3 +192,33 @@ def test_without_a_store_the_builder_keeps_nothing(tmp_path: Path) -> None:
     (folder / f"{ID}.debug").write_bytes(elf(bytes.fromhex(ID)))
     worker._keep_symbols({"id": "b-1"}, tmp_path / "out")
     assert not (tmp_path / "state").exists()
+
+
+def test_a_build_for_no_builder_store_leaves_the_declared_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.101.1: without a builder that keeps symbols (no MOVE_SYMBOLS_ENV) the
+    build output is their only other copy, so the folder keeps its files."""
+    monkeypatch.delenv(MOVE_SYMBOLS_ENV, raising=False)
+    spec = planned(project(tmp_path / "p"), tmp_path / "cache")
+    found = build(spec, tmp_path / "out")["outputs"]["symbols"]
+    assert list(found["ids"]) == [ID] and found["removed"] == 0
+    assert list((tmp_path / "cache" / "target").rglob("app.debug"))
+
+
+def test_the_builder_container_moves_symbols_only_with_a_store() -> None:
+    from piceli.infra.builder_serve import docker_container
+
+    calls: list[list[str]] = []
+
+    class Cli:
+        def argv(self, *args: str) -> list[str]:
+            calls.append(list(args))
+            return ["true"]
+
+    for move in (False, True):
+        docker_container(Cli(), "builder:1", move_symbols=move)(
+            ["build"], {}, Path("/tmp/out"), lambda _line: None
+        )
+    assert f"{MOVE_SYMBOLS_ENV}=1" not in calls[0]
+    assert f"{MOVE_SYMBOLS_ENV}=1" in calls[1]

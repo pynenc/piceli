@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -936,6 +937,33 @@ class ConfigMapChannel:
         body: Any = None,
         content: str = "application/json",
     ) -> Any:
+        from urllib3.exceptions import HTTPError as Urllib3Error
+
+        # 0.101.1: a read retries a dropped connection (a pooled keep-alive
+        # connection the API server closed while a wait slept); a write never
+        # retries, since it may have been applied.
+        attempts = 3 if method == "GET" else 1
+        for attempt in range(attempts):
+            try:
+                return self._call_once(path, method, body, content)
+            except (OSError, Urllib3Error) as error:
+                if attempt + 1 < attempts:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise GitOpsError(
+                    "gitops-cluster-failed",
+                    f"the API server is unreachable or closed the connection "
+                    f"({type(error).__name__})",
+                ) from None
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _call_once(
+        self,
+        path: str,
+        method: str,
+        body: Any,
+        content: str,
+    ) -> Any:
         from kubernetes.client.exceptions import ApiException
 
         try:
@@ -961,10 +989,6 @@ class ConfigMapChannel:
             raise GitOpsError(
                 "gitops-cluster-failed",
                 f"the API refused a ConfigMap {method} (HTTP {error.status})",
-            ) from None
-        except OSError:
-            raise GitOpsError(
-                "gitops-cluster-failed", "the API server is unreachable"
             ) from None
         raw = response[0] if isinstance(response, tuple) else response
         return json.loads(raw.data or b"null")

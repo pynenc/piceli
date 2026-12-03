@@ -91,6 +91,12 @@ _SECRET_NAME = re.compile(
 )
 
 
+#: 0.101.1: set to ``1`` by a builder that keeps symbol files (``builder
+#: serve --symbols-port``); only then does a build remove the symbol files it
+#: copied from its declared folder.
+MOVE_SYMBOLS_ENV = "PICELI_SYMBOLS_MOVE"
+
+
 class OutputTail:
     """The last bytes of one command's output, redacted on the way out.
 
@@ -484,7 +490,13 @@ class HostExecution:
         destination = output_dir / "symbols"
         if destination.exists():
             shutil.rmtree(destination)
-        found = symbol_store.collect(source, destination, remove=True)
+        # 0.101.1: move only when the builder that runs this build keeps the
+        # files (it sets MOVE_SYMBOLS_ENV); otherwise this output would be
+        # their only copy, and it is removed after the build.
+        found = symbol_store.collect(
+            source, destination, remove=os.environ.get(MOVE_SYMBOLS_ENV) == "1"
+        )
+        found.setdefault("removed", 0)
         not_removed = found.pop("not_removed", 0)
         text = (
             f"[piceli] {self.plan.platform}: symbols: {len(found['ids'])} "
