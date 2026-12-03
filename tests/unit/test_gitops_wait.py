@@ -280,7 +280,7 @@ def test_a_timed_out_status_read_is_retried(
 
 
 def _building(
-    beat: str, *, host_seen: str, progress: str, host: str = "amedes"
+    beat: str, *, host_seen: str, progress: str, host: str = "builder-1"
 ) -> dict:
     """A status whose build for ``main`` is claimed by ``host``."""
     document = _doc(state="retrying", reason="build-waiting")
@@ -342,7 +342,7 @@ def test_a_silent_build_host_stalls_the_wait_while_the_controller_lives() -> Non
         if found:
             break
     assert found is not None
-    assert found["cause"] == "build-host-silent" and found["host"] == "amedes"
+    assert found["cause"] == "build-host-silent" and found["host"] == "builder-1"
 
 
 def test_a_new_claiming_host_restarts_the_host_clock() -> None:
