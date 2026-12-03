@@ -346,7 +346,9 @@ def serve(
             host=chosen.name,
             image=str(builder_image or ""),
             channel=channel,
-            container=docker_container(cli, str(builder_image))
+            container=docker_container(
+                cli, str(builder_image), move_symbols=symbol_store is not None
+            )
             if cli is not None
             else _no_container,
             push=push,

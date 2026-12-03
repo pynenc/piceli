@@ -119,6 +119,7 @@ from pathlib import Path
 from typing import Any
 
 from piceli import cli_contract
+from piceli.artifacts.host_execution import MOVE_SYMBOLS_ENV
 from piceli.infra import builds
 
 #: The container engine's named volume of the build cache (cargo targets,
@@ -2142,11 +2143,20 @@ def host_status_reader(values: Sequence[Any]) -> Callable[[Any], dict[str, Any]]
 
 
 def docker_container(
-    cli: Any, image: str, cache_volume: str = CACHE_VOLUME
+    cli: Any,
+    image: str,
+    cache_volume: str = CACHE_VOLUME,
+    *,
+    move_symbols: bool = False,
 ) -> Callable[[list[str], Mapping[str, Path], Path, Callable[[str], None]], int]:
     """Run ``piceli`` with ``argv`` in the builder image on a docker build
     host: each checkout read-only at ``/work/src/<name>`` (copied to
-    ``SOURCES`` first), the archives out, the build cache as a volume."""
+    ``SOURCES`` first), the archives out, the build cache as a volume.
+
+    ``move_symbols`` (0.101.1): the builder keeps symbol files, so a build
+    may remove the ones it copied from its declared folder
+    (:data:`piceli.artifacts.host_execution.MOVE_SYMBOLS_ENV`). Without it a
+    build leaves the folder as it is."""
 
     def run(
         argv: list[str],
@@ -2165,6 +2175,7 @@ def docker_container(
             "--security-opt", "no-new-privileges",
             *mounts, "-v", f"{out}:/work/out",
             "-v", f"{cache_volume}:/cache", "-e", "HOME=/work/out/.home",
+            *(("-e", f"{MOVE_SYMBOLS_ENV}=1") if move_symbols else ()),
             "--entrypoint", "sh", image, "-c", _COPY_AND_RUN, "sh", *argv,
         )  # fmt: skip
         process = subprocess.Popen(

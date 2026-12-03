@@ -4,6 +4,26 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.101.1
+
+### A build moves symbol files only for a builder that keeps them
+
+- In 0.101.0 every host build that declares `[output] symbols` removed the
+  files it copied from the declared folder, also when no builder kept them
+  (`builder serve` without `--symbols-port`, or `piceli build` by hand). The
+  build's output was then their only copy, and it is removed after the build.
+  Now a build removes them only when the builder that runs it keeps symbols:
+  the builder sets `PICELI_SYMBOLS_MOVE=1` for its builds when it has a
+  `--symbols-port`. Otherwise the folder is left as it is.
+
+### A status read survives a dropped connection
+
+- `piceli gitops enable --wait` (and every reader of the controller's status
+  ConfigMaps) crashed with `RemoteDisconnected` when the API server closed a
+  pooled connection while the wait slept. A read now retries twice on a new
+  connection; a write never retries. A connection that keeps failing is a
+  `gitops-cluster-failed` error, not a traceback.
+
 ## Version 0.101.0
 
 ### Symbol files are moved, and kept while deployed
