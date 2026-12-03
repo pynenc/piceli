@@ -66,15 +66,15 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.99
+## What's new in 0.100
 
-- **Records-only commits**: `Source(records=["config/signatures/**"])`. A
-  push that changes only those paths starts no run, and counts as verified
-  through its parent's run.
-- **Candidates that hold the whole release**: `Candidate(steps=..., releases=...,
-  rehearse=...)` runs steps that commit release records, prebuilds the
-  NixReleases into the cache, and rehearses them on a canary host. The tag
-  release then only moves a pointer.
+- **Symbol files served by the builder**: a host build declares
+  `[output] symbols = "debug-files/{arch}"`; the builder keeps each ELF file by
+  its GNU build id and serves it on the debuginfod protocol
+  (`builder serve --symbols-port`), so `debuginfod-find`, gdb and `perf`
+  resolve a raw profile without a hand copy.
+- **A scan failure says why**, and a damaged scanner database is deleted and
+  fetched again once.
 
 ## Web UI
 

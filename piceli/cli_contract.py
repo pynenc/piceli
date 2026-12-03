@@ -2228,6 +2228,9 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
                 "images in the cluster's registry (through a port-forward)",
                 "~/.cache/piceli/builder (Git mirrors), the piceli-build-cache volume",
                 "the host's health record (piceli-health-* volumes)",
+                "--symbols-port: ~/.cache/piceli/builder/symbols (symbol files "
+                "by GNU build id, 0.100.0), and a read-only HTTP listener on "
+                "ADDR:PORT (default 127.0.0.1)",
             ),
             cluster="writes",
             contract="conforms",
@@ -2285,7 +2288,52 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "versions (version in piceli.builder-check.v1; exit 1 on a mismatch). "
             "It builds in the controller's builder image (controller.builder_image, "
             "pulled again when it changes; nothing claimed while it cannot be "
-            "pulled); --image is an override, said once when it differs.",
+            "pulled); --image is an override, said once when it differs. "
+            "0.100.0: --symbols-port PORT|ADDR:PORT (with --symbols-bind, "
+            "--symbols-keep N) keeps the symbol files a build declares "
+            "([output] symbols) by GNU build id, indexes those already on this "
+            "host before taking builds, and serves them read-only on the "
+            "debuginfod protocol (GET and HEAD /buildid/ID/debuginfo; nothing "
+            "secret; bind a private address, never a public one).",
+        ),
+        "builder symbols list": _C(
+            "List the symbol files a build host keeps by GNU build id: id, size, "
+            "when it was kept, whether it is pinned and what recorded it.",
+            reads=("~/.cache/piceli/builder/symbols (or --state-dir)",),
+            contract="conforms",
+            exit_codes=(0, 2),
+            notes="0.100.0. Read-only; piceli.builder-symbols.v1 under --json.",
+        ),
+        "builder symbols pin": _C(
+            "Keep a symbol file for good (a release or deploy recorded its "
+            "build): prune never removes a pinned one.",
+            reads=("~/.cache/piceli/builder/symbols (or --state-dir)",),
+            writes=("the symbols index (pinned, references)",),
+            contract="conforms",
+            exit_codes=(0, 2),
+            notes="0.100.0. Idempotent. An id that is not 40 or 64 hex "
+            "characters, or not in the store, is symbols-invalid.",
+        ),
+        "builder symbols prune": _C(
+            "Remove all but the newest symbol files (--keep, default 30); "
+            "pinned ones always stay.",
+            reads=("~/.cache/piceli/builder/symbols (or --state-dir)",),
+            writes=("symbol files and the symbols index (removed)",),
+            contract="conforms",
+            exit_codes=(0, 2),
+            notes="0.100.0. --dry-run lists what would go. Independent of the "
+            "build cache prune (piceli cache prune).",
+        ),
+        "builder symbols index": _C(
+            "Keep the ELF files with a GNU build id found under folders (a "
+            ".debug file or any ELF with a build id note); a file already "
+            "kept is left as it is.",
+            reads=("the given folders",),
+            writes=("symbol files and the symbols index",),
+            contract="conforms",
+            exit_codes=(0, 2),
+            notes="0.100.0. Files without a build id and non-ELF files are "
+            "counted as skipped.",
         ),
         "builder install": _C(
             "On a build host: write and start a service (systemd on Linux, "

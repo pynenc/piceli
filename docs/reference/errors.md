@@ -800,6 +800,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`support-bundle-out-refused`](#error-support-bundle-out-refused) | bundle | no |
 | [`support-bundle-unreachable`](#error-support-bundle-unreachable) | bundle | yes |
 | [`support-bundle-write-refused`](#error-support-bundle-write-refused) | bundle | no |
+| [`symbols-invalid`](#error-symbols-invalid) | dev | no |
 | [`takeover-conflict`](#error-takeover-conflict) | kubernetes | no |
 | [`target-mismatch`](#error-target-mismatch) | kubernetes | no |
 | [`target-refused`](#error-target-refused) | target | no |
@@ -1338,7 +1339,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-image-scan-failed)=
 ### `image-scan-failed`
 
-**Image scan could not run.** The vulnerability database could not be fetched or is too old, the scanner failed, or its report could not be read. Scanning fails closed: the image was not pushed, recorded or copied.
+**Image scan could not run.** The vulnerability database could not be fetched or is too old, the scanner failed, or its report could not be read. The message ends with the scanner's last error line (redacted); a build host's status and journal carry it as the failure `reason`. A damaged database (a bad checksum) is deleted and fetched again once before the scan fails. Scanning fails closed: the image was not pushed, recorded or copied.
 
 - **Fix:** Give the build or copy HTTPS access to github.com and the Grype database server, then run again. To build without a scan, say so: `[scan] enabled = false` or `--no-scan` (recorded as `"scan": "off"`).
 - **Retry-safe:** yes
@@ -5803,6 +5804,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Store the Git token on the machine that runs the build (`piceli secrets git-token NAME --host HOST --prompt`, or `piceli secrets restore` of a backup made with `--only NAME`), check it can read the repository, map the input to that credential (`NixRelease(inputs={"app": "NAME"})` or `--input app=NAME`), then retry (`piceli gitops sync NAME` or the same command).
 - **Retry-safe:** yes
+
+(error-symbols-invalid)=
+### `symbols-invalid`
+
+**Symbol files refused.** `piceli builder serve --symbols-port` (0.100.0) or a `piceli builder symbols` command was refused: the port or address is not valid (or `--symbols-bind` names another address than `ADDR:PORT`), `--symbols-bind` came without `--symbols-port`, the id is not 40 or 64 hex characters or is not in the store, a folder to index does not exist, or the state directory holds a file where the symbols directory should be. The message says which.
+
+- **Fix:** Fix the value named in the message (for example `--symbols-port 100.64.0.5:8002`, or `piceli builder symbols list` for the ids kept) and run the command again.
+- **Retry-safe:** no
 
 
 ## Helm charts and manifests with values (`piceli chart …`)

@@ -47,6 +47,10 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli builder install`](#cli-builder-install) | Run builder serve as a service on this machine (systemd or launchd). | reads | no |
 | [`piceli builder serve`](#cli-builder-serve) | Take the builds the controller publishes, build and deliver them, answer it. | writes | no |
 | [`piceli builder status`](#cli-builder-status) | List the build hosts the controller heard from and what each last did. | reads | no |
+| [`piceli builder symbols index`](#cli-builder-symbols-index) | Keep the ELF files with a build id found under these folders; a file already kept is left as it is. | none | no |
+| [`piceli builder symbols list`](#cli-builder-symbols-list) | List the kept symbol files: id, size, when, pinned and references. | none | no |
+| [`piceli builder symbols pin`](#cli-builder-symbols-pin) | Keep a symbol file for good: prune never removes a pinned one. | none | no |
+| [`piceli builder symbols prune`](#cli-builder-symbols-prune) | Remove all but the newest symbol files; pinned ones always stay. | none | no |
 | [`piceli builder uninstall`](#cli-builder-uninstall) | Stop, disable and remove the build host service builder install wrote. | none | no |
 | [`piceli bundle`](#cli-bundle) | Package the app for a cluster Piceli never accesses (kustomize, prepare.sh, images; or a Helm chart). | none | yes |
 | [`piceli cache prune`](#cli-cache-prune) | Remove what no release, rollback or resume needs: stale temporary directories and partial files, runs beyond --keep-last, unused delivery receipts, and (over --budget) build outputs and logs. | none | no |
@@ -870,6 +874,9 @@ Take the builds the controller publishes, build and deliver them, answer it.
 | `--poll` | float | `15.0` | Seconds between looks when idle |
 | `--version-file` | path |  | When the controller runs another Piceli version, write that version into this file before exiting 75, for the service to install it and start again (0.33.0) |
 | `--state-dir` | path |  | Where Git mirrors live (default ~/.cache/piceli/builder) |
+| `--symbols-port` | text |  | Keep the symbol files builds declare ([output] symbols) by GNU build id and serve them on the debuginfod protocol on this PORT or ADDR:PORT, read-only (default: off; 0.100.0) |
+| `--symbols-bind` | text |  | With --symbols-port PORT: the address to bind (default 127.0.0.1; use a private or tailnet address, never a public one) |
+| `--symbols-keep` | integer | `30` | Keep the newest N symbol files, besides every pinned one |
 | `--allow-exec` | boolean | `False` | Allow the context's exec credential plugin (GKE, EKS, AKS, OIDC) |
 | `--exec-sha256` | text |  | Expected sha256:<hex> of the resolved exec plugin file |
 | `--transport` | text | `https` | https, or loopback-http for a local test API |
@@ -878,13 +885,13 @@ Take the builds the controller publishes, build and deliver them, answer it.
 **Contract**
 
 - **Reads:** MODULE:ATTR (piceli.infra.Cluster with dev=DevBuilds(hosts=[...])), credential profile, the controller's status, each source with this machine's Git access, MODULE:ATTR of each --publish NixCache, and its signing key and S3 write keys from this machine's credentials (0.25.0)
-- **Writes:** the controller's requests (build-claim, built, build-failed, nix-published, build-host-version; 0.89.0: build-host-lease, an idle host's lease), --version-file PATH: the controller's Piceli version (0.33.0), the binary cache: closure, signed manifest, tag pointer (--publish), images in the cluster's registry (through a port-forward), ~/.cache/piceli/builder (Git mirrors), the piceli-build-cache volume, the host's health record (piceli-health-* volumes)
+- **Writes:** the controller's requests (build-claim, built, build-failed, nix-published, build-host-version; 0.89.0: build-host-lease, an idle host's lease), --version-file PATH: the controller's Piceli version (0.33.0), the binary cache: closure, signed manifest, tag pointer (--publish), images in the cluster's registry (through a port-forward), ~/.cache/piceli/builder (Git mirrors), the piceli-build-cache volume, the host's health record (piceli-health-* volumes), --symbols-port: ~/.cache/piceli/builder/symbols (symbol files by GNU build id, 0.100.0), and a read-only HTTP listener on ADDR:PORT (default 127.0.0.1)
 - **Cluster:** writes
 - **Approval required:** no
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object), `75` builder serve: the controller runs another Piceli version; install it and start again (nothing was claimed)
 - **Output contract:** conforms
-- **Notes:** 0.21.0. Runs until Ctrl-C (--once: one build). The builder image must be the controller's Piceli version. 0.22.0: each delivered image's provenance is pushed as an OCI referrer when the registry takes it; a build showing a machine-health signature records a health event on the host, and a quarantined host claims nothing (quarantined in --once --json). 0.25.0: --publish MODULE:ATTR (repeatable) also takes the nix-publish builds of the NixReleases that name this host as builder, only for those caches; every key is read at start (infra-credential-missing, dev-nix-key-mismatch refuse it) and never leaves the host: a claim carries the cache key's signature over it. A native host with --publish only publishes. The publish itself was approved by the release's policy or gitops approve of its plan digest. 0.25.0: --publish-only (needs --publish, else dev-nix-invalid) claims only those publishes on any kind of host, never an image build (said once), and needs no cluster registry: a remote publisher is a docker host with an SSH context to itself, since a native host is the machine running Piceli. A host declared runs=False implies --publish-only and is refused without --publish or with --no-publish-only (dev-host-publish-only); without --host it is never the default. 0.26.0: before each publish the host fetches the plan's private flake inputs into its own store (its own git-token or git-ssh-key, or for credentials="controller" the controller's token sealed to the claim's one-time key), else build-failed with infra-nix-input-unreachable before any build; at start it warns per release of an input it holds no credential for, and --check claims nothing and prints piceli.builder-check.v1 (each release's mode, inputs and credential states; exit 1 when one is missing). 0.29.0: --check also runs git ls-remote of every source the controller follows and writes into a scratch directory and the build cache from inside the builder image (sources and scratch in piceli.builder-check.v1; exit 1 when one fails). A host the composition does not declare claims nothing and says so. A failure before the build's first command (a source it cannot fetch, an engine that cannot start the build) answers build-failed with early: the controller hands the build to another host or the in-cluster fallback and quarantines this host for that source until gitops release-host (0.75.0: for 24 hours at most; an engine failure, cause engine, quarantines no source but backs the host off 5 minutes, doubling, and blocks it after 3 in a row). --once --take-next stands by (build-standby) for the next build it may take, claims it before the fallback and exits (--timeout seconds, default 1800). --args-file PATH adds the arguments in PATH (one per line, # comments) at start. 0.33.0: it claims only while it runs the controller's Piceli version; on a mismatch it claims nothing (the controller builds in the cluster), tells the controller its version (build-host-version; builder status, gitops hosts and the build-host-version alarm show it), writes the controller's version into --version-file PATH when given and exits 75 (builder-version-mismatch), for its service to install that version and start it again. --check reports both versions (version in piceli.builder-check.v1; exit 1 on a mismatch). It builds in the controller's builder image (controller.builder_image, pulled again when it changes; nothing claimed while it cannot be pulled); --image is an override, said once when it differs.
+- **Notes:** 0.21.0. Runs until Ctrl-C (--once: one build). The builder image must be the controller's Piceli version. 0.22.0: each delivered image's provenance is pushed as an OCI referrer when the registry takes it; a build showing a machine-health signature records a health event on the host, and a quarantined host claims nothing (quarantined in --once --json). 0.25.0: --publish MODULE:ATTR (repeatable) also takes the nix-publish builds of the NixReleases that name this host as builder, only for those caches; every key is read at start (infra-credential-missing, dev-nix-key-mismatch refuse it) and never leaves the host: a claim carries the cache key's signature over it. A native host with --publish only publishes. The publish itself was approved by the release's policy or gitops approve of its plan digest. 0.25.0: --publish-only (needs --publish, else dev-nix-invalid) claims only those publishes on any kind of host, never an image build (said once), and needs no cluster registry: a remote publisher is a docker host with an SSH context to itself, since a native host is the machine running Piceli. A host declared runs=False implies --publish-only and is refused without --publish or with --no-publish-only (dev-host-publish-only); without --host it is never the default. 0.26.0: before each publish the host fetches the plan's private flake inputs into its own store (its own git-token or git-ssh-key, or for credentials="controller" the controller's token sealed to the claim's one-time key), else build-failed with infra-nix-input-unreachable before any build; at start it warns per release of an input it holds no credential for, and --check claims nothing and prints piceli.builder-check.v1 (each release's mode, inputs and credential states; exit 1 when one is missing). 0.29.0: --check also runs git ls-remote of every source the controller follows and writes into a scratch directory and the build cache from inside the builder image (sources and scratch in piceli.builder-check.v1; exit 1 when one fails). A host the composition does not declare claims nothing and says so. A failure before the build's first command (a source it cannot fetch, an engine that cannot start the build) answers build-failed with early: the controller hands the build to another host or the in-cluster fallback and quarantines this host for that source until gitops release-host (0.75.0: for 24 hours at most; an engine failure, cause engine, quarantines no source but backs the host off 5 minutes, doubling, and blocks it after 3 in a row). --once --take-next stands by (build-standby) for the next build it may take, claims it before the fallback and exits (--timeout seconds, default 1800). --args-file PATH adds the arguments in PATH (one per line, # comments) at start. 0.33.0: it claims only while it runs the controller's Piceli version; on a mismatch it claims nothing (the controller builds in the cluster), tells the controller its version (build-host-version; builder status, gitops hosts and the build-host-version alarm show it), writes the controller's version into --version-file PATH when given and exits 75 (builder-version-mismatch), for its service to install that version and start it again. --check reports both versions (version in piceli.builder-check.v1; exit 1 on a mismatch). It builds in the controller's builder image (controller.builder_image, pulled again when it changes; nothing claimed while it cannot be pulled); --image is an override, said once when it differs. 0.100.0: --symbols-port PORT|ADDR:PORT (with --symbols-bind, --symbols-keep N) keeps the symbol files a build declares ([output] symbols) by GNU build id, indexes those already on this host before taking builds, and serves them read-only on the debuginfod protocol (GET and HEAD /buildid/ID/debuginfo; nothing secret; bind a private address, never a public one).
 
 (cli-builder-status)=
 ### `piceli builder status`
@@ -910,6 +917,95 @@ List the build hosts the controller heard from and what each last did.
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** 0.28.0. Read-only (controller.build_hosts, builds_wanted and build_health in gitops status); piceli.builder-status.v1 under --json.
+
+(cli-builder-symbols-index)=
+### `piceli builder symbols index`
+
+Keep the ELF files with a build id found under these folders; a file already kept is left as it is.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `DIRECTORIES` | path | required |  |
+| `--state-dir` | path |  | The builder's state directory (default ~/.cache/piceli/builder); the symbols are in its symbols/ directory |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** the given folders
+- **Writes:** symbol files and the symbols index
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.100.0. Files without a build id and non-ELF files are counted as skipped.
+
+(cli-builder-symbols-list)=
+### `piceli builder symbols list`
+
+List the kept symbol files: id, size, when, pinned and references.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--state-dir` | path |  | The builder's state directory (default ~/.cache/piceli/builder); the symbols are in its symbols/ directory |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** ~/.cache/piceli/builder/symbols (or --state-dir)
+- **Writes:** nothing (read-only)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.100.0. Read-only; piceli.builder-symbols.v1 under --json.
+
+(cli-builder-symbols-pin)=
+### `piceli builder symbols pin`
+
+Keep a symbol file for good: prune never removes a pinned one.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `BUILD_ID` | text | required |  |
+| `--ref` | text |  | What records it (a release or deploy name) |
+| `--state-dir` | path |  | The builder's state directory (default ~/.cache/piceli/builder); the symbols are in its symbols/ directory |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** ~/.cache/piceli/builder/symbols (or --state-dir)
+- **Writes:** the symbols index (pinned, references)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.100.0. Idempotent. An id that is not 40 or 64 hex characters, or not in the store, is symbols-invalid.
+
+(cli-builder-symbols-prune)=
+### `piceli builder symbols prune`
+
+Remove all but the newest symbol files; pinned ones always stay.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--keep` | integer | `30` | Newest symbol files to keep |
+| `--dry-run` | boolean | `False` | Only list what would be removed |
+| `--state-dir` | path |  | The builder's state directory (default ~/.cache/piceli/builder); the symbols are in its symbols/ directory |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** ~/.cache/piceli/builder/symbols (or --state-dir)
+- **Writes:** symbol files and the symbols index (removed)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.100.0. --dry-run lists what would go. Independent of the build cache prune (piceli cache prune).
 
 (cli-builder-uninstall)=
 ### `piceli builder uninstall`

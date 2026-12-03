@@ -19,9 +19,13 @@ import pytest
 from typer.testing import CliRunner
 
 from piceli.gitops import releases
-from piceli.gitops.controller import failure_fingerprint, transient_failure
+from piceli.gitops.controller import (
+    failure_detail,
+    failure_fingerprint,
+    transient_failure,
+)
 from piceli.gitops.state import build_failed_request, sync_request
-from piceli.infra.builder_serve import BuilderServe, failing_output
+from piceli.infra.builder_serve import BuilderServe, failing_output, scan_reason
 from piceli.k8s.cli import app
 from tests.unit.infra.test_remote_builds import _next_try, _world
 
@@ -42,9 +46,14 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return _world(tmp_path, monkeypatch)
 
 
-def _host(world: dict[str, Any], tmp_path: Path) -> BuilderServe:
+def _host(
+    world: dict[str, Any],
+    tmp_path: Path,
+    output: list[str] | None = None,
+    say: Any = None,
+) -> BuilderServe:
     def container(argv: list[str], sources: Any, out: Path, line: Any) -> int:
-        for text in JOB_OUTPUT:
+        for text in output or JOB_OUTPUT:
             line(text)
         return 1
 
@@ -57,6 +66,7 @@ def _host(world: dict[str, Any], tmp_path: Path) -> BuilderServe:
         index=None,
         root=tmp_path / "builder",
         sleep=lambda _s: world["controller"].poll_once(),
+        **({"say": say} if say is not None else {}),
     )
 
 
@@ -197,3 +207,54 @@ def test_failing_output_keeps_the_block_or_the_whole_tail() -> None:
         lines[0], lines[4], lines[5], lines[1], lines[2], lines[3],
     ]  # fmt: skip
     assert failing_output(["a", "b"]) == "a\nb"
+
+
+SCAN_REASON = "the scanner failed: boom: it broke"
+SCAN_OUTPUT = [
+    "[build] shop for linux/amd64",
+    "[piceli] the failing command's last 1 line(s) of output:",
+    f"  | {SCAN_REASON}",
+    '{"state": "rejected", "reason": "component-build-failed"}',
+    "failed: component 'web': host build failed (image-scan-failed): "
+    f"{SCAN_REASON} [component-build-failed]",
+]
+
+
+def test_scan_reason_reads_the_rejection_line() -> None:
+    assert scan_reason(SCAN_OUTPUT) == SCAN_REASON
+    assert scan_reason(JOB_OUTPUT) == ""
+    assert scan_reason([]) == ""
+
+
+def test_a_failed_scan_says_why_in_the_journal_and_the_status(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    controller = world["controller"]
+    controller.poll_once()
+    journal: list[str] = []
+    assert _host(world, tmp_path, SCAN_OUTPUT, journal.append).once() is not None
+    assert any(
+        line.endswith(f"failed: the build exited 1: {SCAN_REASON}") for line in journal
+    )
+    main = controller.poll_once()["envs"]["main"]
+    failure = main["failure"]
+    assert failure["reason"] == f"the build exited 1: {SCAN_REASON}"
+    assert SCAN_REASON in failure["log_tail"]
+
+
+def test_a_failure_with_nothing_more_to_say_adds_no_reason() -> None:
+    from piceli.infra.remote_builds import _failure_error
+
+    plain = _failure_error(
+        {"host": "builder-1", "reason": "the build exited 1", "log_tail": "x"}
+    )
+    assert failure_detail(plain) == {"log_tail": "x", "host": "builder-1"}
+    scan = _failure_error(
+        {
+            "host": "builder-1",
+            "reason": f"the build exited 1: {SCAN_REASON}",
+            "log_tail": "x",
+        }
+    )
+    detail = failure_detail(scan) or {}
+    assert detail["reason"] == f"the build exited 1: {SCAN_REASON}"

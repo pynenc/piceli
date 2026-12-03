@@ -268,6 +268,80 @@ target_files = { "{rust_arch}-unknown-linux-gnu/release/app-cli" = "app-cli-{arc
 - Adding the section changes the spec digest and the plan hash only of a
   spec that declares it.
 
+## Symbol files for debuggers (0.100.0)
+
+A build can hand its debug symbols to the build host, which keeps them by
+GNU build id and serves them on the debuginfod protocol (the HTTP protocol
+of elfutils). A debugger or profiler then finds the symbols of the exact
+binary it looks at, even a release built weeks ago.
+
+```toml
+[output]
+symbols = "{rust_arch}-unknown-linux-gnu/release/debug-files"
+# or: symbols = "$CARGO_TARGET_DIR/debug-files/{arch}"
+```
+
+- The value is a directory **under the build's target directory** (as the
+  keys of `target_files`): a relative path, placeholders (`{arch}`,
+  `{rust_arch}`, `{platform}`, `{page_size}`) allowed. `$CARGO_TARGET_DIR/`
+  (or `${CARGO_TARGET_DIR}/`) in front means the same directory; no other
+  variable is expanded and an absolute path is refused. The directory must
+  exist when the commands end (`host-output-missing`).
+- Every ELF file in it (a `.debug` file, or any ELF with a section) with a
+  `NT_GNU_BUILD_ID` note is kept; other files are skipped and counted
+  (`outputs.symbols.skipped` in the receipt, and a line in the build log).
+  The files are copied to `symbols/<id>.debug` in the output directory.
+- Adding the key changes the spec digest and the plan hash only of a spec
+  that declares it. A spec may declare symbols with or without images.
+
+On the build host, start the builder with a port. Nothing is served
+without it:
+
+```sh
+piceli builder serve --cluster infra.py:cluster --symbols-port 8002
+# a private address (a tailnet address), by one flag or the other:
+piceli builder serve --cluster infra.py:cluster --symbols-port 100.64.0.5:8002
+piceli builder serve --cluster infra.py:cluster --symbols-port 8002 \
+  --symbols-bind 100.64.0.5
+```
+
+The server is read-only (GET and HEAD of `/buildid/<id>/debuginfo`;
+`/executable` is always 404) and holds no secret, but it has no login: bind
+`127.0.0.1` (the default) or a private address, never a public one. At start
+the builder first keeps the symbol files already on the host in the folders
+its specs declare (under the host cache directory), then takes builds; after
+each build it keeps that build's files. A file already kept is not copied
+again. `piceli builder symbols index DIR...` does the same for folders you
+name.
+
+Use it from any debuginfod client:
+
+```sh
+export DEBUGINFOD_URLS=http://100.64.0.5:8002
+debuginfod-find debuginfo 3f0c...        # the file, by build id
+gdb ./app-cli                            # finds symbols by itself
+perf report                              # the same
+```
+
+To check a build id, find it with `readelf -n app-cli | grep 'Build ID'`
+(or `eu-readelf -n`), then resolve an address:
+
+```sh
+llvm-addr2line -fC -e path/to/id.debug 0x1a2b3c
+```
+
+It prints the function and `file:line`. `eu-addr2line` and `llvm-addr2line`
+also read `DEBUGINFOD_URLS` for a binary without its symbols.
+
+Retention is separate from the build cache prune: the newest 30 files stay
+(`--symbols-keep N`) and every **pinned** file stays for good.
+`piceli builder symbols list` shows the files, with when they were kept,
+what recorded them and whether they are pinned; `piceli builder symbols
+pin ID` keeps one (for the build of a release); `piceli builder symbols
+prune [--keep N] [--dry-run]` removes the others. The files are in
+`symbols/<id[:2]>/<id>.debug` of the builder's state directory
+(`~/.cache/piceli/builder`, or `--state-dir`).
+
 ## Steps that are the same for every platform
 
 Some steps give the same result whatever the node: a browser bundle compiled
@@ -722,6 +796,10 @@ With `[[output.files]]` (0.39.0), `outputs.files` maps each file's path
 `output` (the `[[output.files]]` name), `file` (the file name), `platform`,
 `sha256` and `size`. A spec without files keeps `outputs.files = {}` and has
 no `file_details`.
+
+With `[output] symbols` (0.100.0), `outputs.symbols` is `{dir, ids: {build id:
+size}, skipped}` (`dir` is `symbols`, relative to the output directory; for
+several platforms `outputs.symbols` maps each platform's `<slug>` to it).
 
 ## SBOM and provenance
 

@@ -1232,6 +1232,10 @@ class HostBuilds:
         )
 
 
+#: What a host answers when it has nothing more to say: no ``reason`` then.
+_GENERIC_REASON = re.compile(r"the build exited \d+|the build failed|cancelled")
+
+
 def _failure_error(failure: Mapping[str, Any], build: str = "") -> CompositionError:
     """``component-build-failed`` with the host's output tail, its stage and
     (0.41.0) the wanted build's id: a hash of its inputs, the change key the
@@ -1239,6 +1243,11 @@ def _failure_error(failure: Mapping[str, Any], build: str = "") -> CompositionEr
     outcome: dict[str, Any] = {"log_tail": str(failure.get("log_tail") or "")}
     if failure.get("stage"):
         outcome["stage"] = str(failure["stage"])[:16]
+    reason = str(failure.get("reason") or "")
+    if reason and not _GENERIC_REASON.fullmatch(reason):
+        # 0.100.0: why the host says it failed, when it says more than that it
+        # did (a failed scan: the scanner's last error line); in the status.
+        outcome["reason"] = reason[:300]
     error = CompositionError(
         "component-build-failed",
         (
