@@ -66,15 +66,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.101
+## What's new in 0.102
 
-- **A dev run ends with its client**: when the client of `piceli dev run` is
-  killed or its connection drops, the build host ends the run's whole process
-  tree within seconds and records it as cancelled (`dev-run-client-gone`).
-- **Priority protects a running round**: while a `round` run is running on a
-  host, `agent` and `normal` runs wait (and say why).
-- **Symbol files** are moved out of the build's folder once stored, and the
-  ids an environment runs are kept automatically.
+- **`piceli gitops wait` ends on progress**: `--timeout 0` has no total
+  limit, and `--stall S` ends the wait as `stalled` (`controller-not-live` or
+  `build-host-silent`) only when the controller or the claiming build host
+  stops reporting. A slow build no longer fails the wait.
 
 ## Web UI
 

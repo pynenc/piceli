@@ -104,7 +104,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops status`](#cli-gitops-status) | Controller health, repository, last poll and every branch's state. | reads | no |
 | [`piceli gitops suspects`](#cli-gitops-suspects) | List the deployed images a build host (or node) built, in every environment. | reads | no |
 | [`piceli gitops sync`](#cli-gitops-sync) | Ask the controller to deploy ENV now at its revision (--component: rebuild one). | writes | no |
-| [`piceli gitops wait`](#cli-gitops-wait) | Wait until ENV runs COMMIT: deployed, failed (stage, cause) or timed out. | reads | no |
+| [`piceli gitops wait`](#cli-gitops-wait) | Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``) ends it. | reads | no |
 | [`piceli heavy run`](#cli-heavy-run) | Run COMMAND once the lock is free; exit with its exit code. | none | no |
 | [`piceli heavy status`](#cli-heavy-status) | Show who holds the lock and the most recent receipts. | none | no |
 | [`piceli help-json`](#cli-help-json) | Print the whole CLI tree (commands, options, contracts) as JSON. | none | no |
@@ -2481,7 +2481,7 @@ Ask the controller to deploy ENV now at its revision (--component: rebuild one).
 (cli-gitops-wait)=
 ### `piceli gitops wait`
 
-Wait until ENV runs COMMIT: deployed, failed (stage, cause) or timed out.
+Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``) ends it.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2492,7 +2492,8 @@ Wait until ENV runs COMMIT: deployed, failed (stage, cause) or timed out.
 | `--namespace` | text | `piceli-system` | The controller's namespace |
 | `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
 | `--transport` | text | `https` | https, or loopback-http for a local test API |
-| `--timeout` | integer | `1800` | Give up after this many seconds |
+| `--timeout` | integer | `1800` | Give up after this many seconds in all (0: no total limit; the wait ends on a state or a stall) |
+| `--stall` | integer | `600` | Give up when the controller, or the build host that claimed the build, reports nothing new for this many seconds (state stalled; 0: off) |
 | `--interval` | float | `10.0` | Seconds between two status reads |
 | `--json` | boolean | `False` | Print one JSON object on stdout |
 
@@ -2505,7 +2506,7 @@ Wait until ENV runs COMMIT: deployed, failed (stage, cause) or timed out.
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
-- **Notes:** Read-only; safe to run and to retry. Polls the status ConfigMap every --interval seconds (default 10) for at most --timeout seconds (default 1800). Retries of the controller are waited through. Exit 0 deployed, 1 failed, superseded, stopped or timed out, 3 approval-required (the plan hash is in the output). COMMIT is a commit of any source of the environment.
+- **Notes:** Read-only; safe to run and to retry. Polls the status ConfigMap every --interval seconds (default 10) for at most --timeout seconds (default 1800; 0: no total limit). Ends as stalled when the controller, or the build host that claimed the build, reports nothing new for --stall seconds (default 600; 0: off). Retries of the controller are waited through. Exit 0 deployed, 1 failed, superseded, stopped, stalled or timed out, 3 approval-required (the plan hash is in the output). COMMIT is a commit of any source of the environment.
 
 (cli-heavy-run)=
 ### `piceli heavy run`

@@ -13,6 +13,7 @@ from piceli.gitops.wait import outcome, summary
 from piceli.k8s.cli import app as cli
 
 OLD, NEW, NEWER = "a" * 40, "b" * 40, "c" * 40
+HASH = "sha256:" + "a" * 64
 
 
 def _doc(**record: Any) -> dict[str, Any]:
@@ -141,7 +142,7 @@ def test_the_wait_command_times_out(tmp_path: Path) -> None:
         cli,
         [
             "gitops", "wait", "main", NEW[:7], "--state-dir", str(tmp_path),
-            "--timeout", "0", "--json",
+            "--timeout", "1", "--interval", "1", "--stall", "0", "--json",
         ],
     )  # fmt: skip
     assert result.exit_code == 1
@@ -273,3 +274,159 @@ def test_a_timed_out_status_read_is_retried(
     assert result.exit_code == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["state"] == "deployed"
     assert "status read failed (ReadTimeoutError); retrying" in result.stderr
+
+
+# ------------------------------------------------ progress, not total time (0.102.0)
+
+
+def _building(
+    beat: str, *, host_seen: str, progress: str, host: str = "builder-1"
+) -> dict:
+    """A status whose build for ``main`` is claimed by ``host``."""
+    document = _doc(state="retrying", reason="build-waiting")
+    document["controller"] = {
+        "heartbeat_at": beat,
+        "builds_wanted": [
+            {
+                "id": "b1",
+                "owner": "main",
+                "claimed": {"host": host, "at": "2026-12-03T16:16:00Z"},
+                "progress": {"at": progress, "stage": "compile"},
+            }
+        ],
+        "build_hosts": {host: {"seen_at": host_seen}},
+    }
+    return document
+
+
+def test_a_long_build_that_keeps_reporting_never_stalls() -> None:
+    from piceli.gitops.wait import Stall
+
+    stall = Stall(600)
+    for tick in range(40):  # 40 minutes, far over --stall, all alive
+        stamp = f"2026-12-03T16:{tick:02d}:00Z"
+        document = _building(stamp, host_seen=stamp, progress=stamp)
+        assert stall.observe(document, "main", tick * 60.0) is None
+
+
+def test_a_build_queued_for_a_host_is_not_stalled_while_the_controller_beats() -> None:
+    from piceli.gitops.wait import Stall
+
+    stall = Stall(600)
+    for tick in range(30):
+        document = _doc(state="retrying", reason="build-waiting")
+        document["controller"] = {"heartbeat_at": f"2026-12-03T16:{tick:02d}:00Z"}
+        assert stall.observe(document, "main", tick * 60.0) is None
+
+
+def test_a_silent_controller_stalls_the_wait() -> None:
+    from piceli.gitops.wait import Stall
+
+    stall = Stall(600)
+    document = _building("2026-12-03T16:00:00Z", host_seen="x", progress="x")
+    assert stall.observe(document, "main", 0.0) is None
+    assert stall.observe(document, "main", 599.0) is None
+    found = stall.observe(document, "main", 601.0)
+    assert found is not None and found["cause"] == "controller-not-live"
+
+
+def test_a_silent_build_host_stalls_the_wait_while_the_controller_lives() -> None:
+    from piceli.gitops.wait import Stall
+
+    stall = Stall(600)
+    found = None
+    for tick in range(15):
+        beat = f"2026-12-03T16:{tick:02d}:00Z"
+        document = _building(beat, host_seen="T0", progress="T0")
+        found = stall.observe(document, "main", tick * 60.0)
+        if found:
+            break
+    assert found is not None
+    assert found["cause"] == "build-host-silent" and found["host"] == "builder-1"
+
+
+def test_a_new_claiming_host_restarts_the_host_clock() -> None:
+    from piceli.gitops.wait import Stall
+
+    stall = Stall(600)
+    for tick in range(9):
+        beat = f"2026-12-03T16:{tick:02d}:00Z"
+        stall.observe(
+            _building(beat, host_seen="T0", progress="T0"), "main", tick * 60.0
+        )
+    other = _building("2026-12-03T16:09:00Z", host_seen="T1", progress="T1", host="b2")
+    assert stall.observe(other, "main", 11 * 60.0) is None
+
+
+def test_the_wait_command_ends_stalled_and_says_why(tmp_path: Path) -> None:
+    document = _building("2026-12-03T16:00:00Z", host_seen="T0", progress="T0")
+    _write_status(tmp_path, document)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "gitops", "wait", "main", NEW[:7], "--state-dir", str(tmp_path),
+            "--timeout", "0", "--stall", "1", "--interval", "1", "--json",
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 1, result.stdout + result.stderr
+    body = json.loads(result.stdout)
+    assert body["state"] == "stalled" and body["cause"] == "controller-not-live"
+    assert body["stalled"]["silent_seconds"] >= 1
+    assert "stalled: controller-not-live" in result.stderr
+
+
+# ------------------------------- passed-over commits and sent approvals (0.102.0)
+
+
+def _polled(poll: str, **record: Any) -> dict[str, Any]:
+    document = _doc(**record)
+    document["controller"] = {"last_poll": poll, "heartbeat_at": poll}
+    return document
+
+
+def test_a_commit_the_controller_never_names_is_superseded_after_two_polls() -> None:
+    from piceli.gitops.wait import Unnamed
+
+    watch = Unnamed()
+    moved = {"revision": {"infra": "9" * 40, "product": NEWER}, "commit": NEWER}
+    answers = [
+        watch.observe(_polled(f"2026-12-03T16:0{n}:00Z", **moved), seen=False)
+        for n in range(4)
+    ]
+    assert answers == [False, False, True, True]
+
+
+def test_a_named_commit_is_never_passed_over() -> None:
+    from piceli.gitops.wait import Unnamed
+
+    watch = Unnamed()
+    for n in range(5):
+        assert not watch.observe(_polled(f"2026-12-03T16:0{n}:00Z"), seen=True)
+
+
+def test_an_approval_already_sent_is_waited_for() -> None:
+    from piceli.gitops.wait import approval_pending
+
+    queued = {"k": {"kind": "approve", "env": "main", "plan_hash": "sha256:a"}}
+    assert approval_pending(queued, "main", "sha256:a")
+    assert not approval_pending(queued, "main", "sha256:b")
+    assert not approval_pending(queued, "staging", "sha256:a")
+    assert not approval_pending({}, "main", "sha256:a")
+
+
+def test_the_wait_command_waits_for_a_sent_approval(tmp_path: Path) -> None:
+    from piceli.gitops.state import DirectoryChannel, approve_request
+
+    _write_status(tmp_path, _doc(state="approval-required", plan_hash=HASH))
+    key, body = approve_request("main", HASH, via="cli")
+    DirectoryChannel(tmp_path).add_request(key, body)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "gitops", "wait", "main", NEW[:7], "--state-dir", str(tmp_path),
+            "--timeout", "1", "--interval", "1", "--stall", "0", "--json",
+        ],
+    )  # fmt: skip
+    body = json.loads(result.stdout)
+    assert body["state"] == "timed-out" and body["approval_pending"] is True
+    assert result.exit_code == 1

@@ -13779,6 +13779,7 @@
      "--json",
      "--kubeconfig",
      "--namespace",
+     "--stall",
      "--state-dir",
      "--timeout",
      "--transport"
@@ -18470,5 +18471,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.101.2"
+ "version": "0.102.0"
 }

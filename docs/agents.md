@@ -153,11 +153,12 @@ noted.
   `stage` (while a step runs: `build`, `prerollout`, `backup`, `plan`,
   `apply`, `checks`), `attempt`, `next_retry_at` and `last_error`
   (`reason`, `stage`, `failure`).
-- `piceli gitops wait ENV COMMIT [--timeout 1800] [--json]` (0.17.0): blocks
+- `piceli gitops wait ENV COMMIT [--timeout 1800] [--stall 600] [--json]` (0.17.0): blocks
   until the environment runs that commit (of any of its sources) and prints
   `state`: `deployed` (exit 0), `failed` with `stage` and `cause`,
-  `superseded` (a newer revision replaced it), `stopped` or `timed-out`
-  (exit 1), or `approval-required` with `plan_hash` (exit 3: ask the owner).
+  `superseded` (a newer revision replaced it), `stopped`, `stalled` (0.102.0:
+  `cause` `controller-not-live` or `build-host-silent`; `--timeout 0` waits
+  without a total limit) or `timed-out` (exit 1), or `approval-required` with `plan_hash` (exit 3: ask the owner).
   Controller retries are waited through. Read-only; end an integration
   round with it instead of polling `gitops status` yourself.
 - `piceli gitops enable infra.py --approve HASH --wait [--timeout 15m]`
