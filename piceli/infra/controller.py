@@ -885,6 +885,20 @@ def _running_images(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _deployed_symbols(envs: Mapping[str, Any]) -> list[str]:
+    """0.101.0: the GNU build ids of the symbol files of the images the
+    environments run or roll out (each component's provenance ``symbols``),
+    every cluster of each; ``builder serve`` keeps them like pinned ones."""
+    found: set[str] = set()
+    for record in envs.values():
+        components = record.get("components") if isinstance(record, Mapping) else None
+        for entry in (components or {}).values():
+            record_of = entry.get("provenance") if isinstance(entry, Mapping) else None
+            if isinstance(record_of, Mapping):
+                found.update(str(item) for item in record_of.get("symbols") or ())
+    return sorted(found)
+
+
 def _wanted_builds(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
     from piceli.infra.remote_builds import public
 
@@ -5097,6 +5111,9 @@ class CompositionController:
                 # Added in 0.21.0: what this controller waits for build hosts
                 # to build (piceli builder serve reads it).
                 "builds_wanted": _wanted_builds(self.state, self.clock()),
+                # Added in 0.101.0: the symbol build ids of the images the
+                # environments run; builder serve keeps those symbol files.
+                "symbols_deployed": _deployed_symbols(self._envs()),
                 # Added in 0.42.0: the in-cluster build Jobs that run.
                 "cluster_builds": _cluster_builds(self.state),
                 # Added in 0.33.0: the build Job's image; builder serve builds

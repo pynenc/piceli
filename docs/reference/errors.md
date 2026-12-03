@@ -240,6 +240,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`dev-registry-src-damaged`](#error-dev-registry-src-damaged) | dev | yes |
 | [`dev-run-abandoned`](#error-dev-run-abandoned) | dev | yes |
 | [`dev-run-cancelled`](#error-dev-run-cancelled) | dev | yes |
+| [`dev-run-client-gone`](#error-dev-run-client-gone) | dev | yes |
 | [`dev-run-failed`](#error-dev-run-failed) | dev | yes |
 | [`dev-run-invalid`](#error-dev-run-invalid) | dev | no |
 | [`dev-run-out-of-memory`](#error-dev-run-out-of-memory) | dev | yes |
@@ -5691,6 +5692,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Run cancelled.** The run's Job was deleted (`piceli dev cancel`, Ctrl-C) before it finished.
 
 - **Fix:** Run again when wanted.
+- **Retry-safe:** yes
+
+(error-dev-run-client-gone)=
+### `dev-run-client-gone`
+
+**Run ended: its client went away.** The client that started the run stopped answering (killed, `timeout`, a dropped SSH connection), so the build host ended the run's processes and freed its slot.
+
+- **Fix:** Run it again from a client that stays until the run ends; give long runs a longer `timeout`.
 - **Retry-safe:** yes
 
 (error-dev-run-failed)=

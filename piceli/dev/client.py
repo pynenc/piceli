@@ -21,13 +21,46 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from piceli.dev.jobs import CLIENT_AT_ANNOTATION, QUEUE_TIMEOUT_ANNOTATION
+from piceli.dev.jobs import (
+    CLIENT_AT_ANNOTATION,
+    CLIENT_BEATS_ANNOTATION,
+    QUEUE_TIMEOUT_ANNOTATION,
+)
 from piceli.dev.model import DevBuilds, DevError
 from piceli.dev.pack import SourceRequest, pack
 from piceli.dev.pod import RESULT_MARKER
 
 RESULT_SCHEMA = "piceli.dev-run.v1"
 PRIORITIES = ("round", "agent", "normal")
+#: 0.101.0: how often a client under a scheduler says it is still there,
+#: for the whole run (the scheduler ends a run whose client is gone).
+RUN_BEAT_SECONDS = 30.0
+
+
+def _beating(
+    port: Any, run: str, every: float = RUN_BEAT_SECONDS
+) -> Callable[[], None]:
+    """Call ``port.heartbeat(run)`` every ``every`` seconds on a thread
+    until the returned stop is called."""
+    import threading
+
+    stopping = threading.Event()
+
+    def loop() -> None:
+        while not stopping.wait(every):
+            try:
+                port.heartbeat(run)
+            except Exception:  # the next beat tries again
+                pass
+
+    thread = threading.Thread(target=loop, name=f"piceli-beat-{run}", daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        stopping.set()
+        thread.join(5)
+
+    return stop
 
 
 @dataclass
@@ -165,6 +198,8 @@ def run(
 
         status = getattr(port, "status", lambda: None)()
         suspend = alive(status, time.time())
+    # 0.101.0: under a scheduler, the client beats for the whole run.
+    beats = bool(suspend) and callable(getattr(port, "heartbeat", None))
     began = clock()
     durations: dict[str, float] = {}
     body: dict[str, Any] = {
@@ -232,6 +267,7 @@ def run(
                 # 0.54.0: the scheduler expires a queued run whose client left.
                 CLIENT_AT_ANNOTATION: _iso_now(),
                 QUEUE_TIMEOUT_ANNOTATION: str(int(request.queue_timeout)),
+                **({CLIENT_BEATS_ANNOTATION: "running"} if beats else {}),
             },
         )
         port.create(job)
@@ -253,6 +289,7 @@ def run(
             )
 
         started = False
+        stop_beating = _beating(port, run_id) if beats else None
         try:
             step = clock()
             wall = time.time()
@@ -359,6 +396,8 @@ def run(
                 "durations": {},
             }
         finally:
+            if stop_beating is not None:
+                stop_beating()
             # 0.54.0: a client that leaves before its run started (a signal,
             # any exit) takes its queued Job with it.
             if (remove or not started) and not request.keep:

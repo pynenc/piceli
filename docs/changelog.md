@@ -4,6 +4,46 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.101.0
+
+### Symbol files are moved, and kept while deployed
+
+- A host build now removes each symbol file it copied from the folder that
+  `[output] symbols` names (only files whose build id was copied, never a
+  symlink; one that cannot be removed is said, not a failure), so the
+  folder no longer grows by one large file per build. The receipt's
+  `outputs.symbols` adds a `removed` count.
+- At start, `piceli builder serve --symbols-port` removes each file it
+  indexed once the store holds a copy of the same size. New
+  `piceli builder symbols index --move` does the same for folders you name.
+- The symbol files of the images that environments run stay kept: a build's
+  answer lists its symbol build ids, the controller keeps them in the
+  image's provenance and publishes `controller.symbols_deployed`, and the
+  builder keeps those files like pinned ones (`deployed` in
+  `piceli builder symbols list`) until no environment runs them. Builds
+  never deployed keep the newest-30 rule; a pin by hand is never changed.
+  See {doc}`host_builds`.
+
+### A development run ends with its client
+
+- When the client of `piceli dev run` goes away (killed, `timeout`, a
+  dropped SSH (Secure Shell) connection), the run on a docker or native
+  build host now stops within seconds: a supervisor ends the command and
+  every process it started, frees the slot and records the run as
+  cancelled with the new error code `dev-run-client-gone`. Before, the
+  command ran on alone. On the cluster queue, the client beats for the
+  whole run, and the queue ends a running run whose client stopped beating
+  for 150 s. See {doc}`dev_builds`.
+
+### A running `round` run is protected
+
+- While a `round` run runs on a host or the cluster queue, `agent` and
+  `normal` runs wait (with `waiting_for` saying why) instead of taking the
+  free slots; several `round` runs still share the slots, and a waiting
+  run keeps its queue timeout. `piceli dev hosts` lists each host's
+  running and waiting runs, why each waits, and runs ended because their
+  client left.
+
 ## Version 0.100.0
 
 ### Debug symbols by build id, served on debuginfod

@@ -66,15 +66,15 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.100
+## What's new in 0.101
 
-- **Symbol files served by the builder**: a host build declares
-  `[output] symbols = "debug-files/{arch}"`; the builder keeps each ELF file by
-  its GNU build id and serves it on the debuginfod protocol
-  (`builder serve --symbols-port`), so `debuginfod-find`, gdb and `perf`
-  resolve a raw profile without a hand copy.
-- **A scan failure says why**, and a damaged scanner database is deleted and
-  fetched again once.
+- **A dev run ends with its client**: when the client of `piceli dev run` is
+  killed or its connection drops, the build host ends the run's whole process
+  tree within seconds and records it as cancelled (`dev-run-client-gone`).
+- **Priority protects a running round**: while a `round` run is running on a
+  host, `agent` and `normal` runs wait (and say why).
+- **Symbol files** are moved out of the build's folder once stored, and the
+  ids an environment runs are kept automatically.
 
 ## Web UI
 

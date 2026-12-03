@@ -777,6 +777,13 @@ class BuilderServe:
     #: (:class:`piceli.artifacts.symbol_store.SymbolStore`); ``None``: kept
     #: nowhere (``--symbols-port`` not given).
     symbols: Any = None
+    #: 0.101.0: the GNU build ids of the current build's symbol files, sent
+    #: with its answer (the controller keeps them in the images' provenance).
+    symbol_ids: list[str] = field(default_factory=list)
+    #: 0.101.0: the build ids the controller's environments run
+    #: (``controller.symbols_deployed``) as last applied to the store;
+    #: ``None``: not applied yet (or a symbol was kept since).
+    _symbols_synced: frozenset[str] | None = None
 
     def _skip(self, build: str, why: str) -> None:
         """Say once, plainly, why this host leaves ``build`` (0.27.1)."""
@@ -813,7 +820,35 @@ class BuilderServe:
             if isinstance(upgrading, Mapping)
             else None
         )
+        self.keep_deployed_symbols(controller.get("symbols_deployed"))
         return list(controller.get("builds_wanted") or ())
+
+    def keep_deployed_symbols(self, found: Any) -> None:
+        """0.101.0: keep the symbol files of the images the controller's
+        environments run (``controller.symbols_deployed``, build ids) like
+        pinned ones, and let go of those no longer run (pruned again past the
+        newest ``--symbols-keep``). Nothing without a store or from a
+        controller that publishes no list (before 0.101.0); applied when the
+        list changes or a build kept new symbols. A store that cannot be
+        written is said, never a stop."""
+        if self.symbols is None or not isinstance(found, (list, tuple)):
+            return
+        ids = frozenset(str(item) for item in found)
+        if ids == self._symbols_synced:
+            return
+        try:
+            kept, let_go = self.symbols.keep_deployed(ids)
+            removed = self.symbols.prune() if let_go else []
+        except OSError as error:
+            self.say(f"builder: symbols: deployed ids not applied: {error}")
+            return
+        self._symbols_synced = ids
+        if kept or let_go:
+            self.say(
+                f"builder: symbols: {len(kept)} kept for a deploy, "
+                f"{len(let_go)} no longer deployed"
+                + (f", {len(removed)} old pruned" if removed else "")
+            )
 
     def check_version(self) -> None:
         """0.33.0: raise :class:`VersionMismatch` when the controller runs
@@ -1289,6 +1324,7 @@ class BuilderServe:
         self.signals = []
         self.steps = []
         self.repaired = {}
+        self.symbol_ids = []
         self._progress = self._reporter(build, tail)
         try:
             # 0.70.0: the claim is renewed on a timer, not only by log lines.
@@ -1347,6 +1383,8 @@ class BuilderServe:
         }
         if self.toolchains:  # 0.22: what the build installed, for provenance
             receipt["toolchains"] = dict(self.toolchains)
+        if self.symbol_ids:  # 0.101.0: kept in the provenance, pinned on deploy
+            receipt["symbols"] = list(self.symbol_ids)
         if _nodes(entry):
             receipt["delivery"] = "nodes"
         if self.repaired:  # 0.71.0: a corrupt mirror re-cloned on the way
@@ -1822,12 +1860,24 @@ class BuilderServe:
         """0.100.0: keep the symbol files the build wrote (``[output] symbols``,
         ``<platform>/<spec>/symbols/<id>.debug``) in the store, by build id,
         recording the build as their reference. A store that cannot be
-        written is said, never a failed build."""
+        written is said, never a failed build. 0.101.0: their ids go with the
+        answer (:attr:`symbol_ids`)."""
+        from piceli.artifacts.symbol_store import BUILD_ID
+
+        directories = sorted(out.glob("*/*/symbols"))
+        self.symbol_ids = sorted(
+            {
+                path.stem
+                for directory in directories
+                for path in directory.glob("*.debug")
+                if BUILD_ID.fullmatch(path.stem)
+            }
+        )
         if self.symbols is None:
             return
         added = existing = 0
         try:
-            for directory in sorted(out.glob("*/*/symbols")):
+            for directory in directories:
                 scan = self.symbols.index_directory(directory, f"build:{entry['id']}")
                 added += len(scan.added)
                 existing += len(scan.existing)
@@ -1835,6 +1885,8 @@ class BuilderServe:
         except OSError as error:
             self.say(f"builder: symbols not kept: {error}")
             return
+        if added:  # 0.101.0: apply the deployed ids again on the next read
+            self._symbols_synced = None
         if added or existing:
             self.say(
                 f"builder: symbols kept: {added} new, {existing} already kept"

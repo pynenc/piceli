@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -409,7 +409,9 @@ def serve(
 
 def _start_symbols(store: Any, listen: Any, root: Path) -> Any:
     """0.100.0: with ``--symbols-port``: keep the symbol files already on this
-    host (the folders the served specs declare), then serve the store."""
+    host (the folders the served specs declare), then serve the store.
+    0.101.0: each file kept is removed from its folder once the store holds a
+    copy of the same size (moved), so the folders stop growing."""
     if store is None or listen is None:
         return None
     from piceli.artifacts.host_build import default_cache_dir
@@ -417,7 +419,7 @@ def _start_symbols(store: Any, listen: Any, root: Path) -> Any:
     from piceli.infra import symbols_server
 
     try:
-        index_declared(store, root / "checkouts", [default_cache_dir()], say)
+        index_declared(store, root / "checkouts", [default_cache_dir()], say, True)
     except OSError as error:  # an unreadable folder never stops the host
         say(f"builder: symbols: indexing the folders on this host failed: {error}")
     address, port = listen
@@ -1133,7 +1135,8 @@ def _symbol_store(state_dir: Path | None, keep: int = 30) -> Any:
 def symbols_list(
     state_dir: SymbolsStateDir = None, as_json: JsonOption = False
 ) -> None:
-    """List the kept symbol files: id, size, when, pinned and references."""
+    """List the kept symbol files: id, size, when, pinned or deployed, and
+    references."""
     from datetime import UTC, datetime
 
     entries = _symbol_store(state_dir).entries()
@@ -1150,10 +1153,18 @@ def symbols_list(
         when = datetime.fromtimestamp(float(row.get("added") or 0), UTC)
         say(
             f"{row['id']}  {int(row.get('size') or 0):>10}  "
-            f"{when:%Y-%m-%d %H:%M}  {'pinned' if row.get('pinned') else '      '}  "
+            f"{when:%Y-%m-%d %H:%M}  {_kept_by(row):8}  "
             f"{' '.join(row.get('refs') or ())}"
         )
     say(f"{len(rows)} symbol file(s)")
+
+
+def _kept_by(row: Mapping[str, Any]) -> str:
+    """``pinned`` (by hand), ``deployed`` (0.101.0: an environment runs its
+    image) or nothing (kept while among the newest)."""
+    if row.get("pinned"):
+        return "pinned"
+    return "deployed" if row.get("deployed") else ""
 
 
 @symbols_app.command("pin")
@@ -1214,11 +1225,20 @@ def symbols_index(
         list[Path],
         typer.Argument(help="Folders of symbol files (ELF files with a build id)"),
     ],
+    move: Annotated[
+        bool,
+        typer.Option(
+            "--move",
+            help="Remove each file once the store holds a copy of the same size "
+            "(other files and symlinks are never removed)",
+        ),
+    ] = False,
     state_dir: SymbolsStateDir = None,
     as_json: JsonOption = False,
 ) -> None:
     """Keep the ELF files with a build id found under these folders; a file
-    already kept is left as it is."""
+    already kept is left as it is (0.101.0: removed from its folder with
+    --move)."""
     store = _symbol_store(state_dir)
     from piceli.artifacts.symbol_store import SymbolScan
 
@@ -1227,16 +1247,19 @@ def symbols_index(
         if not directory.expanduser().is_dir():
             reject("symbols-invalid", f"{directory} is not a directory")
     for directory in directories:
-        scan = store.index_directory(directory.expanduser())
-        total.added += scan.added
-        total.existing += scan.existing
-        total.skipped += scan.skipped
+        total.merge(store.index_directory(directory.expanduser(), move=move))
     if as_json:
         emit_json({"schema": "piceli.builder-symbols.v1", **total.to_dict()})
     else:
         say(
             f"{len(total.added)} added, {len(total.existing)} already kept, "
             f"{total.skipped} skipped (no ELF build id)"
+            + (f", {total.removed} moved" if move else "")
+            + (
+                f", {total.not_removed} could not be removed"
+                if total.not_removed
+                else ""
+            )
         )
 
 

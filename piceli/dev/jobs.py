@@ -36,6 +36,9 @@ PROFILE_LABEL = "piceli.io/dev-profile"
 #: (ISO 8601), and how long it waits for a slot (seconds).
 CLIENT_AT_ANNOTATION = "piceli.io/dev-client-at"
 QUEUE_TIMEOUT_ANNOTATION = "piceli.io/dev-queue-timeout"
+#: 0.101.0: ``running``: the client beats (``CLIENT_AT_ANNOTATION``) for the
+#: whole run, so the scheduler ends a running run whose client is gone.
+CLIENT_BEATS_ANNOTATION = "piceli.io/dev-client-beats"
 SCHEDULER = "piceli-dev-scheduler"
 #: The Git credentials the fetch init container uses (0.19.0): kept by the
 #: controller from its own, limited to the composition's source URLs.

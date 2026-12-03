@@ -466,7 +466,10 @@ class HostExecution:
     def _symbols(self, output_dir: Path, declared: str) -> dict[str, Any]:
         """0.100.0: copy the ELF files with a GNU build id of ``[output]
         symbols`` to ``symbols/<id>.debug`` (the builder keeps them by id);
-        ``{"dir", "ids": {id: size}, "skipped"}``."""
+        ``{"dir", "ids": {id: size}, "skipped", "removed"}``. 0.101.0: each
+        copied file is removed from the declared folder (moved), so the folder
+        does not grow by one file per build; a file that cannot be removed is
+        said, never a failure."""
         from piceli.artifacts import symbol_store
 
         start = self._offset()
@@ -481,10 +484,13 @@ class HostExecution:
         destination = output_dir / "symbols"
         if destination.exists():
             shutil.rmtree(destination)
-        found = symbol_store.collect(source, destination)
+        found = symbol_store.collect(source, destination, remove=True)
+        not_removed = found.pop("not_removed", 0)
         text = (
             f"[piceli] {self.plan.platform}: symbols: {len(found['ids'])} "
-            f"file(s) with a build id, {found['skipped']} skipped"
+            f"file(s) with a build id, {found['skipped']} skipped, "
+            f"{found['removed']} moved out of {declared}"
+            + (f", {not_removed} could not be removed" if not_removed else "")
         )
         self.log.line(text)
         self.log.say(text)
