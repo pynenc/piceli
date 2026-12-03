@@ -4,6 +4,22 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.102.0
+
+- **`piceli gitops wait` ends on progress, not on a total time.** A slow but
+  alive build (a cold build host, a long queue) no longer turns the wait red.
+  `--timeout 0` now means no total limit (it used to be one read, then
+  `timed-out`); the wait then ends on a state or on a stall. New `--stall S`
+  (default 600; 0 turns it off): the final state `stalled` (exit 1) with
+  `cause` `controller-not-live` (the controller's heartbeat, or last poll,
+  did not move for S seconds) or `build-host-silent` (the build host that
+  claimed this environment's build sent no lease or progress report for S
+  seconds; the JSON `stalled` object names the `host` and `silent_seconds`).
+  A build that runs long while both keep reporting is not stalled. The clocks
+  are the waiting process's own monotonic ones, so a sleeping laptop does not
+  count. Status reads that keep failing for S seconds in a row end the wait
+  with the read error ({doc}`gitops`).
+
 ## Version 0.101.2
 
 - **An upgraded controller retries what an older one refused.** A revision

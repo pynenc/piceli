@@ -21,8 +21,12 @@ from typing import Any
 WAIT_SCHEMA = "piceli.gitops-wait.v1"
 #: A commit the wait accepts: 7 to 40 (or 64) lowercase hex characters.
 COMMIT = re.compile(r"[0-9a-f]{7,64}")
-#: Outcomes that end a wait, besides ``timed-out``.
+#: Outcomes that end a wait, besides ``timed-out`` and ``stalled``.
 FINAL = ("deployed", "failed", "approval-required", "superseded", "stopped")
+#: ``stalled`` causes (0.102.0): what stopped reporting.
+STALL_CAUSES = ("controller-not-live", "build-host-silent")
+#: Seconds without progress before a wait is ``stalled`` (``--stall``).
+STALL_SECONDS = 600
 #: Polls in a row that failed to read Git before a wait for a commit the
 #: controller has not seen fails (one failed poll may be a network blip).
 GIT_FAILED_POLLS = 2
@@ -165,6 +169,84 @@ def outcome(
         body["stage"], body["cause"] = "fetch", "gitops-git-failed"
         return "failed", body
     return None, body
+
+
+class Stall:
+    """The progress deadline of ``piceli gitops wait`` (0.102.0).
+
+    A wait ends on a state, not on a total time: it is ``stalled`` only when
+    nothing can progress any more. Two clocks, each restarted whenever its
+    marker in the status moves (read with the caller's monotonic clock, so a
+    sleeping laptop or a skewed clock never counts):
+
+    - the controller's own: ``heartbeat_at`` (else ``last_poll``), refreshed
+      also during a long build; silent for ``seconds`` is
+      ``controller-not-live``;
+    - the build host that claimed this environment's build: its last
+      sighting (lease or report) and the claim's own progress reports; silent
+      for ``seconds`` is ``build-host-silent``. A build nobody claimed yet
+      (queued) or one in the cluster has no such clock: it is not stalled.
+
+    A build that runs long while both keep reporting is never stalled.
+    ``seconds`` 0 turns the deadline off. Pure: no clock of its own.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = float(seconds)
+        self._controller: tuple[Any, float | None] = (None, None)
+        self._host: tuple[Any, float | None] = (None, None)
+
+    @staticmethod
+    def _markers(
+        document: Mapping[str, Any] | None, env: str
+    ) -> tuple[Any, str | None, Any]:
+        controller = _dict(_dict(document).get("controller"))
+        beat = controller.get("heartbeat_at") or controller.get("last_poll")
+        host, reports = None, None
+        for entry in controller.get("builds_wanted") or ():
+            entry = _dict(entry)
+            held = _dict(entry.get("claimed"))
+            if entry.get("owner") == env and held.get("host"):
+                host = str(held["host"])
+                seen = _dict(_dict(controller.get("build_hosts")).get(host))
+                reports = (
+                    held.get("at"),
+                    _dict(entry.get("progress")).get("at"),
+                    seen.get("seen_at"),
+                )
+                break
+        return beat, host, reports
+
+    def observe(
+        self, document: Mapping[str, Any] | None, env: str, now: float
+    ) -> dict[str, Any] | None:
+        """``{"cause", "silent_seconds", "host"}`` once stalled, else ``None``."""
+        if self.seconds <= 0:
+            return None
+        beat, host, reports = self._markers(document, env)
+        if beat is not None and (
+            self._controller[0] != beat or self._controller[1] is None
+        ):
+            self._controller = (beat, now)
+        if host is None:
+            self._host = (None, None)
+        elif self._host[0] != (host, reports) or self._host[1] is None:
+            self._host = ((host, reports), now)
+        since = self._controller[1]
+        if since is not None and now - since >= self.seconds:
+            return {
+                "cause": "controller-not-live",
+                "silent_seconds": round(now - since, 1),
+                "host": None,
+            }
+        since = self._host[1]
+        if since is not None and now - since >= self.seconds:
+            return {
+                "cause": "build-host-silent",
+                "silent_seconds": round(now - since, 1),
+                "host": host,
+            }
+        return None
 
 
 # ---------------------------------------------------------------- rollout

@@ -1370,24 +1370,44 @@ def wait(
     transport: TransportOption = "https",
     timeout: Annotated[
         int,
-        typer.Option("--timeout", help="Give up after this many seconds", min=0),
+        typer.Option(
+            "--timeout",
+            help="Give up after this many seconds in all (0: no total limit; "
+            "the wait ends on a state or a stall)",
+            min=0,
+        ),
     ] = 1800,
+    stall: Annotated[
+        int,
+        typer.Option(
+            "--stall",
+            help="Give up when the controller, or the build host that claimed "
+            "the build, reports nothing new for this many seconds (state "
+            "stalled; 0: off)",
+            min=0,
+        ),
+    ] = 600,
     interval: Annotated[
         float,
         typer.Option("--interval", help="Seconds between two status reads", min=1),
     ] = 10.0,
     as_json: JsonOption = False,
 ) -> None:
-    """Wait until ENV runs COMMIT: deployed, failed (stage, cause) or timed out."""
+    """Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or
+    timed out. Slow is not stuck: with ``--timeout 0`` only a state or a
+    stall (``controller-not-live``, ``build-host-silent``) ends it."""
     import time
 
-    from piceli.gitops.wait import COMMIT, WAIT_SCHEMA, outcome
+    from piceli.gitops.wait import COMMIT, WAIT_SCHEMA, Stall, outcome
 
     if not COMMIT.fullmatch(commit):
         reject("gitops-request-invalid", "COMMIT is 7 to 40 lowercase hex characters")
     started = time.monotonic()
     seen, last, state = False, None, None
     body: dict[str, Any] = {}
+    stalled: dict[str, Any] | None = None
+    deadline = Stall(stall)
+    unread_since: float | None = None
     with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
         while True:
             try:
@@ -1395,14 +1415,24 @@ def wait(
                     document = channel.read_status()
             except _TRANSIENT as error:
                 # 0.48.0: a slow or dropped read of the API is retried until
-                # --timeout, never the end of the wait.
-                waited = time.monotonic() - started
-                if waited >= timeout:
+                # --timeout, never the end of the wait. 0.102.0: also until
+                # --stall seconds of reads in a row failed.
+                now = time.monotonic()
+                waited = now - started
+                unread_since = now if unread_since is None else unread_since
+                if (timeout and waited >= timeout) or (
+                    stall and now - unread_since >= stall
+                ):
                     raise
                 say(f"{env}: status read failed ({type(error).__name__}); retrying")
-                time.sleep(min(interval, max(0.0, timeout - waited)))
+                time.sleep(
+                    min(interval, max(0.0, timeout - waited)) if timeout else interval
+                )
                 continue
+            unread_since = None
             state, body = outcome(document, env, commit, seen=seen)
+            if state is None:
+                stalled = deadline.observe(document, env, time.monotonic())
             seen = bool(body.get("seen"))
             line = (body.get("state"), body.get("stage"), body.get("attempt"))
             if line != last:
@@ -1418,13 +1448,16 @@ def wait(
                     )
                 )
             waited = time.monotonic() - started
-            if state is not None or waited >= timeout:
+            if state is not None or stalled or (timeout and waited >= timeout):
                 break
-            time.sleep(min(interval, max(0.0, timeout - waited)))
+            time.sleep(
+                min(interval, max(0.0, timeout - waited)) if timeout else interval
+            )
     result = {
         "schema": WAIT_SCHEMA,
         **body,
-        "state": state or "timed-out",
+        **({"cause": stalled["cause"], "stalled": stalled} if stalled else {}),
+        "state": state or ("stalled" if stalled else "timed-out"),
         "env_state": body.get("state"),
         "waited_seconds": round(time.monotonic() - started, 1),
     }
@@ -1433,6 +1466,13 @@ def wait(
         + (
             f" in stage {result.get('stage')} ({result.get('cause')})"
             if result["state"] == "failed"
+            else ""
+        )
+        + (
+            f": {stalled['cause']}"
+            + (f" ({stalled['host']})" if stalled["host"] else "")
+            + f", nothing new for {int(stalled['silent_seconds'])}s"
+            if stalled
             else ""
         )
     )

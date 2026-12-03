@@ -3046,18 +3046,21 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
         ),
         "gitops wait": _C(
             "Wait until an environment runs a commit: deployed, failed (the "
-            "stage and cause), approval-required, superseded, stopped or "
-            "timed-out.",
+            "stage and cause), approval-required, superseded, stopped, "
+            "stalled or timed-out.",
             reads=("kubeconfig or --state-dir",),
             cluster="reads",
             contract="conforms",
             exit_codes=(0, 1, 2, 3),
             notes="Read-only; safe to run and to retry. Polls the status "
             "ConfigMap every --interval seconds (default 10) for at most "
-            "--timeout seconds (default 1800). Retries of the controller are "
-            "waited through. Exit 0 deployed, 1 failed, superseded, stopped "
-            "or timed out, 3 approval-required (the plan hash is in the "
-            "output). COMMIT is a commit of any source of the environment.",
+            "--timeout seconds (default 1800; 0: no total limit). Ends as "
+            "stalled when the controller, or the build host that claimed the "
+            "build, reports nothing new for --stall seconds (default 600; 0: "
+            "off). Retries of the controller are waited through. Exit 0 "
+            "deployed, 1 failed, superseded, stopped, stalled or timed out, "
+            "3 approval-required (the plan hash is in the output). COMMIT is "
+            "a commit of any source of the environment.",
         ),
         "gitops approve": _C(
             "Approve the pending plan hash of one branch environment; the "
