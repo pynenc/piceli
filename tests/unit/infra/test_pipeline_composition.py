@@ -1098,3 +1098,130 @@ def test_an_environment_on_arm64_nodes_builds_only_arm64(
     found = {(tuple(item.platforms), item.nodes) for item in ports.builder.requests}
     assert (("linux/arm64",), ("arm-1",)) in found
     assert (("linux/amd64", "linux/arm64"), None) in found
+
+
+# ------------------------- a refusal judged by another Piceli version (0.101.2)
+
+FUTURE = "future_key = true\n"  # a spec key only a newer version knows
+
+
+def _running(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    monkeypatch.setattr("piceli.infra.controller._version", lambda: version)
+
+
+def _knows_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The newer version reads the key (the test drops it before parsing)."""
+    from piceli.infra import pipelines
+
+    load = pipelines.load_spec
+
+    def newer(text: bytes, path: str, **kwargs: Any) -> Any:
+        return load(text.replace(FUTURE.encode(), b""), path, **kwargs)
+
+    monkeypatch.setattr(pipelines, "load_spec", newer)
+
+
+def _refused(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Piceli 0.99.2 deploys main, then refuses a spec with a newer key."""
+    controller, infra = world["controller"], world["infra"]
+    _running(monkeypatch, "0.99.2")
+    controller.poll_once()
+    spec = (EXAMPLE / "infra" / "host-build.toml").read_text()
+    infra.commit({"host-build.toml": FUTURE + spec})
+    controller.poll_once()
+    record: dict[str, Any] = controller.state["envs"]["main"]
+    assert record["state"] == "failed", record
+    assert record["reason"] == "composition-invalid"
+    assert record["judged_by"] == "0.99.2"
+    return record
+
+
+def _retries(lines: list[str], env: str) -> int:
+    return sum(x.startswith(f"{env}: ") and "retried by" in x for x in lines)
+
+
+def _upgraded(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, lines: list[str]
+) -> CompositionController:
+    from piceli.infra.controller import save_state
+
+    save_state(world["state"], world["controller"].state)
+    _running(monkeypatch, "0.101.2")
+    controller = _restarted(world)
+    controller.log = lines.append
+    return controller
+
+
+def test_a_newer_version_retries_once_what_an_older_one_refused(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refused(world, monkeypatch)
+    lines: list[str] = []
+    controller = _upgraded(world, monkeypatch, lines)
+    _knows_the_key(monkeypatch)
+    status = controller.poll_once()
+    assert status["envs"]["main"]["state"] == "deployed"
+    assert (
+        "main: failed (composition-invalid) under Piceli 0.99.2; retried by 0.101.2"
+        in lines
+    )
+    assert "judged_by" not in controller.state["envs"]["main"]
+
+
+def test_a_refusal_of_the_same_version_is_not_retried(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = _refused(world, monkeypatch)
+    _knows_the_key(monkeypatch)  # a retry would deploy
+    world["controller"].poll_once()
+    assert record["state"] == "failed" and record["attempts"] == 1
+
+
+def test_a_retry_that_fails_again_stays_failed_under_the_new_version(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refused(world, monkeypatch)
+    lines: list[str] = []
+    controller = _upgraded(world, monkeypatch, lines)
+    controller.poll_once()  # 0.101.2 does not know the key either
+    record = controller.state["envs"]["main"]
+    assert record["state"] == "failed" and record["reason"] == "composition-invalid"
+    assert record["judged_by"] == "0.101.2" and record["attempts"] == 1
+    controller.poll_once()
+    assert record["state"] == "failed" and record["attempts"] == 1
+    assert _retries(lines, "main") == 1
+
+
+def test_a_refusal_without_a_stamp_is_retried_once(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record failed by a controller before 0.101.2 has no judged_by."""
+    _refused(world, monkeypatch).pop("judged_by")
+    lines: list[str] = []
+    controller = _upgraded(world, monkeypatch, lines)
+    controller.poll_once()
+    record = controller.state["envs"]["main"]
+    assert record["state"] == "failed" and record["judged_by"] == "0.101.2"
+    assert (
+        "main: failed (composition-invalid) under an earlier Piceli; "
+        "retried by 0.101.2" in lines
+    )
+    controller.poll_once()
+    assert _retries(lines, "main") == 1
+
+
+def test_a_rolled_back_record_is_not_retried_by_a_newer_version(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from piceli.gitops.controller import ROLLED_BACK
+
+    _running(monkeypatch, "0.99.2")
+    world["controller"].poll_once()
+    record = world["controller"].state["envs"]["main"]
+    record.update(state="failed", reason=ROLLED_BACK, attempts=1)
+    lines: list[str] = []
+    controller = _upgraded(world, monkeypatch, lines)
+    controller.poll_once()
+    record = controller.state["envs"]["main"]
+    assert record["state"] == "failed" and record["reason"] == ROLLED_BACK
+    assert not any("retried by" in line for line in lines)
