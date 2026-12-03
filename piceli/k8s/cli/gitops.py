@@ -1398,7 +1398,14 @@ def wait(
     stall (``controller-not-live``, ``build-host-silent``) ends it."""
     import time
 
-    from piceli.gitops.wait import COMMIT, WAIT_SCHEMA, Stall, outcome
+    from piceli.gitops.wait import (
+        COMMIT,
+        WAIT_SCHEMA,
+        Stall,
+        Unnamed,
+        approval_pending,
+        outcome,
+    )
 
     if not COMMIT.fullmatch(commit):
         reject("gitops-request-invalid", "COMMIT is 7 to 40 lowercase hex characters")
@@ -1407,6 +1414,7 @@ def wait(
     body: dict[str, Any] = {}
     stalled: dict[str, Any] | None = None
     deadline = Stall(stall)
+    passed_over = Unnamed()
     unread_since: float | None = None
     with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
         while True:
@@ -1431,6 +1439,18 @@ def wait(
                 continue
             unread_since = None
             state, body = outcome(document, env, commit, seen=seen)
+            if state == "approval-required":
+                # 0.102.0: an approval already sent, not served yet, is waited for.
+                try:
+                    queued = channel.requests()
+                except Exception:  # no right to list requests
+                    queued = {}
+                if approval_pending(queued, env, body.get("plan_hash")):
+                    state, body["approval_pending"] = None, True
+            elif state is None and passed_over.observe(
+                document, seen=bool(body.get("seen"))
+            ):
+                state, body["cause"] = "superseded", "not-named"
             if state is None:
                 stalled = deadline.observe(document, env, time.monotonic())
             seen = bool(body.get("seen"))

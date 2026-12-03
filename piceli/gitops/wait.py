@@ -249,6 +249,51 @@ class Stall:
         return None
 
 
+class Unnamed:
+    """A wait whose commit the environment never names (0.102.0).
+
+    When two pushes land inside one poll, the controller goes straight to the
+    newer revision and never names the first commit: ``outcome`` keeps
+    waiting for a name that cannot come. Every poll that completes after the
+    wait began saw the commit if it was a head, so after ``polls`` new polls
+    (distinct ``last_poll`` values after the first read) without a name the
+    commit was passed over: the wait is ``superseded``, ``cause``
+    ``not-named``. Polls only advance while the controller is working, so a
+    long build does not count. Pure: no clock of its own.
+    """
+
+    def __init__(self, polls: int = 2) -> None:
+        self.polls = polls
+        self._first: Any = None
+        self._after: set[Any] = set()
+
+    def observe(self, document: Mapping[str, Any] | None, *, seen: bool) -> bool:
+        if seen:
+            self._after.clear()
+            return False
+        poll = _dict(_dict(document).get("controller")).get("last_poll")
+        if poll is None:
+            return False
+        if self._first is None:
+            self._first = poll
+        elif poll != self._first:
+            self._after.add(poll)
+        return len(self._after) >= self.polls
+
+
+def approval_pending(requests: Mapping[str, Any], env: str, plan_hash: Any) -> bool:
+    """Whether an ``approve`` request for ``env`` and ``plan_hash`` is queued
+    and the controller has not served it yet (0.102.0): the status still says
+    ``approval-required`` with the same hash until its next poll."""
+    return any(
+        isinstance(item, Mapping)
+        and item.get("kind") == "approve"
+        and item.get("env") == env
+        and item.get("plan_hash") == plan_hash
+        for item in requests.values()
+    )
+
+
 # ---------------------------------------------------------------- rollout
 
 ROLLOUT_SCHEMA = "piceli.gitops-rollout-wait.v1"

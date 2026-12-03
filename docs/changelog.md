@@ -19,6 +19,15 @@ For detailed information on each version, please visit the [Piceli GitHub Releas
   are the waiting process's own monotonic ones, so a sleeping laptop does not
   count. Status reads that keep failing for S seconds in a row end the wait
   with the read error ({doc}`gitops`).
+- **A commit the controller passed over ends as `superseded`.** Two pushes
+  inside one poll made the controller go straight to the newer revision and
+  never name the first commit; the wait then went on for ever. After two
+  completed polls that never named the commit, the wait ends `superseded`
+  with `cause: not-named`.
+- **An approval already sent is waited for.** After `gitops approve`, the
+  status kept `approval-required` with the same hash until the controller's
+  next poll, so `gitops wait` returned at once. It now waits while that
+  `approve` request is queued (`approval_pending: true` in the JSON).
 
 ## Version 0.101.2
 

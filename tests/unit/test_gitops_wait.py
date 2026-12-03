@@ -13,6 +13,7 @@ from piceli.gitops.wait import outcome, summary
 from piceli.k8s.cli import app as cli
 
 OLD, NEW, NEWER = "a" * 40, "b" * 40, "c" * 40
+HASH = "sha256:" + "a" * 64
 
 
 def _doc(**record: Any) -> dict[str, Any]:
@@ -372,3 +373,60 @@ def test_the_wait_command_ends_stalled_and_says_why(tmp_path: Path) -> None:
     assert body["state"] == "stalled" and body["cause"] == "controller-not-live"
     assert body["stalled"]["silent_seconds"] >= 1
     assert "stalled: controller-not-live" in result.stderr
+
+
+# ------------------------------- passed-over commits and sent approvals (0.102.0)
+
+
+def _polled(poll: str, **record: Any) -> dict[str, Any]:
+    document = _doc(**record)
+    document["controller"] = {"last_poll": poll, "heartbeat_at": poll}
+    return document
+
+
+def test_a_commit_the_controller_never_names_is_superseded_after_two_polls() -> None:
+    from piceli.gitops.wait import Unnamed
+
+    watch = Unnamed()
+    moved = {"revision": {"infra": "9" * 40, "product": NEWER}, "commit": NEWER}
+    answers = [
+        watch.observe(_polled(f"2026-12-03T16:0{n}:00Z", **moved), seen=False)
+        for n in range(4)
+    ]
+    assert answers == [False, False, True, True]
+
+
+def test_a_named_commit_is_never_passed_over() -> None:
+    from piceli.gitops.wait import Unnamed
+
+    watch = Unnamed()
+    for n in range(5):
+        assert not watch.observe(_polled(f"2026-12-03T16:0{n}:00Z"), seen=True)
+
+
+def test_an_approval_already_sent_is_waited_for() -> None:
+    from piceli.gitops.wait import approval_pending
+
+    queued = {"k": {"kind": "approve", "env": "main", "plan_hash": "sha256:a"}}
+    assert approval_pending(queued, "main", "sha256:a")
+    assert not approval_pending(queued, "main", "sha256:b")
+    assert not approval_pending(queued, "staging", "sha256:a")
+    assert not approval_pending({}, "main", "sha256:a")
+
+
+def test_the_wait_command_waits_for_a_sent_approval(tmp_path: Path) -> None:
+    from piceli.gitops.state import DirectoryChannel, approve_request
+
+    _write_status(tmp_path, _doc(state="approval-required", plan_hash=HASH))
+    key, body = approve_request("main", HASH, via="cli")
+    DirectoryChannel(tmp_path).add_request(key, body)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "gitops", "wait", "main", NEW[:7], "--state-dir", str(tmp_path),
+            "--timeout", "1", "--interval", "1", "--stall", "0", "--json",
+        ],
+    )  # fmt: skip
+    body = json.loads(result.stdout)
+    assert body["state"] == "timed-out" and body["approval_pending"] is True
+    assert result.exit_code == 1

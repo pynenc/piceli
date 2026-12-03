@@ -133,6 +133,12 @@ still queued for a host.
 piceli gitops wait main 3f2a91c --timeout 0 --stall 600 --json
 ```
 
+Two more cases end or hold the wait (0.102.0): a commit the controller never
+names because a newer push arrived inside one poll ends `superseded` with
+`cause: not-named` after two completed polls; and right after `piceli gitops
+approve`, the wait goes on (`approval_pending`) until the controller serves
+the request, instead of returning `approval-required` with the same hash.
+
 (gitops-enable-wait)=
 ### Wait for every environment after an install: `--wait` (0.28.0)
 
