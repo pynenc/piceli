@@ -621,6 +621,29 @@ CASES: dict[str, tuple[Argv, str]] = {
         lambda p: ["builder", "serve", "--cluster", "no_such_module:c"],
         "cluster-not-found",
     ),
+    "builder symbols list": (
+        lambda p: ["builder", "symbols", "list", "--state-dir", str(p / "junk")],
+        "symbols-invalid",
+    ),
+    "builder symbols pin": (
+        lambda p: ["builder", "symbols", "pin", "not-an-id"],
+        "symbols-invalid",
+    ),
+    "builder symbols prune": (
+        lambda p: ["builder", "symbols", "prune", "--state-dir", str(p / "junk")],
+        "symbols-invalid",
+    ),
+    "builder symbols index": (
+        lambda p: [
+            "builder",
+            "symbols",
+            "index",
+            str(p / "no-such-directory"),
+            "--state-dir",
+            str(p / "state"),
+        ],
+        "symbols-invalid",
+    ),
     "builder install": (
         lambda p: [
             "builder",

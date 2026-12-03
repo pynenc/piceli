@@ -118,7 +118,16 @@ class ScanError(BuildSpecError):
     def __init__(
         self, code: str, message: str, details: Mapping[str, Any] | None = None
     ) -> None:
-        super().__init__(code, message)
+        # 0.100.0: a failed scan says why. The message (the scanner's last
+        # error line, redacted) is the reason and the failing output's tail,
+        # so a build's log, status and journal carry it like a failed step's.
+        failed = code == "image-scan-failed"
+        super().__init__(
+            code,
+            message,
+            reason=message if failed else "",
+            output_tail=message if failed else "",
+        )
         self.details: dict[str, Any] = dict(details or {})
 
 
@@ -631,12 +640,24 @@ class Scanner:
             fcntl.flock(lock, fcntl.LOCK_EX)  # one database update at a time
             with tempfile.TemporaryDirectory(prefix="piceli-scan-") as home:
                 environment = self._environment(Path(home), database, extra)
+                argv = [executable, source, "-o", "json"]
                 code, out, err = self.runner(
-                    [executable, source, "-o", "json"],
-                    environment,
-                    Path(home),
-                    self.timeout,
+                    argv, environment, Path(home), self.timeout
                 )
+                if code != 0 and _damaged_database(err):
+                    # 0.100.0: the cache is regenerable. Delete the damaged
+                    # database, fetch it again and scan once more (still
+                    # under the lock, so no other scan sees it half-made).
+                    self._repair(executable, environment, Path(home), err, hidden)
+                    code, out, err = self.runner(
+                        argv, environment, Path(home), self.timeout
+                    )
+                    if code != 0:
+                        raise ScanError(
+                            "image-scan-failed",
+                            f"{_failure(err, hidden)} "
+                            "(after deleting and fetching the database again)",
+                        )
                 if code != 0:
                     raise ScanError("image-scan-failed", _failure(err, hidden))
                 if len(out) > MAX_REPORT_BYTES:
@@ -658,6 +679,33 @@ class Scanner:
         finally:
             os.close(lock)
         return report
+
+    def _repair(
+        self,
+        executable: str,
+        environment: dict[str, str],
+        cwd: Path,
+        err: bytes,
+        hidden: Sequence[str],
+    ) -> None:
+        """Delete the scanner's database and fetch it again, once.
+
+        :raises ScanError: ``image-scan-failed`` when either command fails.
+        """
+        self.say(
+            "[piceli] scan: the scanner database is damaged "
+            f"({_last_line(err, hidden)}); deleting it and fetching it again"
+        )
+        for step in ("delete", "update"):
+            code, _, failed = self.runner(
+                [executable, "db", step], environment, cwd, self.timeout
+            )
+            if code != 0:
+                raise ScanError(
+                    "image-scan-failed",
+                    f"{_failure(failed, hidden)} (grype db {step} failed after a "
+                    "damaged database)",
+                )
 
     def _db_status(
         self, executable: str, environment: dict[str, str], cwd: Path
@@ -697,13 +745,34 @@ class Scanner:
         return environment
 
 
+#: 0.100.0: the scanner's words for a database that is damaged on disk (a
+#: bad checksum, a file SQLite cannot read), not one it failed to download.
+_DAMAGED_DATABASE = re.compile(
+    r"checksum|malformed|not a database|unable to open database file|"
+    r"database (?:is )?corrupt|unexpected end of file",
+    re.IGNORECASE,
+)
+
+
+def _damaged_database(stderr: bytes) -> bool:
+    return bool(_DAMAGED_DATABASE.search(stderr.decode("utf-8", "replace")))
+
+
+def _last_line(stderr: bytes, secrets: Sequence[str]) -> str:
+    """The scanner's last error line, redacted and bounded."""
+    text = stderr.decode("utf-8", "replace")
+    for secret in secrets:
+        text = text.replace(secret, "***")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return _text(lines[-1]) if lines else "no output"
+
+
 def _failure(stderr: bytes, secrets: Sequence[str]) -> str:
     """A short, redacted reason from the scanner's error output."""
     text = stderr.decode("utf-8", "replace")
     for secret in secrets:
         text = text.replace(secret, "***")
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    last = _text(lines[-1]) if lines else "no output"
+    last = _last_line(stderr, secrets)
     if re.search(r"\b(db|database)\b", text.lower()):
         return (
             "the vulnerability database could not be fetched or is stale "

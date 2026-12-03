@@ -44,6 +44,15 @@ first time, to download Grype). A database that cannot be fetched, or is too
 old, fails the scan (`image-scan-failed`): scanning fails closed, it never
 skips. The receipt records when the database was built (`db_built`).
 
+A failed scan says why: the error ends with the scanner's last error line
+(redacted), and a build host's journal, `piceli gitops status` and
+`piceli gitops builds --json` carry it as the failure's `reason`.
+
+A database that is damaged on disk (for example `bad db checksum`) heals
+itself: the scan runs `grype db delete` and `grype db update` once, then
+scans again once. If it fails again, the error names the reason. The
+database is a cache, so nothing is lost.
+
 ## Waivers and turning it off
 
 Accept a known finding with a waiver: an id, a reason and a date. After that

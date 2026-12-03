@@ -282,6 +282,23 @@ def failing_output(lines: Sequence[str]) -> str:
     return "\n".join([*step, *first, *command])
 
 
+_SCAN_REASON = re.compile(r"\(image-scan-failed\): (?P<why>.+?)(?: \[[a-z-]+\])?\s*$")
+
+
+def scan_reason(lines: Sequence[str]) -> str:
+    """0.100.0: why the image scan failed, from the build's output, else ``""``.
+
+    ``piceli build job-run`` prints the rejection ``... host build failed
+    (image-scan-failed): <the scanner's last error line> [code]``; the line
+    is redacted already. The last one wins."""
+    found = ""
+    for line in lines:
+        match = _SCAN_REASON.search(line)
+        if match:
+            found = match.group("why")
+    return found
+
+
 def _slug(url: str) -> str:
     import hashlib
 
@@ -756,6 +773,10 @@ class BuilderServe:
     #: infrastructure).
     host_status: Callable[[Any], Mapping[str, Any]] | None = None
     rehearse_poll: float = REHEARSE_POLL_SECONDS
+    #: 0.100.0: where the symbol files of a build are kept by GNU build id
+    #: (:class:`piceli.artifacts.symbol_store.SymbolStore`); ``None``: kept
+    #: nowhere (``--symbols-port`` not given).
+    symbols: Any = None
 
     def _skip(self, build: str, why: str) -> None:
         """Say once, plainly, why this host leaves ``build`` (0.27.1)."""
@@ -1283,9 +1304,12 @@ class BuilderServe:
 
             text = failing_output((error.tail or "\n".join(tail)).splitlines())
             stage = self._progress.current if self._progress is not None else None
+            # 0.100.0: a scan failure says why (the status and journal too).
+            why = scan_reason((error.tail or "\n".join(tail)).splitlines())
+            reason = f"{error}: {why}" if why else str(error)
             self.channel.add_request(
                 *build_failed_request(
-                    build, self.host, str(error), text,
+                    build, self.host, reason, text,
                     early=error.early, source=error.source,
                     stage=stage,  # 0.41.0: fetch, build or push
                     cause=error.cause,  # 0.75.0: engine or source
@@ -1295,7 +1319,7 @@ class BuilderServe:
             )  # fmt: skip
             self.answered.add(build)
             self.say(
-                f"builder: {build} failed: {error}"
+                f"builder: {build} failed: {reason}"
                 + (
                     f" (cause: {_CAUSE_TEXT.get(error.cause or '', error.cause)}); "
                     "handed to another host or the in-cluster fallback"
@@ -1790,8 +1814,32 @@ class BuilderServe:
             receipt = decode_receipt(receipt_line[-1][len(RECEIPT_MARKER) :])
             self.toolchains = dict(receipt.get("toolchains") or {})
             self.steps = _receipt_steps(receipt, entry)
+            self._keep_symbols(entry, out)
             self._stage("push")
             return self.deliver(entry, receipt, out)
+
+    def _keep_symbols(self, entry: Mapping[str, Any], out: Path) -> None:
+        """0.100.0: keep the symbol files the build wrote (``[output] symbols``,
+        ``<platform>/<spec>/symbols/<id>.debug``) in the store, by build id,
+        recording the build as their reference. A store that cannot be
+        written is said, never a failed build."""
+        if self.symbols is None:
+            return
+        added = existing = 0
+        try:
+            for directory in sorted(out.glob("*/*/symbols")):
+                scan = self.symbols.index_directory(directory, f"build:{entry['id']}")
+                added += len(scan.added)
+                existing += len(scan.existing)
+            removed = self.symbols.prune() if added else []
+        except OSError as error:
+            self.say(f"builder: symbols not kept: {error}")
+            return
+        if added or existing:
+            self.say(
+                f"builder: symbols kept: {added} new, {existing} already kept"
+                + (f", {len(removed)} old pruned" if removed else "")
+            )
 
     def deliver(
         self, entry: Mapping[str, Any], receipt: Mapping[str, Any], out: Path

@@ -319,6 +319,131 @@ def test_a_database_that_cannot_be_fetched_fails_closed(tmp_path: Path) -> None:
     assert "vulnerability database could not be fetched" in str(error.value)
 
 
+CHECKSUM = b"failed to load vulnerability db: bad db checksum\n"
+
+
+def test_a_damaged_database_is_deleted_fetched_again_and_the_scan_retried(
+    tmp_path: Path,
+) -> None:
+    runner = Runner(
+        (1, b"", CHECKSUM),
+        (0, b"", b""),  # grype db delete
+        (0, b"", b""),  # grype db update
+        (0, json.dumps(report()).encode(), b""),
+    )
+    said: list[str] = []
+    scanner = Scanner(
+        tmp_path, runner=runner, environ={"PICELI_SCANNER": "g"}, say=said.append
+    )
+    found = scanner.scan("oci-archive:/out/web.oci.tar")
+    assert found.db_built == DB_BUILT
+    assert [argv for argv, _ in runner.calls] == [
+        ["g", "oci-archive:/out/web.oci.tar", "-o", "json"],
+        ["g", "db", "delete"],
+        ["g", "db", "update"],
+        ["g", "oci-archive:/out/web.oci.tar", "-o", "json"],
+    ]
+    # The repair runs with the scanner's own database directory.
+    assert {env["GRYPE_DB_CACHE_DIR"] for _, env in runner.calls} == {
+        str(tmp_path / "grype-db")
+    }
+    assert any("deleting it and fetching it again" in line for line in said)
+
+
+def test_a_database_that_stays_damaged_fails_with_the_reason(tmp_path: Path) -> None:
+    runner = Runner(
+        (1, b"", CHECKSUM),
+        (0, b"", b""),
+        (0, b"", b""),
+        (1, b"", CHECKSUM),
+    )
+    with pytest.raises(ScanError) as error:
+        Scanner(tmp_path, runner=runner, environ={"PICELI_SCANNER": "g"}).scan("x")
+    assert error.value.code == "image-scan-failed"
+    assert "bad db checksum" in str(error.value)
+    assert "after deleting and fetching the database again" in str(error.value)
+    assert len(runner.calls) == 4  # one repair, one retry: never a loop
+
+
+def test_a_repair_that_cannot_fetch_the_database_fails_with_the_reason(
+    tmp_path: Path,
+) -> None:
+    runner = Runner(
+        (1, b"", CHECKSUM),
+        (0, b"", b""),
+        (1, b"", b"unable to update db: no such host\n"),
+    )
+    with pytest.raises(ScanError) as error:
+        Scanner(tmp_path, runner=runner, environ={"PICELI_SCANNER": "g"}).scan("x")
+    assert error.value.code == "image-scan-failed"
+    assert "no such host" in str(error.value) and "db update" in str(error.value)
+    assert len(runner.calls) == 3
+
+
+def test_a_network_failure_does_not_delete_the_database(tmp_path: Path) -> None:
+    runner = Runner((1, b"", b"failed to load vulnerability db: no such host\n"))
+    with pytest.raises(ScanError):
+        Scanner(tmp_path, runner=runner, environ={"PICELI_SCANNER": "g"}).scan("x")
+    assert [argv[1:2] for argv, _ in runner.calls] == [["x"]]  # no db delete
+
+
+def test_a_scan_failure_carries_its_reason() -> None:
+    error = ScanError("image-scan-failed", "the scanner failed: boom")
+    assert error.reason == error.output_tail == "the scanner failed: boom"
+    other = ScanError("image-vulnerable", "found")
+    assert other.reason == other.output_tail == ""
+
+
+def test_the_scanner_process_heals_a_damaged_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real child process: the first scan prints a checksum error and exits
+    1; ``db delete`` and ``db update`` run; the second scan prints a report."""
+    directory = tmp_path / "scanner"
+    directory.mkdir()
+    (directory / "report.json").write_text(json.dumps(report()))
+    script = directory / "grype"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'log="{directory}/calls.log"\n'
+        'echo "$*" >> "$log"\n'
+        'if [ "$1" = "db" ]; then exit 0; fi\n'
+        'if grep -q "^db update" "$log"; then\n'
+        f'  cat "{directory}/report.json"; exit 0\n'
+        "fi\n"
+        'echo "bad db checksum" >&2\n'
+        "exit 1\n"
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv(scan.SCANNER_ENV, str(script))
+    found = Scanner(tmp_path / "cache").scan("oci-archive:/out/web.oci.tar")
+    assert found.db_built == DB_BUILT
+    assert calls(script) == [
+        "oci-archive:/out/web.oci.tar -o json",
+        "db delete",
+        "db update",
+        "oci-archive:/out/web.oci.tar -o json",
+    ]
+
+
+def test_a_failed_scan_of_a_host_build_shows_the_scanners_message(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from piceli.infra.builders import refusal_detail
+
+    scanner = write_scanner(
+        tmp_path / "scanner", exit_code=1, stderr="warning: x\nboom: it broke\n"
+    )
+    monkeypatch.setenv(scan.SCANNER_ENV, str(scanner))
+    with pytest.raises(BuildSpecError) as error:
+        _build(project, tmp_path)
+    assert error.value.code == "image-scan-failed"
+    reason = "the scanner failed: boom: it broke"
+    assert str(error.value) == reason
+    assert error.value.reason == error.value.output_tail == reason
+    assert refusal_detail(error.value) == f": {reason}"
+
+
 def test_registry_credentials_reach_grype_only_in_its_environment(
     tmp_path: Path,
 ) -> None:

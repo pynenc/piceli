@@ -126,6 +126,8 @@ def failure_detail(error: BaseException) -> dict[str, Any] | None:
     stopped and started again on the running release before any retry.
     0.41.0: ``stage`` and ``host``, where a build host failed (``fetch``,
     ``build``, ``push``); ``change_key``, the hash of the build's inputs.
+    0.100.0: ``reason``, what a build host said beyond "the build exited N"
+    (a failed image scan: the scanner's last error line, redacted).
     """
     details = getattr(error, "details", None)
     if not isinstance(details, Mapping):
@@ -139,6 +141,9 @@ def failure_detail(error: BaseException) -> dict[str, Any] | None:
     stage = outcome.get("stage") if isinstance(outcome, Mapping) else None
     if isinstance(stage, str) and stage:
         found["stage"] = stage[:16]
+    why = outcome.get("reason") if isinstance(outcome, Mapping) else None
+    if isinstance(why, str) and why:
+        found["reason"] = why[:300]  # 0.100.0: e.g. why an image scan failed
     for key, size in (("host", 64), ("change_key", 80)):
         if isinstance(details.get(key), str) and details[key]:
             found[key] = details[key][:size]

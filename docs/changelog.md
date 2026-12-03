@@ -4,6 +4,33 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.100.0
+
+### Debug symbols by build id, served on debuginfod
+
+- A host build declares `[output] symbols = "<dir under the target
+  directory>"` (placeholders such as `{arch}` allowed). `piceli builder
+  serve --symbols-port PORT|ADDR:PORT` (with `--symbols-bind`,
+  `--symbols-keep`) keeps every ELF file in it by GNU build id and serves
+  them read-only on the debuginfod protocol (`GET
+  /buildid/<id>/debuginfo`), for `DEBUGINFOD_URLS`, gdb, perf and
+  `addr2line`. At start it also keeps the files already on the host.
+- New `piceli builder symbols list`, `pin`, `prune` and `index`; new error
+  code `symbols-invalid`. See {doc}`host_builds`.
+
+### A failed image scan says why, and a damaged scanner database heals
+
+- A host build that ends with `image-scan-failed` now carries the scanner's
+  last error line (redacted): in the error, in the build's output tail, in
+  the builder's journal line and as the failure `reason` in
+  `piceli gitops status` and `piceli gitops builds --json`. Before, only the
+  code showed.
+- If the scanner (Grype) fails with a database checksum or unreadable
+  database error (for example `bad db checksum`), the scan deletes the
+  database (`grype db delete`), fetches it again (`grype db update`) and
+  scans once more. A second failure fails with the reason. The scan lock is
+  kept for the whole repair.
+
 ## Version 0.99.2
 
 ### A value change rolls only the workloads that read it (ops#121)

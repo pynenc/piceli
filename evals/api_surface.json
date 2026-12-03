@@ -12712,6 +12712,7 @@
      "install",
      "serve",
      "status",
+     "symbols",
      "uninstall"
     ]
    },
@@ -12752,6 +12753,9 @@
      "--publish",
      "--publish-only",
      "--state-dir",
+     "--symbols-bind",
+     "--symbols-keep",
+     "--symbols-port",
      "--take-next",
      "--timeout",
      "--transport",
@@ -12768,6 +12772,55 @@
      "--json",
      "--namespace",
      "--transport"
+    ],
+    "subcommands": []
+   },
+   "builder symbols": {
+    "arguments": [],
+    "flags": [],
+    "subcommands": [
+     "index",
+     "list",
+     "pin",
+     "prune"
+    ]
+   },
+   "builder symbols index": {
+    "arguments": [
+     "directories"
+    ],
+    "flags": [
+     "--json",
+     "--state-dir"
+    ],
+    "subcommands": []
+   },
+   "builder symbols list": {
+    "arguments": [],
+    "flags": [
+     "--json",
+     "--state-dir"
+    ],
+    "subcommands": []
+   },
+   "builder symbols pin": {
+    "arguments": [
+     "build_id"
+    ],
+    "flags": [
+     "--json",
+     "--ref",
+     "--state-dir"
+    ],
+    "subcommands": []
+   },
+   "builder symbols prune": {
+    "arguments": [],
+    "flags": [
+     "--dry-run",
+     "--json",
+     "--keep",
+     "--state-dir"
     ],
     "subcommands": []
    },
@@ -16013,6 +16066,7 @@
    "support-bundle-out-refused",
    "support-bundle-unreachable",
    "support-bundle-write-refused",
+   "symbols-invalid",
    "takeover-conflict",
    "target-mismatch",
    "target-refused",
@@ -18006,6 +18060,7 @@
   "piceli.artifacts.signing",
   "piceli.artifacts.source_identity",
   "piceli.artifacts.staged_paths",
+  "piceli.artifacts.symbol_store",
   "piceli.bounds",
   "piceli.bundle",
   "piceli.bundle.build",
@@ -18139,6 +18194,7 @@
   "piceli.infra.remote_builds",
   "piceli.infra.render",
   "piceli.infra.sources",
+  "piceli.infra.symbols_server",
   "piceli.infra.ui_install",
   "piceli.integrity",
   "piceli.k8s",
@@ -18411,5 +18467,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.99.2"
+ "version": "0.100.0"
 }

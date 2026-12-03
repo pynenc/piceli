@@ -43,6 +43,11 @@ build of some images (`HostBuildSpec.for_images`, what a pipeline build of
 the changed images asks) runs it only when it makes one of those images, and
 assembles only those images. A plain argv list runs in every build.
 
+``[output] symbols = "<dir>"`` (0.100.0) names a directory under the target
+directory (placeholders allowed; ``$CARGO_TARGET_DIR/`` in front is accepted)
+whose ELF files with a GNU build id the build copies to ``symbols/<id>.debug``
+for the build host to keep (:mod:`piceli.artifacts.symbol_store`).
+
 * `HostBuildSpec.from_toml` parses and validates; nothing runs.
 * `HostBuildSpec.plan` scans the contexts and pins the tools (hashes them). It
   starts no process and contacts nothing.
@@ -372,6 +377,10 @@ class HostBuildSpec:
     scan: Any = None
     """0.94.0: the ``[scan]`` table (:class:`piceli.artifacts.scan.ScanPolicy`);
     ``None``: scan with no waivers."""
+    symbols: str | None = None
+    """0.100.0: ``[output] symbols``, a directory under the target directory
+    (may use placeholders) whose ELF files the builder keeps by GNU build id
+    (:mod:`piceli.artifacts.symbol_store`)."""
 
     builder_kind: ClassVar[str] = "host"
     network: ClassVar[str] = "host"
@@ -391,8 +400,13 @@ class HostBuildSpec:
                     "build.platforms must list linux/amd64 and/or linux/arm64, "
                     "each once"
                 )
-        if not self.images and not self.files:
-            raise _fail("declare at least one [[output.image]] or [[output.files]]")
+        if not self.images and not self.files and self.symbols is None:
+            raise _fail(
+                "declare at least one [[output.image]], [[output.files]] or "
+                "[output] symbols"
+            )
+        if self.symbols is not None:
+            _symbols_dir(self.symbols)
         outputs: tuple[HostImage | DerivedImage, ...] = (*self.images, *self.derived)
         every = [item.name for item in outputs]
         if len(set(every)) != len(every):
@@ -649,7 +663,7 @@ class HostBuildSpec:
             raise _fail("declare 1-32 [context.<name>] tables")
         context_specs = [_context(name, item) for name, item in contexts.items()]
         output = document["output"]
-        _keys(output, set(), {"image", "files"}, "output")
+        _keys(output, set(), {"image", "files", "symbols"}, "output")
         for key in ("image", "files"):
             if key in output and (
                 not isinstance(output[key], list) or not 0 < len(output[key]) <= 32
@@ -673,6 +687,7 @@ class HostBuildSpec:
                 if isinstance(item, dict) and "from" in item
             ),
             files=tuple(_file_output(item) for item in output.get("files", [])),
+            symbols=_symbols_dir(output["symbols"]) if "symbols" in output else None,
             scan=_scan_policy(document["scan"]) if "scan" in document else None,
             commands=commands,
             shared_commands=shared_commands,
@@ -745,6 +760,8 @@ class HostBuildSpec:
             ),
             # 0.94.0: only when declared, so every other digest is unchanged.
             **({"scan": self.scan.to_dict()} if self.scan is not None else {}),
+            # 0.100.0: only when declared, so every other digest is unchanged.
+            **({"symbols": self.symbols} if self.symbols is not None else {}),
         }
 
     @property
@@ -948,6 +965,9 @@ class HostBuildSpec:
                 for image in images
                 if image.collector is not None
             },
+            symbols=_rel_path(substitute(self.symbols, facts), "output.symbols")
+            if self.symbols is not None
+            else None,
         )
 
     # --- execution -------------------------------------------------------
@@ -1454,6 +1474,23 @@ def _file_output(item: Any) -> HostFileOutput:
     )
 
 
+#: 0.100.0: the target directory's variable, accepted as a prefix of
+#: ``[output] symbols`` (no other variable is expanded in a spec).
+_TARGET_DIR_PREFIXES = ("$CARGO_TARGET_DIR/", "${CARGO_TARGET_DIR}/")
+
+
+def _symbols_dir(value: Any) -> str:
+    """``[output] symbols``: a relative path under the target directory,
+    placeholders allowed; ``$CARGO_TARGET_DIR/`` in front is the same path."""
+    if not isinstance(value, str):
+        raise _fail("output.symbols must be a path under the target directory")
+    for prefix in _TARGET_DIR_PREFIXES:
+        if value.startswith(prefix):
+            value = value[len(prefix) :]
+            break
+    return _template(value, "output.symbols", _rel_path)
+
+
 @dataclass(frozen=True)
 class HostBuildPlan:
     """Everything a host build will do, computed without running anything."""
@@ -1480,6 +1517,8 @@ class HostBuildPlan:
     #: 0.94.0: per collector image, its version, manifest sha256 and how many
     #: components it lists (:mod:`piceli.artifacts.host_collector`).
     collectors: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: 0.100.0: ``[output] symbols`` with the node's facts substituted.
+    symbols: str | None = None
 
     @property
     def platform(self) -> str:
@@ -1526,6 +1565,8 @@ class HostBuildPlan:
                         if self.collectors
                         else {}
                     ),
+                    # 0.100.0: only when declared.
+                    **({"symbols": self.symbols} if self.symbols is not None else {}),
                 }
             )
         )
@@ -1596,6 +1637,7 @@ class HostBuildPlan:
                 if self.collectors
                 else {}
             ),
+            **({"symbols": self.symbols} if self.symbols is not None else {}),
             "executes_code": True,
             "uses_container_engine": False,
             "push": False,

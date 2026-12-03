@@ -805,10 +805,13 @@ def _built_platforms(entry: Mapping[str, Any]) -> tuple[str, ...]:
 def refusal_detail(error: Any) -> str:
     """What a refused host build adds to its message: a context error's text
     (0.26.3), a source refusal's reason (0.79.0: the source and the check
-    that failed); empty for any other code, which stays fixed and path-free."""
+    that failed), a failed scan's reason (0.100.0: the scanner's last error
+    line, redacted); empty for any other code, which stays fixed and path-free."""
     code = str(getattr(error, "code", ""))
     if code.startswith("context-") or code == "host-build-path-not-staged":
         return f": {error}"
+    if code == "image-scan-failed":
+        return f": {error}"  # 0.100.0: the scanner's last error line, redacted
     reason = str(getattr(error, "reason", "") or "")
     if getattr(error, "cause", "") == "source-dirty":
         # 0.80.0: a builder or Job build records its sources itself; the

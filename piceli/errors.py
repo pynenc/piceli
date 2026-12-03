@@ -3251,7 +3251,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "image-scan-failed",
         "Image scan could not run",
-        "The vulnerability database could not be fetched or is too old, the scanner failed, or its report could not be read. Scanning fails closed: the image was not pushed, recorded or copied.",
+        "The vulnerability database could not be fetched or is too old, the scanner failed, or its report could not be read. The message ends with the scanner's last error line (redacted); a build host's status and journal carry it as the failure `reason`. A damaged database (a bad checksum) is deleted and fetched again once before the scan fails. Scanning fails closed: the image was not pushed, recorded or copied.",
         'Give the build or copy HTTPS access to github.com and the Grype database server, then run again. To build without a scan, say so: `[scan] enabled = false` or `--no-scan` (recorded as `"scan": "off"`).',
         True,
         "artifacts-registry",
@@ -6355,6 +6355,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "No such build host",
         "`--host` names a host `DevBuilds(hosts=[...])` does not declare (0.20.0).",
         "Use a name from `piceli dev hosts`, or declare the host.",
+        False,
+        "dev",
+    ),
+    _E(
+        "symbols-invalid",
+        "Symbol files refused",
+        "`piceli builder serve --symbols-port` (0.100.0) or a `piceli builder symbols` command was refused: the port or address is not valid (or `--symbols-bind` names another address than `ADDR:PORT`), `--symbols-bind` came without `--symbols-port`, the id is not 40 or 64 hex characters or is not in the store, a folder to index does not exist, or the state directory holds a file where the symbols directory should be. The message says which.",
+        "Fix the value named in the message (for example `--symbols-port 100.64.0.5:8002`, or `piceli builder symbols list` for the ids kept) and run the command again.",
         False,
         "dev",
     ),

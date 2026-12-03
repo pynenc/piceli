@@ -313,9 +313,12 @@ def combine_receipts(
         }
     files: dict[str, str] = {}
     details: dict[str, Any] = {}
+    symbols: dict[str, Any] = {}  # 0.100.0: per platform, under <slug>/symbols
     for platform, receipt in receipts.items():
         slug = platform_slug(platform)
         outputs = receipt["outputs"]
+        if outputs.get("symbols"):
+            symbols[slug] = {**outputs["symbols"], "dir": f"{slug}/symbols"}
         for path, sha in outputs.get("files", {}).items():
             files[f"{slug}/{path}"] = sha
         for path, entry in outputs.get("file_details", {}).items():
@@ -344,6 +347,7 @@ def combine_receipts(
             "images": images,
             "indexes": indexes,
             **({"file_details": details} if details else {}),
+            **({"symbols": symbols} if symbols else {}),
         },
         "builds": {
             platform: {

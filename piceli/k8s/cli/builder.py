@@ -129,12 +129,47 @@ def serve(
             help="Where Git mirrors live (default ~/.cache/piceli/builder)",
         ),
     ] = None,
+    symbols_port: Annotated[
+        str | None,
+        typer.Option(
+            "--symbols-port",
+            help="Keep the symbol files builds declare ([output] symbols) by GNU "
+            "build id and serve them on the debuginfod protocol on this PORT or "
+            "ADDR:PORT, read-only (default: off; 0.100.0)",
+        ),
+    ] = None,
+    symbols_bind: Annotated[
+        str | None,
+        typer.Option(
+            "--symbols-bind",
+            help="With --symbols-port PORT: the address to bind (default "
+            "127.0.0.1; use a private or tailnet address, never a public one)",
+        ),
+    ] = None,
+    symbols_keep: Annotated[
+        int,
+        typer.Option(
+            "--symbols-keep",
+            min=0,
+            help="Keep the newest N symbol files, besides every pinned one",
+        ),
+    ] = 30,
     allow_exec: AllowExecOption = False,
     exec_sha256: ExecSha256Option = None,
     transport: TransportOption = "https",
     as_json: JsonOption = False,
 ) -> None:
     """Take the builds the controller publishes, build and deliver them, answer it."""
+    listen: tuple[str, int] | None = None
+    if symbols_port is None and symbols_bind is not None:
+        reject("symbols-invalid", "--symbols-bind needs --symbols-port")
+    if symbols_port is not None:
+        from piceli.infra.symbols_server import parse_listen
+
+        try:
+            listen = parse_listen(symbols_port, symbols_bind)
+        except ValueError as error:
+            reject("symbols-invalid", str(error))
     if args_file is not None:  # the entry point expands it (expand_args_file)
         reject("cluster-build-invalid", "--args-file is read by the piceli command")
     if take_next and not once:
@@ -302,6 +337,11 @@ def serve(
                     }
                 )
                 raise typer.Exit(1 if failed else 0)
+        symbol_store: Any = None
+        if listen is not None:
+            from piceli.artifacts.symbol_store import SymbolStore
+
+            symbol_store = SymbolStore(root / "symbols", keep=symbols_keep)
         worker = BuilderServe(
             host=chosen.name,
             image=str(builder_image or ""),
@@ -324,7 +364,9 @@ def serve(
             rehearsals=rehearsals,
             host_status=host_status,
             candidate_steps=candidate_steps,
+            symbols=symbol_store,
         )
+        symbols_running = _start_symbols(symbol_store, listen, root)
         try:
             _serve(
                 worker,
@@ -358,6 +400,33 @@ def serve(
                 controller_version=error.controller,
                 version_file=str(worker.version_file) if worker.version_file else None,
             )
+        finally:
+            if symbols_running is not None:
+                from piceli.infra import symbols_server
+
+                symbols_server.stop(*symbols_running)
+
+
+def _start_symbols(store: Any, listen: Any, root: Path) -> Any:
+    """0.100.0: with ``--symbols-port``: keep the symbol files already on this
+    host (the folders the served specs declare), then serve the store."""
+    if store is None or listen is None:
+        return None
+    from piceli.artifacts.host_build import default_cache_dir
+    from piceli.artifacts.symbol_store import index_declared
+    from piceli.infra import symbols_server
+
+    try:
+        index_declared(store, root / "checkouts", [default_cache_dir()], say)
+    except OSError as error:  # an unreadable folder never stops the host
+        say(f"builder: symbols: indexing the folders on this host failed: {error}")
+    address, port = listen
+    running = symbols_server.start(store, address, port)
+    say(
+        "builder: symbols: serving debuginfod on "
+        f"http://{address}:{running[0].server_address[1]} (read-only)"
+    )
+    return running
 
 
 def _serve(
@@ -1031,6 +1100,144 @@ def _candidate_steps(declared: Any, refs: list[str]) -> dict[str, Any]:
             continue
         values += list(vars(module).values())
     return host_steps(declared, values)
+
+
+symbols_app = typer.Typer(
+    rich_markup_mode=None,
+    help="The symbol files a build host keeps by GNU build id (0.100.0).",
+    no_args_is_help=True,
+)
+app.add_typer(symbols_app, name="symbols")
+
+SymbolsStateDir = Annotated[
+    Path | None,
+    typer.Option(
+        "--state-dir",
+        help="The builder's state directory (default ~/.cache/piceli/builder); "
+        "the symbols are in its symbols/ directory",
+    ),
+]
+
+
+def _symbol_store(state_dir: Path | None, keep: int = 30) -> Any:
+    from piceli.artifacts.symbol_store import SymbolStore
+
+    root = (state_dir or Path.home() / ".cache" / "piceli" / "builder").expanduser()
+    place = root / "symbols"
+    if (root.exists() and not root.is_dir()) or (place.exists() and not place.is_dir()):
+        reject("symbols-invalid", f"{place} cannot be a symbols directory")
+    return SymbolStore(place, keep=keep)
+
+
+@symbols_app.command("list")
+def symbols_list(
+    state_dir: SymbolsStateDir = None, as_json: JsonOption = False
+) -> None:
+    """List the kept symbol files: id, size, when, pinned and references."""
+    from datetime import UTC, datetime
+
+    entries = _symbol_store(state_dir).entries()
+    rows = [
+        {"id": key, **value}
+        for key, value in sorted(
+            entries.items(), key=lambda item: -float(item[1].get("added") or 0)
+        )
+    ]
+    if as_json:
+        emit_json({"schema": "piceli.builder-symbols.v1", "symbols": rows})
+        return
+    for row in rows:
+        when = datetime.fromtimestamp(float(row.get("added") or 0), UTC)
+        say(
+            f"{row['id']}  {int(row.get('size') or 0):>10}  "
+            f"{when:%Y-%m-%d %H:%M}  {'pinned' if row.get('pinned') else '      '}  "
+            f"{' '.join(row.get('refs') or ())}"
+        )
+    say(f"{len(rows)} symbol file(s)")
+
+
+@symbols_app.command("pin")
+def symbols_pin(
+    build_id: Annotated[str, typer.Argument(help="The GNU build id (40 or 64 hex)")],
+    ref: Annotated[
+        str | None,
+        typer.Option("--ref", help="What records it (a release or deploy name)"),
+    ] = None,
+    state_dir: SymbolsStateDir = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Keep a symbol file for good: prune never removes a pinned one."""
+    from piceli.artifacts.symbol_store import BUILD_ID
+
+    if BUILD_ID.fullmatch(build_id) is None:
+        reject("symbols-invalid", f"{build_id!r} is not a build id (40 or 64 hex)")
+    store = _symbol_store(state_dir)
+    pinned = store.pin(build_id, ref)
+    if not pinned:
+        reject("symbols-invalid", f"build id {build_id} is not in the store")
+    if as_json:
+        emit_json({"schema": "piceli.builder-symbols.v1", "pinned": build_id})
+    else:
+        say(f"pinned {build_id}")
+
+
+@symbols_app.command("prune")
+def symbols_prune(
+    keep: Annotated[
+        int, typer.Option("--keep", min=0, help="Newest symbol files to keep")
+    ] = 30,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Only list what would be removed")
+    ] = False,
+    state_dir: SymbolsStateDir = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Remove all but the newest symbol files; pinned ones always stay."""
+    removed = _symbol_store(state_dir, keep).prune(dry_run=dry_run)
+    if as_json:
+        emit_json(
+            {
+                "schema": "piceli.builder-symbols.v1",
+                "removed": removed,
+                "dry_run": dry_run,
+            }
+        )
+        return
+    for key in removed:
+        say(f"{'would remove' if dry_run else 'removed'} {key}")
+    say(f"{len(removed)} symbol file(s) {'to remove' if dry_run else 'removed'}")
+
+
+@symbols_app.command("index")
+def symbols_index(
+    directories: Annotated[
+        list[Path],
+        typer.Argument(help="Folders of symbol files (ELF files with a build id)"),
+    ],
+    state_dir: SymbolsStateDir = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Keep the ELF files with a build id found under these folders; a file
+    already kept is left as it is."""
+    store = _symbol_store(state_dir)
+    from piceli.artifacts.symbol_store import SymbolScan
+
+    total = SymbolScan()
+    for directory in directories:
+        if not directory.expanduser().is_dir():
+            reject("symbols-invalid", f"{directory} is not a directory")
+    for directory in directories:
+        scan = store.index_directory(directory.expanduser())
+        total.added += scan.added
+        total.existing += scan.existing
+        total.skipped += scan.skipped
+    if as_json:
+        emit_json({"schema": "piceli.builder-symbols.v1", **total.to_dict()})
+    else:
+        say(
+            f"{len(total.added)} added, {len(total.existing)} already kept, "
+            f"{total.skipped} skipped (no ELF build id)"
+        )
 
 
 def register(root: typer.Typer) -> None:

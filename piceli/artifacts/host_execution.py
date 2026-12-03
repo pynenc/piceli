@@ -456,9 +456,48 @@ class HostExecution:
             ) from None
         finally:
             guard.close()
-        if not details:
-            return {"files": files, "images": images}
-        return {"files": files, "images": images, "file_details": details}
+        outputs: dict[str, Any] = {"files": files, "images": images}
+        if details:
+            outputs["file_details"] = details
+        if self.plan.symbols is not None:
+            outputs["symbols"] = self._symbols(output_dir, self.plan.symbols)
+        return outputs
+
+    def _symbols(self, output_dir: Path, declared: str) -> dict[str, Any]:
+        """0.100.0: copy the ELF files with a GNU build id of ``[output]
+        symbols`` to ``symbols/<id>.debug`` (the builder keeps them by id);
+        ``{"dir", "ids": {id: size}, "skipped"}``."""
+        from piceli.artifacts import symbol_store
+
+        start = self._offset()
+        began = time.monotonic()
+        source = self._source(self.target, declared)
+        if not source.is_dir():
+            raise BuildSpecError(
+                "host-output-missing",
+                f"{declared!r} is not a directory (output.symbols)",
+                steps=tuple(self.steps),
+            )
+        destination = output_dir / "symbols"
+        if destination.exists():
+            shutil.rmtree(destination)
+        found = symbol_store.collect(source, destination)
+        text = (
+            f"[piceli] {self.plan.platform}: symbols: {len(found['ids'])} "
+            f"file(s) with a build id, {found['skipped']} skipped"
+        )
+        self.log.line(text)
+        self.log.say(text)
+        self.steps.append(
+            {
+                "platform": self.plan.platform,
+                "kind": "symbols",
+                "state": "succeeded",
+                "seconds": round(time.monotonic() - began, 3),
+                "start_seconds": start,
+            }
+        )
+        return {"dir": "symbols", **found}
 
     def _outputs(
         self, output_dir: Path, side: _SharedSide | None
