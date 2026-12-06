@@ -314,10 +314,7 @@ def test_helm_renders_an_allowed_value(helm: str, tmp_path: Path) -> None:
     assert chosen.returncode == 0, chosen.stderr
     documents = [item for item in yaml.safe_load_all(chosen.stdout) if item]
     data = next(item for item in documents if item["kind"] == "ConfigMap")["data"]
-    assert (data["level"], data["workers"]) == ("warn", "4")
-    web = next(item for item in documents if item["kind"] == "Deployment")
-    env = web["spec"]["template"]["spec"]["containers"][0]["env"]
-    assert {"name": "MODE", "value": "off"} in env
+    assert (data["level"], data["workers"], data["mode"]) == ("warn", "4", "off")
 
 
 def test_the_default_render_is_the_same_with_or_without_allowed(
