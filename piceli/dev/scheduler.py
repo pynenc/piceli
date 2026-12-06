@@ -36,6 +36,10 @@ running run whose client beats while it runs
 :data:`CLIENT_GONE_SECONDS` is ended (its Job deleted) and recorded as
 cancelled (``dev-run-client-gone``).
 
+0.103.0: :func:`admit` starts nothing on a held build host (``held``,
+``piceli dev hold``); :func:`waiting_for` then says who holds it, until when
+and why. The cluster's own queue has no hold.
+
 0.53.0: the status's ``cache`` carries ``lineages``, each lineage as the
 last finished run's end-of-run trim saw it (``at`` is its time).
 
@@ -165,10 +169,17 @@ def admit(
     ordered: Iterable[Mapping[str, Any]],
     running: Iterable[Mapping[str, Any]],
     free: int,
+    *,
+    held: Mapping[str, Any] | None = None,
 ) -> list[Mapping[str, Any]]:
     """0.101.0: the queued runs (in :func:`order`) that start in ``free``
     slots now. While a ``round`` run is running, or one starts here, only
-    ``round`` runs start: ``agent`` and ``normal`` runs wait."""
+    ``round`` runs start: ``agent`` and ``normal`` runs wait.
+
+    0.103.0: while ``held`` (a build host's hold, ``piceli dev hold``) none
+    starts; running runs are not touched."""
+    if held is not None:
+        return []
     protected = round_running(running)
     picked: list[Mapping[str, Any]] = []
     for job in ordered:
@@ -219,7 +230,8 @@ def waiting_for(
     round_running: bool = False,
 ) -> str:
     """0.54.0: why a queued run has not started, in one line (0.101.0: a
-    ``round`` run running holds back ``agent`` and ``normal`` runs)."""
+    ``round`` run running holds back ``agent`` and ``normal`` runs; 0.103.0:
+    ``held`` is also a build host's hold, its ``message`` the holder)."""
     if held is not None:
         return str(held.get("message") or held.get("cause"))
     if round_running and priority != "round":

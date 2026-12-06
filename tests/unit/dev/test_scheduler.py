@@ -444,3 +444,18 @@ def test_a_running_run_whose_client_is_gone_is_ended() -> None:
     ]
     running = [r["run"] for r in port.published[-1]["running"]]
     assert running == ["here", "older-client"]
+
+
+def test_a_held_build_host_admits_no_run_and_says_who_holds_it() -> None:
+    """0.103.0: a build host's hold (piceli dev hold) starts nothing, round
+    runs included; running runs are not touched."""
+    from piceli.dev.scheduler import admit, waiting_for
+
+    queued = [
+        job("r1", priority="round", created="2026-10-08T07:00:01Z"),
+        job("a1", created="2026-10-08T07:00:02Z"),
+    ]
+    held = {"cause": "dev-host-held", "message": "held by agent-1 until T: bench"}
+    assert admit(order(queued, []), [], 3, held=held) == []
+    assert waiting_for(held, 3, 0, priority="round") == held["message"]
+    assert len(admit(order(queued, []), [], 3, held=None)) == 1  # the round run

@@ -129,7 +129,8 @@ unavailable at start, it tries the next one. `--host NAME` (or
 on a docker host, emulated by its engine (QEMU or Rosetta: several times
 slower than native; for Rust prefer a native run that cross-compiles with
 `cargo zigbuild`). `piceli dev hosts` shows each host: up or down and why,
-its platforms, busy slots and waiting runs.
+its platforms, busy slots and waiting runs, and (0.103.0) its hold, if
+someone holds it (see [hold a build host](#the-queue)).
 
 **Each host keeps its own queue,** so it works while the cluster (or its
 GitOps controller) is down, and every client of the host shares it: on a
@@ -411,6 +412,45 @@ the run stops too, and its slot is free again:
   client has not beaten for 150 s, which stops its pod, and records it as
   `dev-run-client-gone`. Jobs of clients older than 0.101.0 are left as
   before.
+
+**Hold a build host** (0.103.0). `piceli dev hold` keeps a docker or native
+build host for one job, for example a benchmark that needs the whole
+machine:
+
+```sh
+# Hold mini for at most 10 minutes; wait up to 5 minutes (the default) for
+# what runs there to end.
+piceli dev hold --cluster infra.py:my_cluster --host mini --for 10m \
+  --reason "benchmark" --drain-timeout 5m
+
+# Hold it only while a command runs; the exit code is the command's.
+piceli dev hold --cluster infra.py:my_cluster --host mini --for 30m \
+  --reason "benchmark" -- ./bench.sh
+
+# End the hold now.
+piceli dev hold --cluster infra.py:my_cluster --host mini --release
+```
+
+While a host is held, no new run starts there and `builder serve` on it
+claims no new build. Runs and builds that already run are not touched:
+`dev hold` waits for them up to `--drain-timeout`, then says whether the
+host drained or what still runs (each run with its requester and priority,
+each builder build by id). A waiting run says `held by WHO until TIME:
+REASON`. There is one hold per host: a second `dev hold` is refused with
+`dev-host-held`, naming who holds it. A hold ends by itself at `--for`,
+also when the client that took it was killed. With `-- CMD`, the hold ends
+when the command exits; Ctrl-C or `SIGTERM` before `dev hold` returns
+removes it too. `piceli dev hosts` shows each hold with the time left, and
+`piceli gitops hosts` shows it for a host that runs `builder serve`.
+
+`--json` prints `piceli.dev-hold.v1`: `host`, `reason`, `by`, `at`,
+`until`, `drained`, `still_running` (and `exit_code`, `released` with a
+command). `--release --json` prints `host`, `released` and the `hold` it
+ended.
+
+On a docker host the hold is a container named `piceli-dev-HOST-hold`,
+created and never started; on a native host it is `queue/hold.json` in the
+host's `state_dir`.
 
 ## The shared cache
 
@@ -1056,6 +1096,8 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-run-invalid` | No command, a bad priority, `--cwd` or `--node` | Fix the argument |
 | `dev-host-unavailable` | No declared build host could take the run (engine down, ssh unreachable, builder cordoned); the message names each | `piceli dev hosts`; start the engine or pass `--host` |
 | `dev-host-unknown` | `--host` names an undeclared host | Use one from `piceli dev hosts` |
+| `dev-host-held` | `dev hold` found the host already held (0.103.0); the message names who holds it, until when and why | Wait (`piceli dev hosts` shows the time left), ask its holder, or `dev hold --host NAME --release` |
+| `dev-hold-invalid` | `dev hold` without `--for` or `--reason`, a bad duration, or `--release` with a command (0.103.0) | Pass `--for DURATION --reason TEXT`, or only `--release` |
 | `dev-toolchain-invalid` | The source's `rust-toolchain.toml` or a profile's pin cannot be read | Fix the file the message names |
 | `dev-toolchain-failed` | rustup (or a profile's tool) could not be installed | Check channel, targets, components or the version; runs need public HTTPS once |
 | `dev-toolchain-checksum` | A profile's toolchain download does not match its published sha256 | Run again; check the network path |

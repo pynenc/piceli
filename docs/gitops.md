@@ -756,6 +756,17 @@ minutes: a lease, a claim, a report), `UPGRADING` (restarts on the
 controller's version), `STALE` (taken for gone) or `never seen`
 (`liveness` in `--json`).
 
+**A held host** (0.103.0). A docker host held with `piceli dev hold` (see
+{doc}`dev_builds`) claims no new build until its hold ends; a build it
+already runs goes on. Its `builder serve` tells the controller at once: its
+lease carries the hold (who, why, until), kept as
+`controller.build_hosts[HOST].hold`. `piceli gitops hosts` prints `HELD
+until TIME: REASON` for it, and `liveness` in `--json` has its `hold` and
+the state `held`. The fallback does not wait `host_wait` for a held host;
+the waiting environment says `no live host may take it (HOST held: piceli
+dev hold)`. The next lease without a hold, or a hold whose time passed,
+ends it.
+
 The waiting environment says why, for example `in-cluster fallback at
 2026-01-01T10:01:00Z (no live host may take it ...)`.
 

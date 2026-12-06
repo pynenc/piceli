@@ -1939,7 +1939,7 @@ def hosts(
     """The health events, quarantine, source blocks and container-engine
     backoff the controller recorded per build host, and (0.89.0) whether
     its in-cluster fallback waits for each host (busy, live, upgrading,
-    stale)."""
+    stale; 0.103.0: held, with its hold)."""
     with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
         with _guard():
             document = channel.read_status() or {}
@@ -1987,8 +1987,20 @@ def hosts(
     alive = liveness(controller)
     for name, item in alive.items():
         state = item["state"]
+        hold = item.get("hold") or {}
+        held = (
+            f"HELD until {hold.get('until')}: {hold.get('reason')} (by "
+            f"{hold.get('by')}; piceli dev hold)"
+        )
         if state == "busy":
             text = f"busy: builds {', '.join(item['builds'])}"
+            if hold:  # 0.103.0: held while a build it took still runs
+                text += f"; {held}"
+        elif state == "held":  # 0.103.0
+            text = (
+                f"{held}: it claims nothing; the in-cluster fallback does not "
+                "wait for it"
+            )
         elif state == "live":
             text = f"live: last heard {item['last_seen']} ({item['seen']})"
         elif state == "upgrading":

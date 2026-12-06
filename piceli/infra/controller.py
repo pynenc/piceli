@@ -2178,8 +2178,10 @@ class CompositionController:
                             "it claims nothing until it runs the same version"
                         )
                 elif kind == "build-host-lease":  # 0.89.0: an idle builder serve
-                    # Only a sighting (controller.build_hosts, below).
+                    # Only a sighting (controller.build_hosts, below); 0.103.0:
+                    # with the host's hold, if any.
                     self._refuse_undeclared(body)
+                    self._log_hold(body)
                 elif kind == "rebuild":
                     self._rebuild(body)
                 elif kind == "host-release":
@@ -2377,6 +2379,25 @@ class CompositionController:
             isinstance(body, Mapping) and body.get("kind") in WAKE_KINDS
             for body in pending.values()
         )
+
+    def _log_hold(self, body: Mapping[str, Any]) -> None:
+        """0.103.0: log a build host's hold (``piceli dev hold``) when its
+        lease starts or ends one; :func:`remote_builds.seen` keeps it."""
+        from piceli.infra.remote_builds import HOSTS_KEY
+
+        host = str(body.get("host") or "")[:64]
+        before = ((self.state.get(HOSTS_KEY) or {}).get(host) or {}).get("hold")
+        hold = body.get("hold")
+        hold = hold if isinstance(hold, Mapping) else None
+        if (before or {}).get("until") == (hold or {}).get("until"):
+            return
+        if hold is not None:
+            self.log(
+                f"build host {host} is held by {hold.get('by')} until "
+                f"{hold.get('until')}: {hold.get('reason')}; it claims nothing"
+            )
+        else:
+            self.log(f"build host {host} is no longer held")
 
     def _host_seen(self, kind: str, body: Mapping[str, Any], *, ok: bool) -> None:
         """0.28.0: a build host's request is a sighting (``build_hosts``)."""

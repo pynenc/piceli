@@ -45,6 +45,19 @@ container until its slot is claimed again. ``piceli dev hosts`` shows them.
 (:func:`piceli.dev.scheduler.admit`, the same rule as the cluster
 scheduler's); several ``round`` runs still share the slots.
 
+0.103.0: **a host can be held** (``piceli dev hold``). One hold per host, a
+marker in its queue: on a docker host a container named
+``piceli-dev-<host>-hold``, created and never started, its labels saying
+who holds it, why, since and until when (the engine refuses a second
+container of the name, so taking it is atomic); on a native host
+``state_dir/queue/hold.json``, linked into place so it is never seen half
+written. While held, no run starts (:func:`acquire` waits and says
+``held by <who> until <t>: <reason>``); running runs are not touched. A
+hold whose ``until`` has passed is no hold: every reader ignores it and
+removes it, so a client that crashed never holds a host past ``--for``.
+:func:`queue_view` carries ``hold``; :func:`drain` waits until no run and no
+``builder serve`` build (containers labelled :data:`BUILD_LABEL`) runs.
+
 Importing this module is side-effect free.
 """
 
@@ -73,6 +86,20 @@ HOST_LABEL = "piceli.io/dev-host"
 SLOT_LABEL = "piceli.io/dev-slot"
 WAIT_LABEL = "piceli.io/dev-waiting"
 CREATED_LABEL = "piceli.io/dev-created"
+#: 0.103.0: a host's hold marker (``piceli dev hold``) and what it says.
+HOLD_LABEL = "piceli.io/dev-hold"
+HOLD_LABELS = {
+    "reason": "piceli.io/dev-hold-reason",
+    "by": "piceli.io/dev-hold-by",
+    "at": "piceli.io/dev-hold-at",
+    "until": "piceli.io/dev-hold-until",
+}
+#: 0.103.0: a ``builder serve`` build container on a docker host (its build
+#: id), next to :data:`HOST_LABEL`: a hold sees it as running work.
+BUILD_LABEL = "piceli.io/builder-build"
+#: 0.103.0: the refusal of a second hold.
+HELD = "dev-host-held"
+HOLD_SCHEMA = "piceli.dev-hold.v1"
 #: The named volume of a docker host's cache.
 CACHE_VOLUME = "piceli-dev-cache"
 #: Where a run works inside a docker host's container (the image's /tmp is
@@ -134,6 +161,51 @@ def _unavailable(host: BuildHost, detail: str) -> DevError:
     return DevError(UNAVAILABLE, f"build host {host.name} is unavailable: {detail}")
 
 
+def _iso(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _epoch(text: Any) -> float | None:
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def hold_record(
+    host: str, reason: str, by: str, seconds: float, now: float | None = None
+) -> dict[str, Any]:
+    """0.103.0: a hold of ``host`` for ``seconds`` from ``now``."""
+    now = time.time() if now is None else now
+    return {
+        "host": host,
+        "reason": " ".join(str(reason).split())[:200],
+        "by": str(by)[:63],
+        "at": _iso(now),
+        "until": _iso(now + seconds),
+    }
+
+
+def live_hold(
+    value: Mapping[str, Any] | None, now: float | None = None
+) -> dict[str, Any] | None:
+    """0.103.0: ``value`` when it is a hold whose ``until`` has not passed,
+    else ``None`` (an unreadable one is no hold either)."""
+    if not isinstance(value, Mapping):
+        return None
+    until = _epoch(value.get("until"))
+    if until is None or until <= (time.time() if now is None else now):
+        return None
+    return {key: str(value.get(key) or "") for key in ("host", *HOLD_LABELS)}
+
+
+def hold_text(hold: Mapping[str, Any]) -> str:
+    """0.103.0: ``held by <who> until <t>: <reason>``."""
+    return f"held by {hold.get('by')} until {hold.get('until')}: {hold.get('reason')}"
+
+
 # ------------------------------------------------------------------ queue
 
 
@@ -174,6 +246,31 @@ class HostQueue:
         """0.101.0: runs the host ended because their client went away."""
         return []
 
+    def hold(self) -> dict[str, Any] | None:
+        """0.103.0: the host's live hold, or ``None`` (an expired one is
+        removed)."""
+        return None
+
+    def take_hold(self, record: Mapping[str, Any], image: str = "") -> bool:
+        """0.103.0: hold the host with ``record``; ``False`` when a live hold
+        is already there (an expired one is removed and taken over)."""
+        raise NotImplementedError  # pragma: no cover - interface
+
+    def release_hold(self, only: Mapping[str, Any] | None = None) -> bool:
+        """0.103.0: remove the hold (only ``only``, when given: a hold taken
+        since by someone else stays); whether one was removed."""
+        raise NotImplementedError  # pragma: no cover - interface
+
+    def builds(self) -> list[str]:
+        """0.103.0: the ids of the ``builder serve`` builds running here."""
+        return []
+
+
+def _same_hold(found: Mapping[str, Any] | None, only: Mapping[str, Any]) -> bool:
+    return found is not None and all(
+        str(found.get(key) or "") == str(only.get(key) or "") for key in ("by", "at")
+    )
+
 
 def queue_position(
     queue_waiting: Sequence[Entry], running: Sequence[Entry], run: str
@@ -196,16 +293,19 @@ def _ordered(
 
 def queue_view(queue: HostQueue, slots: int) -> dict[str, Any]:
     """0.101.0: a host's running and waiting runs, each waiting one with
-    its place and why it waits (``waiting_for``), and its ended records."""
+    its place and why it waits (``waiting_for``), and its ended records.
+    0.103.0: and its ``hold`` (while held, every waiting run says so)."""
     from piceli.dev.scheduler import admit, round_running, run_of, waiting_for
 
+    hold = queue.hold()  # 0.103.0
+    held = None if hold is None else {"cause": HELD, "message": hold_text(hold)}
     running = queue.running()
     waiting = queue.waiting()
     running_jobs = [item.job() for item in running]
     ordered = _ordered(waiting, running)
     taken = {item.slot for item in running}
     free = len([n for n in range(slots) if n not in taken])
-    starting = {run_of(job) for job in admit(ordered, running_jobs, free)}
+    starting = {run_of(job) for job in admit(ordered, running_jobs, free, held=held)}
     by_run = {item.run: item for item in waiting}
     listed = []
     for index, job in enumerate(ordered):
@@ -220,7 +320,7 @@ def queue_view(queue: HostQueue, slots: int) -> dict[str, Any]:
                 "waiting_for": "its turn (starting)"
                 if item.run in starting
                 else waiting_for(
-                    None,
+                    held,
                     slots,
                     len(running),
                     priority=item.priority,
@@ -240,6 +340,8 @@ def queue_view(queue: HostQueue, slots: int) -> dict[str, Any]:
         ],
         "waiting": listed,
         "ended": queue.ended(),
+        # 0.103.0: the host's live hold (piceli dev hold), or None.
+        "hold": hold,
     }
 
 
@@ -258,7 +360,9 @@ def acquire(
 ) -> int:
     """Wait for ``entry``'s turn and a free slot, then ``claim`` it.
 
-    ``entry`` is already registered as waiting. Returns the slot.
+    ``entry`` is already registered as waiting. Returns the slot. 0.103.0:
+    while the host is held it waits (its line says who holds it, until when
+    and why).
 
     :raises DevError: ``dev-queue-timeout``.
     """
@@ -267,6 +371,7 @@ def acquire(
     deadline = clock() + timeout
     shown = ""
     while True:
+        hold = queue.hold()  # 0.103.0: nothing starts on a held host
         running = queue.running()
         waiting = queue.waiting()
         if not any(item.run == entry.run for item in waiting):
@@ -276,7 +381,8 @@ def acquire(
         place = queue_position(waiting, running, entry.run)
         running_jobs = [item.job() for item in running]
         # 0.101.0: one admission rule with the cluster scheduler's.
-        starts = admit(_ordered(waiting, running), running_jobs, len(free))
+        ordered = _ordered(waiting, running)
+        starts = admit(ordered, running_jobs, len(free), held=hold)
         if any(run_of(job) == entry.run for job in starts):
             for slot in free:
                 if claim(slot):
@@ -285,7 +391,9 @@ def acquire(
             f"queued #{place + 1} of {len(waiting)} on {host} "
             f"({len(running)}/{slots} busy)"
         )
-        if entry.priority != "round" and round_running(running_jobs):
+        if hold is not None:
+            state += f": {hold_text(hold)}"
+        elif entry.priority != "round" and round_running(running_jobs):
             state += f": {ROUND_WAIT}"
         if state != shown:
             shown = state
@@ -295,6 +403,52 @@ def acquire(
                 "dev-queue-timeout", f"no free slot on {host} within {timeout:.0f}s"
             )
         sleep(poll)
+
+
+def still_running(queue: HostQueue) -> list[dict[str, Any]]:
+    """0.103.0: what runs on the host: each run (``run``, ``requester``,
+    ``priority``) and each ``builder serve`` build (``build``)."""
+    return [
+        *(
+            {"run": item.run, "requester": item.requester, "priority": item.priority}
+            for item in queue.running()
+        ),
+        *({"build": build} for build in queue.builds()),
+    ]
+
+
+def describe_running(items: Sequence[Mapping[str, Any]]) -> str:
+    """0.103.0: what :func:`still_running` found, in one line."""
+    return ", ".join(
+        f"build {item['build']}"
+        if "build" in item
+        else f"run {item.get('run')} ({item.get('requester')}, {item.get('priority')})"
+        for item in items
+    )
+
+
+def drain(
+    queue: HostQueue,
+    *,
+    timeout: float,
+    on_wait: Callable[[str], None] = lambda _line: None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    poll: float = 2.0,
+) -> list[dict[str, Any]]:
+    """0.103.0: wait until nothing runs on the held host, at most
+    ``timeout`` seconds; what still runs then (empty: drained)."""
+    deadline = clock() + timeout
+    shown = ""
+    while True:
+        found = still_running(queue)
+        if not found or clock() >= deadline:
+            return found
+        line = f"waiting for {describe_running(found)} to end"
+        if line != shown:
+            shown = line
+            on_wait(line)
+        sleep(min(poll, max(deadline - clock(), 0.0)))
 
 
 class FileQueue(HostQueue):
@@ -333,6 +487,55 @@ class FileQueue(HostQueue):
             if isinstance(value, dict):
                 found.append({"run": path.stem, **value})
         return found
+
+    @property
+    def hold_path(self) -> Path:
+        """0.103.0: the host's hold (``state_dir/queue/hold.json``)."""
+        return self.directory / "hold.json"
+
+    def _read_hold(self) -> dict[str, Any] | None:
+        try:
+            value = json.loads(self.hold_path.read_text())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            value = None
+        return value if isinstance(value, dict) else {}
+
+    def hold(self) -> dict[str, Any] | None:
+        found = self._read_hold()
+        if found is None:
+            return None
+        live = live_hold(found)
+        if live is None:  # expired or unreadable: no hold, removed
+            self.hold_path.unlink(missing_ok=True)
+        return live
+
+    def take_hold(self, record: Mapping[str, Any], image: str = "") -> bool:
+        # Written whole, then linked into place: the link fails when a hold
+        # is there (as O_EXCL would), and no reader sees it half written.
+        partial = self.directory / f".hold-{os.getpid()}-{time.time_ns()}.json"
+        partial.write_text(json.dumps(dict(record), sort_keys=True))
+        try:
+            for _attempt in range(2):
+                try:
+                    os.link(partial, self.hold_path)
+                    return True
+                except FileExistsError:
+                    if self.hold() is not None:
+                        return False
+            return False
+        finally:
+            partial.unlink(missing_ok=True)
+
+    def release_hold(self, only: Mapping[str, Any] | None = None) -> bool:
+        found = self._read_hold()
+        if found is None:
+            return False
+        if only is not None and not _same_hold(found, only):
+            return False
+        self.hold_path.unlink(missing_ok=True)
+        return True
 
     def _alive(self, pid: int) -> bool:
         try:
@@ -553,9 +756,90 @@ class DockerQueue(HostQueue):
             and item["status"].startswith(f"Exited ({CLIENT_GONE_EXIT})")
         ]
 
+    def _hold_labels(self) -> dict[str, str] | None:
+        raw = self.cli.text(
+            "inspect", "--format", "{{json .Config.Labels}}", hold_name(self.host)
+        )
+        if not raw.strip():
+            return None
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return {}
+        if not isinstance(value, dict):
+            return {}
+        return {str(k): str(v) for k, v in value.items()}
+
+    def _hold_of(self, labels: Mapping[str, str]) -> dict[str, Any]:
+        return {"host": self.host} | {
+            key: labels.get(label, "") for key, label in HOLD_LABELS.items()
+        }
+
+    def hold(self) -> dict[str, Any] | None:
+        labels = self._hold_labels()
+        if labels is None:
+            return None
+        live = live_hold(self._hold_of(labels))
+        if live is None:  # expired: no hold, removed
+            self.cli.run("rm", "-f", hold_name(self.host), timeout=60)
+        return live
+
+    def take_hold(self, record: Mapping[str, Any], image: str = "") -> bool:
+        """The marker is a container created from ``image`` (one the host
+        has for its runs; pulled first when it is missing), never started."""
+        if self.cli.run("image", "inspect", image, timeout=60).returncode != 0:
+            pulled = self.cli.run("pull", image, timeout=1800)
+            if pulled.returncode != 0:
+                tail = pulled.stderr.decode("utf-8", "replace").strip()[-200:]
+                raise _unavailable(self.cli.host, f"cannot pull {image}: {tail}")
+        argv = [
+            "create", "--name", hold_name(self.host),
+            "--label", f"{HOST_LABEL}={self.host}",
+            "--label", f"{HOLD_LABEL}=1",
+            *(
+                item
+                for key, label in HOLD_LABELS.items()
+                for item in ("--label", f"{label}={record.get(key) or ''}")
+            ),
+            "--network", "none", image,
+        ]  # fmt: skip
+        for _attempt in range(2):
+            done = self.cli.run(*argv, timeout=120)
+            if done.returncode == 0:
+                return True
+            message = done.stderr.decode("utf-8", "replace")
+            if "already in use" not in message and "Conflict" not in message:
+                raise _unavailable(
+                    self.cli.host, f"cannot create the hold: {message.strip()[-300:]}"
+                )
+            if self.hold() is not None:  # an expired one is removed: try again
+                return False
+        return False
+
+    def release_hold(self, only: Mapping[str, Any] | None = None) -> bool:
+        labels = self._hold_labels()
+        if labels is None:
+            return False
+        if only is not None and not _same_hold(self._hold_of(labels), only):
+            return False
+        self.cli.run("rm", "-f", hold_name(self.host), timeout=60)
+        return True
+
+    def builds(self) -> list[str]:
+        return [
+            item["labels"].get(BUILD_LABEL) or "?"
+            for item in self._list(BUILD_LABEL)
+            if item["state"] in {"running", "created", "restarting", "paused"}
+        ]
+
 
 def slot_name(host: str, slot: int) -> str:
     return f"piceli-dev-{host}-{slot}"
+
+
+def hold_name(host: str) -> str:
+    """0.103.0: the hold marker of a docker host."""
+    return f"piceli-dev-{host}-hold"
 
 
 def wait_name(host: str, run: str) -> str:
@@ -1263,6 +1547,12 @@ class HostState:
     queue: dict[str, Any] | None = None
 
     @property
+    def hold(self) -> dict[str, Any] | None:
+        """0.103.0: the host's live hold (``piceli dev hold``), or ``None``."""
+        found = (self.queue or {}).get("hold")
+        return dict(found) if isinstance(found, Mapping) else None
+
+    @property
     def quarantined(self) -> str | None:
         """Why the host is quarantined, or ``None``."""
         if self.health and self.health.get("quarantined"):
@@ -1351,8 +1641,8 @@ def candidates(
 ) -> list[HostState]:
     """The hosts to try for a run, best first: the requested one only, else
     every host that is up, not quarantined (0.22.0), builds ``platform`` and
-    takes runs (0.25.0: not ``runs=False``), one with a free slot first,
-    then by declaration order.
+    takes runs (0.25.0: not ``runs=False``), one with a free slot first
+    (0.103.0: and not held), then by declaration order.
 
     :raises DevError: ``dev-host-unknown`` (no such host), ``dev-host-unavailable``
         (none is up for the platform).
@@ -1401,7 +1691,8 @@ def candidates(
     order = {state.host.name: index for index, state in enumerate(states)}
     usable.sort(
         key=lambda s: (
-            0 if s.running < s.host.slots and not s.waiting else 1,
+            # 0.103.0: a held host has no free slot for a new run.
+            0 if s.running < s.host.slots and not s.waiting and s.hold is None else 1,
             order[s.host.name],
         )
     )

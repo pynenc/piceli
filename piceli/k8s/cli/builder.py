@@ -286,11 +286,16 @@ def serve(
         except BuildFailed as error:
             reject("dev-host-unavailable", str(error))
 
+        # 0.103.0: its build in hand labels the build containers (below).
+        worker: BuilderServe
+
         def switch_image(new: str) -> Any:
             """The controller's builder image changed: pull it, use it."""
             ensure_image(cli, new, say)
             prepare_cache(cli, new)
-            return docker_container(cli, new)
+            return docker_container(
+                cli, new, dev_host=chosen.name, build_id=lambda: worker.building
+            )
 
         if check or publisher is not None:
             from piceli.dev.nix_inputs import host_check
@@ -347,7 +352,12 @@ def serve(
             image=str(builder_image or ""),
             channel=channel,
             container=docker_container(
-                cli, str(builder_image), move_symbols=symbol_store is not None
+                cli,
+                str(builder_image),
+                move_symbols=symbol_store is not None,
+                # 0.103.0: labelled, so piceli dev hold sees it running
+                dev_host=chosen.name,
+                build_id=lambda: worker.building,
             )
             if cli is not None
             else _no_container,
@@ -367,6 +377,8 @@ def serve(
             host_status=host_status,
             candidate_steps=candidate_steps,
             symbols=symbol_store,
+            # 0.103.0: a docker host's hold (piceli dev hold) stops its claims
+            read_hold=_hold_reader(cli),
         )
         symbols_running = _start_symbols(symbol_store, listen, root)
         try:
@@ -407,6 +419,16 @@ def serve(
                 from piceli.infra import symbols_server
 
                 symbols_server.stop(*symbols_running)
+
+
+def _hold_reader(cli: Any) -> Any:
+    """0.103.0: reads a docker host's hold (``piceli dev hold``) on each
+    look; ``None`` for a native host (never held for builds)."""
+    if cli is None:
+        return None
+    from piceli.dev.hosts import DockerQueue
+
+    return lambda: DockerQueue(cli).hold()
 
 
 def _start_symbols(store: Any, listen: Any, root: Path) -> Any:
