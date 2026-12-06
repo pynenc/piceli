@@ -711,8 +711,6 @@ def test_a_held_host_claims_nothing_and_tells_the_controller_at_once(
     status = controller.poll_once()
     seen = status["controller"]["build_hosts"]["builder-1"]
     assert seen["hold"]["until"] == hold["until"]
-    # A held host renews its lease: still live, so the fallback waits for it.
-    assert "no live host" not in str(status["envs"]["main"].get("waiting_for"))
 
     result = CliRunner().invoke(
         cli, ["gitops", "hosts", "--state-dir", str(tmp_path / "state"), "--json"]

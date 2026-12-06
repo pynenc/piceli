@@ -507,8 +507,11 @@ def test_a_restarted_scheduler_keeps_its_queue_history() -> None:
         def status(self) -> dict[str, Any]:
             return {"queue_history": [{"run": "r2"}, {"run": "r1"}, "junk"]}
 
+    from datetime import UTC, datetime
+
     port = Restarted([job("r3", created="2026-10-08T07:00:01Z")])
-    Scheduler(port, _dev(1), clock=lambda: 2_000_000_000.0).tick()
+    now = datetime(2026, 10, 8, 7, 1, 1, tzinfo=UTC).timestamp()
+    Scheduler(port, _dev(1), clock=lambda: now).tick()
     assert [r["run"] for r in port.published[-1]["queue_history"]] == [
         "r3",
         "r2",

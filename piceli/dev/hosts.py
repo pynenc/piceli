@@ -97,10 +97,7 @@ CREATED_LABEL = "piceli.io/dev-created"
 #: 0.103.0: a host's hold marker (``piceli dev hold``) and what it says.
 HOLD_LABEL = "piceli.io/dev-hold"
 HOLD_LABELS = {
-    "reason": "piceli.io/dev-hold-reason",
-    "by": "piceli.io/dev-hold-by",
-    "at": "piceli.io/dev-hold-at",
-    "until": "piceli.io/dev-hold-until",
+    field: f"{HOLD_LABEL}-{field}" for field in ("reason", "by", "at", "until")
 }
 #: 0.103.0: a ``builder serve`` build container on a docker host (its build
 #: id), next to :data:`HOST_LABEL`: a hold sees it as running work.

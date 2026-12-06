@@ -147,9 +147,10 @@ def test_a_run_job_is_isolated() -> None:
         zlib.decompress(base64.b64decode(item))
         for item in re.findall(r"_unpack\('([^']+)'\)", container["command"][3])
     ]
-    # 0.22: the shared toolchain module first, then the wrapper.
-    assert len(blobs) == 2
-    assert b"class ToolchainError" in blobs[0] and b"def main(" in blobs[1]
+    # 0.22: the shared toolchain module first, then the wrapper; 0.103.0:
+    # the published-outputs module between them.
+    assert len(blobs) == 3
+    assert b"class ToolchainError" in blobs[0] and b"def main(" in blobs[-1]
     labels = job["metadata"]["labels"]
     assert labels["piceli.io/dev-run"] == "20261008t071900-ab12"
     assert labels["piceli.io/dev-requester"] == "agent-7"
