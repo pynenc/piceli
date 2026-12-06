@@ -4,6 +4,44 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.103.0
+
+- **`piceli dev hold`: keep a build host quiet for one job.** `piceli dev
+  hold --host H --for 10m --reason R` holds a docker or native build host: no
+  new dev run starts there and `builder serve` claims no new build; what
+  already runs is not touched. It waits up to `--drain-timeout` (default 5m)
+  for that work, then says whether the host drained or what still runs.
+  With `-- CMD` the hold ends when CMD exits (the exit code is CMD's);
+  without, it stays until `--for` passes or `--release`. A hold always ends
+  by itself at `--for`, also when its client was killed. One hold per host:
+  a second is refused with `dev-host-held`, naming the holder. `piceli dev
+  hosts` shows it with the time left; `builder serve` sends it in its lease,
+  so `piceli gitops hosts` prints `HELD until T: REASON`. A held host stays
+  live, so the in-cluster fallback waits for it as for a busy host. Build
+  containers now carry the labels `piceli.io/dev-host` and
+  `piceli.io/builder-build` ({doc}`dev_builds`).
+- **Build once, promote.** `piceli dev run --publish NAME=PATH --reads PATH`
+  keeps the output of a run that passed on its docker or native build host,
+  under a key made of the tracked files under `--reads`, the command and the
+  profile. Untracked files there, or a failed run, publish nothing, and the
+  run says why. A `host-build.toml` command table with `reuse = NAME`
+  (`reads`, `reuse_command`, `reuse_profile`, `reuse_into`, `reads_context`)
+  computes the same key over its staged context and copies the stored output
+  in instead of running; a miss builds as before. The log says `reused` or
+  `built`, the step carries `reuse`, and `piceli gitops builds` shows it.
+  `reuse` without `reads` is refused when the file is read. The newest 3
+  outputs of a name stay, and the dev-cache budget evicts them with the
+  lineages ({doc}`host_builds`).
+- **Queue wait in `piceli cycle report`.** A dev run that takes a slot
+  leaves a record on its host: when it asked for a slot, when it got one and
+  `queue_wait_seconds` (native: `state_dir/queue/history.jsonl`; docker:
+  `queue-history.jsonl` in the cache volume; the newest 1000). The cluster
+  queue keeps the newest 500 in its status (`queue_history`). With
+  `--cluster` (or `PICELI_DEV_CLUSTER`), `cycle report` adds the kind
+  `dev-run`: per build host and priority the count, p50 and p90 of the wait,
+  and each run in `--json`. A host it cannot read is a note in `sources`,
+  never a failure. Runs before 0.103.0 have no record ({doc}`gitops`).
+
 ## Version 0.102.0
 
 - **`piceli gitops wait` ends on progress, not on a total time.** A slow but

@@ -129,7 +129,8 @@ unavailable at start, it tries the next one. `--host NAME` (or
 on a docker host, emulated by its engine (QEMU or Rosetta: several times
 slower than native; for Rust prefer a native run that cross-compiles with
 `cargo zigbuild`). `piceli dev hosts` shows each host: up or down and why,
-its platforms, busy slots and waiting runs.
+its platforms, busy slots and waiting runs, and (0.103.0) its hold, if
+someone holds it (see [hold a build host](#the-queue)).
 
 **Each host keeps its own queue,** so it works while the cluster (or its
 GitOps controller) is down, and every client of the host shares it: on a
@@ -282,6 +283,50 @@ your repository does not have is `dev-ref-unknown`: `git fetch` it first.
 A sibling `--source NAME=PATH` without `@REF` ships that working tree too;
 a `--source` that is the tree being run is skipped with a note (`notes`).
 
+(dev-builds-publish)=
+### Publish an output for host builds (0.103.0)
+
+A slow step, such as a browser bundle compiled for `wasm32`, often runs
+twice: once in your development run, then again in the host build that
+makes the image. A run can keep its output on the build host so that host
+build copies it instead of building it again:
+
+```sh
+piceli dev run --host builder-1 --profile wasm \
+  --publish site=target/wasm32-unknown-unknown/release/web.wasm \
+  --reads crates --reads Cargo.toml --reads Cargo.lock \
+  -- cargo build --release --target wasm32-unknown-unknown -p web
+```
+
+- `--publish NAME=PATH` (repeat for several outputs): PATH is a file or a
+  directory of the repository, or `target/...` for the run's target
+  directory (`$CARGO_TARGET_DIR`). `--reads PATH` (repeat) names what the
+  output is made from, relative to the repository root. One needs the
+  other (`dev-run-invalid`).
+- Before anything ships, the client computes the output's key: a SHA-256
+  (Secure Hash Algorithm) digest of the name, the command, the profile
+  and the content of every tracked file under the `--reads` paths. The
+  run prints the first 16 characters.
+- Only a run that **passed** keeps its output, under
+  `outputs/<name>/<key>/` in the build host's development cache. The log
+  says `published <name> (key <k>)`, or `published nothing` and why: the
+  run failed, PATH does not exist, a `--reads` path holds untracked files
+  (Git does not ignore them, but a commit would not have them) or no
+  tracked file. The result lists each one in `publish` (`name`, `key`,
+  `reads_digest`, `refused`) and `published` (`state` `published` or
+  `skipped`, `reason`).
+- The newest 3 keys of a name stay. The cache's budget evicts outputs with
+  the lineages, oldest first; the trim lists them as
+  `outputs/<name>/<key>`.
+- Outputs live on docker and native build hosts only: a run with
+  `--publish` never goes to the cluster's builder node
+  (`dev-run-invalid` when no other host can take it).
+
+A host build step declares which output it may take and how its key is
+made: see {ref}`host-builds-reuse`. Both sides compute the key the same way,
+so the step reuses the output only when the run read exactly the files the
+build stages, with the same command and profile.
+
 ## What travels: Git deltas
 
 A run ships only what the builder lacks (0.19.0), so it works over a slow
@@ -411,6 +456,57 @@ the run stops too, and its slot is free again:
   client has not beaten for 150 s, which stops its pod, and records it as
   `dev-run-client-gone`. Jobs of clients older than 0.101.0 are left as
   before.
+
+**Hold a build host** (0.103.0). `piceli dev hold` keeps a docker or native
+build host for one job, for example a benchmark that needs the whole
+machine:
+
+```sh
+# Hold mini for at most 10 minutes; wait up to 5 minutes (the default) for
+# what runs there to end.
+piceli dev hold --cluster infra.py:my_cluster --host mini --for 10m \
+  --reason "benchmark" --drain-timeout 5m
+
+# Hold it only while a command runs; the exit code is the command's.
+piceli dev hold --cluster infra.py:my_cluster --host mini --for 30m \
+  --reason "benchmark" -- ./bench.sh
+
+# End the hold now.
+piceli dev hold --cluster infra.py:my_cluster --host mini --release
+```
+
+While a host is held, no new run starts there and `builder serve` on it
+claims no new build. Runs and builds that already run are not touched:
+`dev hold` waits for them up to `--drain-timeout`, then says whether the
+host drained or what still runs (each run with its requester and priority,
+each builder build by id). A waiting run says `held by WHO until TIME:
+REASON`. There is one hold per host: a second `dev hold` is refused with
+`dev-host-held`, naming who holds it. A hold ends by itself at `--for`,
+also when the client that took it was killed. With `-- CMD`, the hold ends
+when the command exits; Ctrl-C or `SIGTERM` before `dev hold` returns
+removes it too. `piceli dev hosts` shows each hold with the time left, and
+`piceli gitops hosts` shows it for a host that runs `builder serve`.
+
+`--json` prints `piceli.dev-hold.v1`: `host`, `reason`, `by`, `at`,
+`until`, `drained`, `still_running` (and `exit_code`, `released` with a
+command). `--release --json` prints `host`, `released` and the `hold` it
+ended.
+
+On a docker host the hold is a container named `piceli-dev-HOST-hold`,
+created and never started; on a native host it is `queue/hold.json` in the
+host's `state_dir`.
+
+**Each host keeps its queue history** (0.103.0). When a run takes a slot,
+one record is kept: the run, its requester, priority and profile, when it
+asked for a slot (`queued_at`), when it got one (`started_at`) and the
+wait in between (`queue_wait_seconds`). A native host keeps them in
+`state_dir/queue/history.jsonl`; a docker host in its cache volume
+(`queue-history.jsonl`, written through the run's own container). Each
+keeps the newest 1000. The cluster queue keeps the newest 500 in its
+status (`queue_history`). Records stay after the run ends; runs from before
+0.103.0 have none. `piceli cycle report --cluster MODULE:ATTR` gives the p50
+and p90 of the wait per host and priority (*Cycle report* in
+[GitOps](gitops.md)).
 
 ## The shared cache
 
@@ -793,6 +889,9 @@ span per phase (`queue`, `sync`, `fetch`, `build`, `test`), an event
   packages in `Cargo.lock` (`hit_ratio`).
 - `log_tail`: the last 80 lines, when the command did not pass.
 - `artifacts`: the local paths of copied files.
+- `publish` and `published` (0.103.0): the outputs the run was asked to
+  keep, their keys, and which were kept; see
+  {ref}`dev-builds-publish`.
 
 Exit codes: `0` the command passed; `1` it failed, timed out, ran out of
 memory, was cancelled or the run broke; `2` refused before anything ran.
@@ -1056,6 +1155,8 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-run-invalid` | No command, a bad priority, `--cwd` or `--node` | Fix the argument |
 | `dev-host-unavailable` | No declared build host could take the run (engine down, ssh unreachable, builder cordoned); the message names each | `piceli dev hosts`; start the engine or pass `--host` |
 | `dev-host-unknown` | `--host` names an undeclared host | Use one from `piceli dev hosts` |
+| `dev-host-held` | `dev hold` found the host already held (0.103.0); the message names who holds it, until when and why | Wait (`piceli dev hosts` shows the time left), ask its holder, or `dev hold --host NAME --release` |
+| `dev-hold-invalid` | `dev hold` without `--for` or `--reason`, a bad duration, or `--release` with a command (0.103.0) | Pass `--for DURATION --reason TEXT`, or only `--release` |
 | `dev-toolchain-invalid` | The source's `rust-toolchain.toml` or a profile's pin cannot be read | Fix the file the message names |
 | `dev-toolchain-failed` | rustup (or a profile's tool) could not be installed | Check channel, targets, components or the version; runs need public HTTPS once |
 | `dev-toolchain-checksum` | A profile's toolchain download does not match its published sha256 | Run again; check the network path |

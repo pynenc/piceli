@@ -6,6 +6,9 @@ Nix release's stages), so the same record comes out wherever it is built.
 A record is bounded (:data:`MAX_PHASES` phases, short names) so it fits in
 the controller's history ConfigMap and in a train's ``run.json``.
 
+0.103.0: :func:`queue_cycle` turns a development run's queue history
+record into a ``dev-run`` cycle: how long the run waited for a slot.
+
 Importing this module is side-effect free.
 """
 
@@ -396,3 +399,35 @@ def host_cycle(
         phases=phases,
         state=attempt.get("state"),
     )
+
+
+# ------------------------------------------------------------------ dev run
+
+
+def _text(value: Any, limit: int) -> str | None:
+    return str(value)[:limit] if value else None
+
+
+def queue_cycle(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """0.103.0: a development run's queue history record (a build host's
+    or the cluster scheduler's) as a ``dev-run`` cycle: its host is the
+    target, ``queue_wait_seconds`` its wait for a slot (from ``queued_at``
+    to ``started_at`` when the record has no number). ``None`` without a
+    host or a run."""
+    host, run = record.get("host"), record.get("run")
+    if not host or not run:
+        return None
+    wait = record.get("queue_wait_seconds")
+    if not isinstance(wait, int | float) or isinstance(wait, bool) or wait < 0:
+        wait = between(record.get("queued_at"), record.get("started_at"))
+    return {
+        "target": str(host)[:MAX_NAME],
+        "kind": "dev-run",
+        "run": str(run)[:64],
+        "requester": _text(record.get("requester"), 64),
+        "priority": _text(record.get("priority"), 32) or "agent",
+        "profile": _text(record.get("profile"), MAX_NAME),
+        "queued_at": _text(record.get("queued_at"), 40),
+        "started_at": _text(record.get("started_at"), 40),
+        "queue_wait_seconds": None if wait is None else round(float(wait), 3),
+    }

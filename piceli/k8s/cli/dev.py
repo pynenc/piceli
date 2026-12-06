@@ -3,6 +3,20 @@
 Human text (the run's log, progress) goes to stderr; with ``--json`` one
 ``piceli.dev-run.v1`` object goes to stdout. Exit codes: 0 the command
 passed, 1 it failed, timed out, was cancelled or the run broke, 2 refused.
+
+0.103.0: ``piceli dev hold --host H --for 10m --reason R`` holds a docker or
+native build host (:mod:`piceli.dev.hosts`): no new run starts there, nor a
+``builder serve`` build; it waits up to ``--drain-timeout`` for what runs to
+end and says what still runs. With ``-- CMD`` it runs CMD while holding and
+ends the hold when CMD exits (its exit code is CMD's); without, the hold
+stays until ``--for`` passes or ``--release``. ``piceli dev hosts`` shows
+the hold.
+
+0.103.0: ``dev run --publish NAME=PATH --reads PATH`` keeps a passing run's
+output on its build host for host builds to reuse
+(:mod:`piceli.dev.outputs`); only docker and native build hosts keep them,
+so the cluster's builder node is never chosen for such a run
+(``dev-run-invalid`` when no other host can take it).
 """
 
 from __future__ import annotations
@@ -11,7 +25,8 @@ import getpass
 import os
 import re
 import socket
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -133,6 +148,21 @@ def run_summary(result: dict[str, Any]) -> str:
     return line
 
 
+def _publish(items: Sequence[str]) -> dict[str, str]:
+    """0.103.0: ``--publish NAME=PATH`` (repeat), each name once."""
+    from piceli.dev.model import DevError
+
+    found: dict[str, str] = {}
+    for item in items:
+        name, sep, path = item.partition("=")
+        if not sep or not name or not path:
+            raise DevError("dev-run-invalid", f"--publish {item!r}: use NAME=PATH")
+        if name in found:
+            raise DevError("dev-run-invalid", f"--publish {name}: given twice")
+        found[name] = path
+    return found
+
+
 def _run_env(items: Sequence[str]) -> dict[str, str]:
     """``--env NAME=VALUE`` or ``--env NAME`` (its value in this shell)."""
     from piceli.dev.model import DevError
@@ -250,6 +280,23 @@ def run(
             "for this run (repeat; not for secrets: the run's Job shows it)",
         ),
     ] = None,
+    publish: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--publish",
+            help="NAME=PATH: when the run passes, keep PATH (in the repository, "
+            "or target/... in the target dir) on the build host for host builds "
+            "to reuse (repeat; needs --reads; 0.103.0)",
+        ),
+    ] = None,
+    reads: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--reads",
+            help="A path of the repository the published outputs are made from "
+            "(repeat; their tracked files make the outputs' key; 0.103.0)",
+        ),
+    ] = None,
     queue_timeout: Annotated[
         int, typer.Option("--queue-timeout", help="Seconds to wait for a slot", min=1)
     ] = 3600,
@@ -313,10 +360,20 @@ def run(
             unschedulable_timeout=float(unschedulable_seconds),
             keep=keep,
             env=_run_env(env or ()),
+            publish=_publish(publish or ()),
+            reads=list(reads or ()),
         )
     except DevError as error:
         reject(error.code, str(error))
     dev = declared.dev
+    hosts_keep = dev is not None and any(h.kind != "cluster" for h in dev.hosts)
+    if request.publish and not hosts_keep:
+        # 0.103.0: outputs live on build hosts, never on the cluster's node.
+        reject(
+            "dev-run-invalid",
+            "--publish: outputs live on docker or native build hosts; "
+            "this cluster declares none",
+        )
     if dev is None:
         # No local declaration: the cluster's installed one, on its builder
         # node only (as before 0.20).
@@ -373,6 +430,15 @@ def run(
         )
     except DevError as error:
         reject(error.code, str(error))
+    if request.publish:
+        # 0.103.0: only build hosts keep published outputs.
+        states = [state for state in states if state.host.kind != "cluster"]
+        if not states:
+            reject(
+                "dev-run-invalid",
+                "--publish: outputs live on docker or native build hosts; "
+                "none of them can take this run",
+            )
     for skipped in probed:
         if skipped.up and skipped.quarantined is not None:
             say(
@@ -667,7 +733,7 @@ def hosts(
     as_json: JsonOption = False,
 ) -> None:
     """Each declared build host: up or down (why), platforms, slots, runs and
-    queue; a docker or native host's cache and lineages."""
+    queue; a docker or native host's cache and lineages (0.103.0: its hold)."""
     import time
 
     from piceli.dev.hosts import host_cache, probe
@@ -701,6 +767,15 @@ def hosts(
             + ("" if state.host.runs else "; publishes Nix releases only (runs=False)")
         )
         health = state.health or {}
+        held = state.hold
+        if held is not None:  # 0.103.0
+            until = _hold_epoch(held.get("until"))
+            say(
+                f"{'':<12} HELD by {held.get('by')} until {held.get('until')}"
+                + (f" ({_span(until - time.time())} left)" if until else "")
+                + f": {held.get('reason')} (piceli dev hold --host "
+                f"{state.host.name} --release ends it)"
+            )
         if state.quarantined is not None:
             say(
                 f"{'':<12} QUARANTINED: {state.quarantined} "
@@ -785,6 +860,231 @@ def release_host(
                 "was_quarantined": before is not None,
             }
         )
+
+
+def _hold_epoch(text: Any) -> float | None:
+    from piceli.dev.hosts import _epoch
+
+    return _epoch(text)
+
+
+def _host_queue(chosen: Any) -> Any:
+    """0.103.0: a docker or native host's queue."""
+    from piceli.dev.hosts import ContainerCli, DockerQueue, FileQueue
+
+    if chosen.kind == "docker":
+        return DockerQueue(ContainerCli(chosen))
+    root = Path(
+        chosen.state_dir or Path.home() / ".cache" / "piceli" / "dev" / chosen.name
+    ).expanduser()
+    return FileQueue(root / "queue")
+
+
+def _let_go(queue: Any, record: Any, host: str) -> bool:
+    """0.103.0: end this command's own hold (one taken since by someone else
+    stays); said, also when the host cannot be reached (it then ends at
+    its ``until``)."""
+    from piceli.dev.model import DevError
+
+    try:
+        released = bool(queue.release_hold(only=record))
+    except DevError as error:
+        say(
+            f"build host {host}: the hold could not be removed ({error}); it ends "
+            f"at {record['until']}"
+        )
+        return False
+    if released:
+        say(f"build host {host}: the hold is released")
+    return released
+
+
+@contextmanager
+def _terminate_as_interrupt() -> Iterator[None]:
+    """0.103.0: SIGTERM stops ``dev hold`` as Ctrl-C does (its hold is
+    removed); signals are left alone outside the main thread."""
+    import signal
+
+    def interrupt(*_args: Any) -> None:
+        raise KeyboardInterrupt
+
+    try:
+        previous = signal.signal(signal.SIGTERM, interrupt)
+    except ValueError:  # not the main thread
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@app.command("hold")
+def hold(
+    cluster: ClusterOption,
+    host: Annotated[
+        str,
+        typer.Option("--host", help="The declared docker or native build host"),
+    ],
+    command: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="A command to run while holding, after --; the hold ends when "
+            "it exits (with --json its stdout goes to stderr)",
+            show_default=False,
+        ),
+    ] = None,
+    for_: Annotated[
+        str | None,
+        typer.Option(
+            "--for",
+            help="How long the hold lasts at most (60, 30s, 10m, 1h); it ends by "
+            "itself then, also when this command was killed",
+        ),
+    ] = None,
+    reason: Annotated[
+        str | None,
+        typer.Option("--reason", help="Why (shown to everyone who waits)"),
+    ] = None,
+    drain_timeout: Annotated[
+        str,
+        typer.Option(
+            "--drain-timeout",
+            help="Wait at most this long for the runs and builds already "
+            "running to end (0: do not wait)",
+        ),
+    ] = "5m",
+    requester: Annotated[
+        str | None,
+        typer.Option(
+            "--requester",
+            help="Who holds it (default PICELI_DEV_REQUESTER or user-host)",
+        ),
+    ] = None,
+    release: Annotated[
+        bool,
+        typer.Option("--release", help="End the host's hold now, whoever took it"),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Hold a build host (0.103.0): no new dev run or builder build starts
+    there; wait for the running ones to end; with -- CMD run it while holding."""
+    import shlex
+    import subprocess
+
+    from piceli.dev import hosts as dev_hosts
+    from piceli.dev.model import DevError, parse_seconds
+
+    declared = load_cluster(cluster)
+    dev = declared.dev
+    chosen = dev.host(host) if dev is not None else None
+    if dev is None or chosen is None:
+        reject("dev-host-unknown", f"no build host {host!r} is declared")
+    if chosen.kind == "cluster":
+        reject(
+            "dev-host-unknown",
+            f"{host} is the cluster's builder node: only a docker or native "
+            "build host can be held",
+        )
+    queue = _host_queue(chosen)
+    if release:
+        if command:
+            reject("dev-hold-invalid", "--release runs no command")
+        try:
+            found = queue.hold()
+            released = queue.release_hold()
+        except DevError as error:
+            reject(error.code, str(error))
+        say(
+            f"build host {host}: hold released ({dev_hosts.hold_text(found)})"
+            if released and found is not None
+            else f"build host {host}: not held"
+        )
+        if as_json:
+            emit_json(
+                {
+                    "schema": dev_hosts.HOLD_SCHEMA,
+                    "host": host,
+                    "released": released and found is not None,
+                    "hold": found,
+                }
+            )
+        return
+    if not for_ or not reason or not reason.strip():
+        reject("dev-hold-invalid", "a hold needs --for DURATION and --reason TEXT")
+    try:
+        seconds = parse_seconds(for_)
+        drain_seconds = parse_seconds(drain_timeout)
+    except Exception as error:
+        reject("dev-hold-invalid", str(error))
+    if seconds <= 0:
+        reject("dev-hold-invalid", "--for must be longer than 0 seconds")
+    record = dev_hosts.hold_record(
+        chosen.name, reason, requester_label(requester), seconds
+    )
+    try:
+        taken = queue.take_hold(record, chosen.image or dev.image)
+        current = None if taken else queue.hold()
+    except DevError as error:
+        reject(error.code, str(error))
+    if not taken:
+        reject(
+            "dev-host-held",
+            f"build host {host} is "
+            + (dev_hosts.hold_text(current) if current else "held by someone else"),
+            hold=current,
+        )
+    say(f"build host {host}: {dev_hosts.hold_text(record)}")
+    code: int | None = None
+    try:
+        with _terminate_as_interrupt():
+            still = dev_hosts.drain(
+                queue,
+                timeout=float(drain_seconds),
+                on_wait=lambda line: say(f"build host {host}: {line}"),
+            )
+            say(
+                f"build host {host}: drained: nothing runs"
+                if not still
+                else f"build host {host}: not drained after {drain_seconds}s; "
+                f"still running: {dev_hosts.describe_running(still)}"
+            )
+            result: dict[str, Any] = {
+                "schema": dev_hosts.HOLD_SCHEMA,
+                **{key: record[key] for key in ("host", "reason", "by", "at", "until")},
+                "drained": not still,
+                "still_running": still,
+            }
+            if command:
+                say(f"build host {host}: running {shlex.join(command)} while held")
+                try:
+                    # With --json, stdout is the result's: CMD's goes to stderr.
+                    done = subprocess.run(
+                        command, check=False, stdout=2 if as_json else None
+                    )
+                    code = done.returncode
+                except OSError as error:
+                    say(f"build host {host}: {command[0]} did not start ({error})")
+                    code = 127
+    except KeyboardInterrupt:
+        _let_go(queue, record, host)
+        say(f"build host {host}: interrupted")
+        raise typer.Exit(EXIT_FAILED) from None
+    except DevError as error:  # the host stopped answering: no hold left behind
+        _let_go(queue, record, host)
+        reject(error.code, str(error))
+    if command:
+        say(f"build host {host}: {command[0]} exited {code}")
+        result |= {"exit_code": code, "released": _let_go(queue, record, host)}
+    else:
+        say(
+            f"build host {host}: held until {record['until']} (piceli dev hold "
+            f"--host {host} --release ends it sooner)"
+        )
+    if as_json:
+        emit_json(result)
+    if code:
+        raise typer.Exit(code)
 
 
 @app.command("status")

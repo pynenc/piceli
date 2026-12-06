@@ -36,6 +36,17 @@ running run whose client beats while it runs
 :data:`CLIENT_GONE_SECONDS` is ended (its Job deleted) and recorded as
 cancelled (``dev-run-client-gone``).
 
+0.103.0: :func:`admit` starts nothing on a held build host (``held``,
+``piceli dev hold``); :func:`waiting_for` then says who holds it, until when
+and why. The cluster's own queue has no hold.
+
+0.103.0: each run the scheduler starts gets a queue history record (run,
+host, requester, priority, profile, ``queued_at`` its Job's creation,
+``started_at`` the tick that un-suspended it, ``queue_wait_seconds``); the
+status keeps the newest :data:`MAX_QUEUE_HISTORY` in ``queue_history`` and
+a restarted scheduler starts from them. ``piceli cycle report`` reads them,
+as it reads the docker and native hosts' own (:mod:`piceli.dev.hosts`).
+
 0.53.0: the status's ``cache`` carries ``lineages``, each lineage as the
 last finished run's end-of-run trim saw it (``at`` is its time).
 
@@ -70,6 +81,8 @@ MAX_RECENT = 50
 #: ``recent`` (at most :data:`MAX_FAILED`, so the ConfigMap stays small).
 FAILED_SECONDS = 7 * 24 * 3600
 MAX_FAILED = 60
+#: 0.103.0: queue history records the status keeps (the newest).
+MAX_QUEUE_HISTORY = 500
 #: Log lines a finished run that did not pass keeps in the status.
 RECORDED_TAIL = 30
 #: A scheduler silent for longer is not alive: clients start runs at once.
@@ -165,10 +178,17 @@ def admit(
     ordered: Iterable[Mapping[str, Any]],
     running: Iterable[Mapping[str, Any]],
     free: int,
+    *,
+    held: Mapping[str, Any] | None = None,
 ) -> list[Mapping[str, Any]]:
     """0.101.0: the queued runs (in :func:`order`) that start in ``free``
     slots now. While a ``round`` run is running, or one starts here, only
-    ``round`` runs start: ``agent`` and ``normal`` runs wait."""
+    ``round`` runs start: ``agent`` and ``normal`` runs wait.
+
+    0.103.0: while ``held`` (a build host's hold, ``piceli dev hold``) none
+    starts; running runs are not touched."""
+    if held is not None:
+        return []
     protected = round_running(running)
     picked: list[Mapping[str, Any]] = []
     for job in ordered:
@@ -219,7 +239,8 @@ def waiting_for(
     round_running: bool = False,
 ) -> str:
     """0.54.0: why a queued run has not started, in one line (0.101.0: a
-    ``round`` run running holds back ``agent`` and ``normal`` runs)."""
+    ``round`` run running holds back ``agent`` and ``normal`` runs; 0.103.0:
+    ``held`` is also a build host's hold, its ``message`` the holder)."""
     if held is not None:
         return str(held.get("message") or held.get("cause"))
     if round_running and priority != "round":
@@ -304,6 +325,10 @@ class Scheduler:
         self.node_pressure: dict[str, Any] | None = None
         self._held: dict[str, Any] | None = None
         self._restored = False
+        #: 0.103.0: the runs this scheduler started, newest first.
+        self.queue_history: collections.deque[dict[str, Any]] = collections.deque(
+            maxlen=MAX_QUEUE_HISTORY
+        )
 
     def record(self, entry: dict[str, Any]) -> None:
         cache = dict(entry.get("cache") or {})
@@ -402,6 +427,32 @@ class Scheduler:
                 for item in list(status.get("failed") or ())[:MAX_FAILED]
                 if isinstance(item, dict)
             ]
+        if not self.queue_history:  # 0.103.0
+            kept = list(status.get("queue_history") or ())[:MAX_QUEUE_HISTORY]
+            for item in reversed(kept):
+                if isinstance(item, dict):
+                    self.queue_history.appendleft(dict(item))
+
+    def _record_start(self, job: Mapping[str, Any], now: float) -> None:
+        """0.103.0: the queue history record of a run this tick starts: from
+        its Job's creation (the admission request) to now."""
+        labels = _labels(job)
+        created = _created(job) or None
+        queued = _seconds(created)
+        self.queue_history.appendleft(
+            {
+                "run": labels.get(RUN_LABEL),
+                "host": self.dev.node or "cluster",
+                "requester": labels.get(REQUESTER_LABEL),
+                "priority": labels.get(PRIORITY_LABEL, "agent"),
+                "profile": labels.get(PROFILE_LABEL),
+                "queued_at": created,
+                "started_at": _iso(now),
+                "queue_wait_seconds": None
+                if queued is None
+                else round(max(0.0, now - queued), 3),
+            }
+        )
 
     def _published_failed(self) -> list[dict[str, Any]]:
         self._trim_failed()
@@ -536,6 +587,7 @@ class Scheduler:
         self._held = held
         for job in admit(waiting, running, free):
             self.port.unsuspend(run_of(job))
+            self._record_start(job, now)  # 0.103.0
             job["spec"]["suspend"] = False
             running.append(job)
             self.say(f"dev run {run_of(job)}: started")
@@ -566,6 +618,12 @@ class Scheduler:
             ],
             "recent": list(self.recent),
             **({"failed": failed} if (failed := self._published_failed()) else {}),
+            # 0.103.0: when each started run asked for a slot and took one.
+            **(
+                {"queue_history": list(self.queue_history)}
+                if self.queue_history
+                else {}
+            ),
             "cache": dict(self.cache),
             # 0.35.0: the node is under disk pressure (runs cannot start).
             **(

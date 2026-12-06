@@ -6351,6 +6351,22 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "dev",
     ),
     _E(
+        "dev-host-held",
+        "The build host is already held",
+        "`piceli dev hold` (0.103.0) found the host held by someone else (one hold per host). The message and the rejection's `hold` say who holds it, until when and why.",
+        "Wait until the hold ends (`piceli dev hosts` shows the time left), ask its holder, or end it with `piceli dev hold --host NAME --release`.",
+        True,
+        "dev",
+    ),
+    _E(
+        "dev-hold-invalid",
+        "Hold refused",
+        "`piceli dev hold` (0.103.0) took no hold: `--for` or `--reason` is missing, a duration is not seconds or 30s, 5m, 1h, `--for` is 0, or `--release` came with a command.",
+        'Pass `--for DURATION --reason TEXT` (for example `--for 10m --reason "benchmark"`), or only `--release`.',
+        False,
+        "dev",
+    ),
+    _E(
         "dev-host-unknown",
         "No such build host",
         "`--host` names a host `DevBuilds(hosts=[...])` does not declare (0.20.0).",

@@ -664,3 +664,89 @@ def test_gitops_hosts_says_why_the_fallback_does_not_wait_for_a_host(
     assert shown["builder-2"]["state"] == "never-seen"
     (line,) = [item for item in result.stderr.splitlines() if "STALE" in item]
     assert line.startswith("builder-1 ") and "taken for gone" in line
+
+
+# ------------------------------------------- 6. a held host (0.103.0)
+
+
+def test_a_held_host_claims_nothing_and_tells_the_controller_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``piceli dev hold`` on builder-1: its builder serve claims nothing and
+    says why; its next lease carries the hold at once (not after
+    LEASE_SECONDS), the controller keeps it, gitops hosts prints it and the
+    fallback still waits for the host. Released, it claims again."""
+    import json
+
+    from typer.testing import CliRunner
+
+    from piceli.infra.remote_builds import _iso
+    from piceli.k8s.cli import app as cli
+
+    world = _world(tmp_path, monkeypatch, hosts=("builder-1",), host_wait="30m")
+    controller, channel = world["controller"], world["channel"]
+    ports, clock = world["ports"], world["clock"]
+    hold: dict[str, Any] = {}
+    worker = _serve(world, tmp_path, "builder-1", read_hold=lambda: hold or None)
+    controller.poll_once()
+    assert worker.pick() is not None  # not held: it would claim
+
+    # A lease without a hold first (the host is idle and live).
+    assert worker.renew_lease() is True
+    controller.poll_once()
+    hold.update(
+        by="agent-1",
+        reason="benchmark",
+        at=_iso(clock["now"]),
+        until=_iso(clock["now"] + 600),
+    )
+    assert worker.once() is None  # held: no claim
+    assert any("is held by agent-1 until" in line for line in worker.said)
+    (lease,) = [
+        body
+        for body in channel.requests().values()
+        if body["kind"] == "build-host-lease"
+    ]
+    assert lease["hold"]["reason"] == "benchmark"  # sent at once
+    status = controller.poll_once()
+    seen = status["controller"]["build_hosts"]["builder-1"]
+    assert seen["hold"]["until"] == hold["until"]
+
+    result = CliRunner().invoke(
+        cli, ["gitops", "hosts", "--state-dir", str(tmp_path / "state"), "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    shown = json.loads(result.stdout)["liveness"]["builder-1"]
+    assert shown["state"] == "held" and shown["waits"] is True
+    assert shown["hold"]["reason"] == "benchmark"
+    (line,) = [item for item in result.stderr.splitlines() if "HELD" in item]
+    assert line.startswith("builder-1 ")
+    assert f"HELD until {hold['until']}: benchmark" in line
+
+    # The hold ends: the next lease says so at once, and the host claims.
+    hold.clear()
+    assert worker.pick() is not None
+    assert any("no longer held" in line for line in worker.said)
+    assert worker.renew_lease() is True
+    status = controller.poll_once()
+    assert "hold" not in status["controller"]["build_hosts"]["builder-1"]
+    assert ports.builder.built == []
+
+
+def test_a_build_container_is_labelled_with_its_host_and_build() -> None:
+    from piceli.infra.builder_serve import docker_container
+
+    calls: list[list[str]] = []
+
+    class Cli:
+        def argv(self, *args: str) -> list[str]:
+            calls.append(list(args))
+            return ["true"]
+
+    docker_container(Cli(), "builder:1")(["build"], {}, Path("/tmp/out"), print)
+    docker_container(
+        Cli(), "builder:1", dev_host="builder-1", build_id=lambda: "c" * 20
+    )(["build"], {}, Path("/tmp/out"), print)
+    assert not any(item.startswith("piceli.io/") for item in calls[0])
+    assert "piceli.io/dev-host=builder-1" in calls[1]
+    assert f"piceli.io/builder-build={'c' * 20}" in calls[1]

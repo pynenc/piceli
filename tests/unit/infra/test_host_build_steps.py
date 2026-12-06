@@ -171,6 +171,28 @@ def test_gitops_builds_shows_the_wall_time_of_overlapping_commands() -> None:
     assert _commands_line(sequential) == "; 2 command(s) in 32s"
 
 
+def test_a_steps_reuse_is_kept_and_shown() -> None:
+    """0.103.0: whether a stored development output replaced the command."""
+    from piceli.k8s.cli.gitops import _commands_line
+
+    reused = {"name": "site", "key": "a" * 64, "outcome": "reused"}
+    steps = [
+        {**STEPS[0], "exit_code": None, "reuse": reused},
+        {**STEPS[1], "reuse": {**reused, "name": "api", "outcome": "built"}},
+        {**STEPS[0], "kind": "shared-2", "reuse": {**reused, "outcome": "maybe"}},
+        {**STEPS[0], "kind": "shared-3", "reuse": {**reused, "key": "short"}},
+    ]
+    found = remote_builds.host_steps(steps)
+    assert [item.get("reuse") for item in found] == [
+        reused,
+        {**reused, "name": "api", "outcome": "built"},
+        None,  # an invalid reuse is dropped, the step kept
+        None,
+    ]
+    assert "exit_code" not in found[0]
+    assert _commands_line(found[:2]) == "; 2 command(s) in 32s; reused site, built api"
+
+
 # ------------------------------------------------------------ builder serve
 
 

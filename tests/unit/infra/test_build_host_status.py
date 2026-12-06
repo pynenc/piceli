@@ -160,3 +160,37 @@ def test_an_idle_host_is_idle() -> None:
 def test_no_status_lists_the_declared_hosts_as_never_seen() -> None:
     document = build_host_status.view(None, ["builder-1"])
     assert document["never_seen"] == ["builder-1"]
+
+
+def test_a_held_host_is_held_until_its_hold_ends() -> None:
+    """0.103.0: a lease's hold (piceli dev hold) is kept per host; liveness
+    says ``held`` (the fallback waits for it) with the hold, and the host is
+    itself again once the hold's time passed or a lease without it came."""
+    from piceli.infra import remote_builds
+    from piceli.infra.build_host_status import liveness
+    from piceli.infra.remote_builds import _iso
+
+    now = 1_000_000.0
+    hold = {
+        "by": "agent-1",
+        "reason": "benchmark",
+        "at": _iso(now),
+        "until": _iso(now + 300),
+    }
+    state: dict[str, Any] = {}
+    lease = {"host": "builder-1", "version": "0.2.0", "hold": hold}
+    remote_builds.seen(state, "build-host-lease", lease, now, ok=True)
+    assert state[remote_builds.HOSTS_KEY]["builder-1"]["hold"] == hold
+    controller = {
+        "build_hosts": remote_builds.public_hosts(state),
+        "last_poll": _iso(now + 60),
+    }
+    (item,) = liveness(controller).values()
+    assert (item["state"], item["waits"], item["hold"]) == ("held", True, hold)
+    # Past its until: no hold, the host is live again.
+    later = liveness(controller, now + 301)["builder-1"]
+    assert later["state"] == "live" and "hold" not in later
+    # A lease without the hold ends the record.
+    plain = {"host": "builder-1", "version": "0.2.0"}
+    remote_builds.seen(state, "build-host-lease", plain, now + 120, ok=True)
+    assert "hold" not in state[remote_builds.HOSTS_KEY]["builder-1"]

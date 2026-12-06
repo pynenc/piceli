@@ -1875,6 +1875,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
                 "the controller's status and history",
                 "local train run records",
                 "host switches piceli host wait kept",
+                "with --cluster: the dev scheduler's status and each docker or "
+                "native build host's queue history",
             ),
             cluster="reads",
             contract="conforms",
@@ -1883,7 +1885,10 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "--markdown prints a Markdown table on stdout instead; --since "
             "(24h, 7d or an ISO time) and --target filter it "
             "(cycle-options-invalid). Without --kubeconfig/--context or "
-            "--state-dir the controller is not read.",
+            "--state-dir the controller is not read. 0.103.0: --cluster (or "
+            "PICELI_DEV_CLUSTER) adds the dev-run kind, the queue wait of "
+            "development runs per build host and priority; an unreachable "
+            "host is noted in sources.",
         ),
         "gitops history": _C(
             "List each environment's deploy runs from the controller's "
@@ -1966,7 +1971,9 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "0.75.0: also each source block (controller.source_quarantine, with "
             "its end) and container-engine backoff or block "
             "(controller.engine_backoff), with reason, cause and times; --json "
-            "adds source_quarantine and engine_backoff.",
+            "adds source_quarantine and engine_backoff. 0.103.0: a host held "
+            "with piceli dev hold (from its lease) shows HELD until T: REASON; "
+            "liveness carries its hold and the state held.",
         ),
         "gitops alarms": _C(
             "Show the GitOps controller's alarms (failed or waiting "
@@ -2424,7 +2431,34 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             exit_codes=(0, 2),
             notes="0.20.0. Read-only. A docker host is asked with its CLI "
             "(`info`, `ps`, `volume ls`), locally or over its ssh:// context. "
-            "0.22.0: each host's health events and quarantine (health).",
+            "0.22.0: each host's health events and quarantine (health). "
+            "0.103.0: its hold (queue.hold: reason, who, until), removed "
+            "when expired.",
+        ),
+        "dev hold": _C(
+            "Hold a docker or native build host: no new dev run or builder serve "
+            "build starts there until the hold ends; wait for the running ones "
+            "to end; optionally run a command while holding.",
+            reads=(
+                "MODULE:ATTR (piceli.infra.Cluster with dev=)",
+                "the host's queue (its container engine on a docker host, the "
+                "queue files in a native host's state_dir)",
+            ),
+            writes=(
+                "the host's hold marker (a created, never started container "
+                "piceli-dev-HOST-hold on a docker host; queue/hold.json in a "
+                "native host's state_dir)",
+            ),
+            safe_to_retry=False,
+            contract="conforms",
+            exit_codes=(0, 1, 2),
+            notes="0.103.0. Never contacts the cluster. One hold per host: a "
+            "second is refused with dev-host-held. A hold ends by itself at "
+            "--for. With -- CMD the hold ends when CMD exits and the exit code "
+            "is CMD's; without, it stays until --for or --release. Ctrl-C or "
+            "SIGTERM before it returns removes the hold. --json prints "
+            "piceli.dev-hold.v1 (host, reason, by, at, until, drained, "
+            "still_running; exit_code and released with CMD).",
         ),
         "dev release-host": _C(
             "Clear a docker or native build host's health events: it is no "

@@ -8,6 +8,13 @@ Sources: the GitOps controller's history (with ``--kubeconfig`` and
 ``--context``, or a local ``--state-dir``; nothing from a cluster without
 them), the local train run records and the host switches ``piceli host
 wait`` kept. Read-only. Importing this module is side-effect free.
+
+0.103.0: with ``--cluster`` (or ``PICELI_DEV_CLUSTER``, as for ``piceli
+dev``), also the queue wait of development runs (kind ``dev-run``, per
+build host and priority): the cluster scheduler's ``queue_history`` (its
+status, through the cluster's credential profile) and each declared docker
+or native host's queue history. A source that cannot be read is noted in
+``sources``, never a failure.
 """
 
 from __future__ import annotations
@@ -19,6 +26,8 @@ from typing import Annotated, Any
 import typer
 
 from piceli.cli_contract import emit_json, reject, say
+from piceli.k8s.cli.cluster import load_cluster
+from piceli.k8s.cli.dev import AllowExecOption, ExecSha256Option
 from piceli.k8s.cli.gitops import (
     ContextOption,
     KubeconfigOption,
@@ -77,6 +86,69 @@ def _controller(
     return status, history, True
 
 
+def _dev_status(declared: Any, transport: str, policy: Any) -> dict[str, Any] | None:
+    """0.103.0: the cluster scheduler's published status (``None``: none),
+    through the cluster's credential profile."""
+    from piceli.dev.cluster import DevCluster
+    from piceli.gitops.install import Api
+    from piceli.k8s.ops.provider_factory import api_client_from_kubeconfig
+    from piceli.profiles import override, resolve
+
+    found = resolve(override() or declared.credentials)
+    client = api_client_from_kubeconfig(
+        found.kubeconfig.absolute(), found.context, transport=transport,  # type: ignore[arg-type]
+        exec_policy=policy,
+    )  # fmt: skip
+    return DevCluster(Api(client)).status()
+
+
+def _dev_runs(
+    cluster: str | None, transport: str, allow_exec: bool, exec_sha256: str | None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """0.103.0: the queue history records of the declared cluster's dev
+    runs, and what the sources say (nothing without ``--cluster``)."""
+    if not cluster:
+        return [], {}
+    from piceli.dev.hosts import read_history
+    from piceli.dev.model import DevError
+    from piceli.k8s.cli.cluster import exec_policy
+
+    declared = load_cluster(cluster)
+    dev = declared.dev
+    if dev is None:
+        return [], {"dev_runs": f"not read ({declared.name} declares no DevBuilds)"}
+    found: list[dict[str, Any]] = []
+    sources: dict[str, Any] = {}
+    if dev.node is not None:
+        policy = exec_policy(allow_exec, exec_sha256)  # a bad pin is refused
+        try:
+            status = _dev_status(declared, transport, policy) or {}
+        except Exception as error:  # a read, never a reason to fail the report
+            sources["dev_scheduler"] = f"unreachable ({type(error).__name__})"
+        else:
+            kept = [
+                item
+                for item in status.get("queue_history") or ()
+                if isinstance(item, dict)
+            ]
+            found.extend(kept)
+            sources["dev_scheduler"] = len(kept)
+    hosts: dict[str, Any] = {}
+    for host in dev.hosts:
+        if host.kind not in {"docker", "native"}:
+            continue
+        try:
+            records = read_history(host, dev)
+        except (DevError, OSError) as error:
+            hosts[host.name] = f"unreachable: {error}"
+            continue
+        found.extend(records)
+        hosts[host.name] = len(records)
+    if hosts:
+        sources["dev_hosts"] = hosts
+    return found, sources
+
+
 @app.command("report")
 def report(
     since: Annotated[
@@ -113,9 +185,22 @@ def report(
     namespace: NamespaceOption = "piceli-system",
     state_dir: StateDirOption = None,
     transport: TransportOption = "https",
+    cluster: Annotated[
+        str | None,
+        typer.Option(
+            "--cluster",
+            envvar="PICELI_DEV_CLUSTER",
+            help="MODULE:ATTR of the piceli.infra.Cluster with dev=DevBuilds(...) "
+            "(or PICELI_DEV_CLUSTER): also the queue wait of its dev runs",
+            show_default=False,
+        ),
+    ] = None,
+    allow_exec: AllowExecOption = False,
+    exec_sha256: ExecSha256Option = None,
 ) -> None:
     """Push to running and checked per target: p50, p90, count, slowest phase
-    and slowest cycle, from the controller's history and local records."""
+    and slowest cycle, from the controller's history and local records; with
+    --cluster, the queue wait of its dev runs per build host and priority."""
     from piceli.cycle import local
     from piceli.cycle import report as cycles
 
@@ -133,8 +218,15 @@ def report(
     )
     trains = _trains(train_state)
     hosts = local.read_hosts()
+    dev_runs, dev_sources = _dev_runs(cluster, transport, allow_exec, exec_sha256)
     document = cycles.report(
-        cycles.collect(history=history, status=status, trains=trains, hosts=hosts),
+        cycles.collect(
+            history=history,
+            status=status,
+            trains=trains,
+            hosts=hosts,
+            dev_runs=dev_runs,
+        ),
         now=now,
         since=cutoff,
         target=target,
@@ -142,6 +234,7 @@ def report(
             "controller": controller,
             "train_runs": len(trains),
             "host_switches": len(hosts),
+            **dev_sources,
         },
     )
     if as_markdown:

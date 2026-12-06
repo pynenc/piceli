@@ -58,7 +58,9 @@ each command's seconds as its build container's receipt lists them (a
 The controller keeps the valid ones (:func:`host_steps`) where an
 in-cluster build's go, so ``piceli gitops builds`` shows them for every
 build. A builder before 0.76.0 sends none: the build is recorded without
-steps. A controller before 0.76.0 ignores the field.
+steps. A controller before 0.76.0 ignores the field. 0.103.0: a step keeps
+its ``reuse`` (a stored development output that replaced the command, or
+``built`` when none was stored), so ``piceli gitops builds`` shows it.
 
 0.71.0: the fallback no longer waits ``host_wait`` for hosts that cannot
 build. At once when no declared host may take the build, also without a
@@ -122,6 +124,12 @@ the change key the controller computed itself**; the controller checks the
 digest is still in its registry, then records the image as its own build,
 with the train's provenance. A build is never asked for then: no host wait,
 no Job. An offer under any other key is never used.
+
+0.103.0: a build host held with ``piceli dev hold`` says so in its lease
+(``hold``: who, why, until; kept as ``controller.build_hosts[host].hold``).
+A held host still renews its lease, so it stays live: the fallback
+waits for it as for a busy host (a hold is minutes, a cold in-cluster
+build is slower); a lease without ``hold``, or a claim, ends the record.
 
 Importing this module is side-effect free.
 """
@@ -225,7 +233,10 @@ def host_steps(value: Any) -> list[dict[str, Any]]:
     (a finite number from 0 to a week). A step with a field of another
     type, a text too long, no ``kind`` or no ``seconds`` is dropped;
     anything else of it is ignored. 0.78.0: ``start_seconds`` (when the
-    step started, from the build's start; same bounds) is kept when valid."""
+    step started, from the build's start; same bounds) is kept when valid.
+    0.103.0: so is ``reuse`` (``name``, a 64-hex ``key``, ``outcome``
+    ``reused`` or ``built``: whether a stored development output replaced
+    the command)."""
     import math
 
     if not isinstance(value, list):
@@ -268,10 +279,33 @@ def host_steps(value: Any) -> list[dict[str, Any]]:
                 and 0 <= start <= _MAX_STEP_SECONDS
             ):
                 step["start_seconds"] = round(float(start), 3)
+            reuse = _step_reuse(item.get("reuse"))
+            if reuse is not None:
+                step["reuse"] = reuse
             found.append(step)
             if len(found) == MAX_STEPS:
                 break
     return found
+
+
+_REUSE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+_REUSE_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def _step_reuse(value: Any) -> dict[str, str] | None:
+    """0.103.0: a step's valid ``reuse`` (``None``: none, or invalid)."""
+    if not isinstance(value, Mapping):
+        return None
+    name, key, outcome = value.get("name"), value.get("key"), value.get("outcome")
+    if (
+        isinstance(name, str)
+        and _REUSE_NAME.fullmatch(name)
+        and isinstance(key, str)
+        and _REUSE_KEY.fullmatch(key)
+        and outcome in ("reused", "built")
+    ):
+        return {"name": name, "key": key, "outcome": str(outcome)}
+    return None
 
 
 #: The registry domain of images imported into the nodes: ``.invalid``
@@ -876,7 +910,8 @@ class HostBuilds:
     def _live(self, host: str, now: float) -> bool:
         """0.71.0: whether the controller heard from ``host`` (a claim, a
         report, a standby; 0.89.0: the lease an idle host renews) within
-        :data:`CLAIM_STALE_SECONDS`, or it stands by now."""
+        :data:`CLAIM_STALE_SECONDS`, or it stands by now. 0.103.0: a host
+        held by ``piceli dev hold`` renews its lease, so it stays live."""
         seen = (self.state.get(HOSTS_KEY) or {}).get(host) or {}
         if now - float(seen.get("seen_epoch") or 0) < CLAIM_STALE_SECONDS:
             return True
@@ -1460,7 +1495,9 @@ def seen(
     controller took it) also the build it names and the outcome. A refused
     claim is a sighting, never a build of its own. 0.89.0: so is the lease
     an idle host renews (``build-host-lease``); a request on another
-    version than the one it was upgrading from ends ``upgrading``."""
+    version than the one it was upgrading from ends ``upgrading``.
+    0.103.0: a lease's ``hold`` is kept as the host's ``hold`` (a lease
+    without one, or a claim, ends it)."""
     host = str(body.get("host") or "")[:64]
     if not host or kind not in (
         *_OUTCOMES, "build-progress", "build-standby", "build-host-version",
@@ -1478,6 +1515,17 @@ def seen(
         ):
             entry.pop("upgrading")  # 0.89.0: it restarted on another version
     entry.update(seen_at=_iso(now), seen_epoch=now, seen=kind)
+    if kind == "build-host-lease":
+        # 0.103.0: the host's hold (piceli dev hold) while it is held.
+        hold = body.get("hold")
+        if isinstance(hold, Mapping) and _epoch(hold.get("until")) is not None:
+            entry["hold"] = {
+                key: str(hold.get(key) or "")[:size] for key, size in _HOLD_FIELDS
+            }
+        else:
+            entry.pop("hold", None)
+    elif kind == "build-claim" and ok:
+        entry.pop("hold", None)  # 0.103.0: it claims, so it is not held
     outcome = _OUTCOMES.get(kind)
     if ok and outcome is not None:
         build = str(body.get("id") or "")[:20]
@@ -1527,6 +1575,18 @@ def host_version(
         }
     hosts[host] = entry
     return other
+
+
+#: 0.103.0: the fields of a host's hold a lease carries, and their limits.
+_HOLD_FIELDS = (("by", 64), ("reason", 200), ("at", 40), ("until", 40))
+
+
+def held_until(seen: Mapping[str, Any], now: float) -> float | None:
+    """0.103.0: when the hold a host's last lease carried ends (``piceli dev
+    hold``), or ``None`` when it carried none or it has passed."""
+    hold = seen.get("hold")
+    until = _epoch(hold.get("until")) if isinstance(hold, Mapping) else None
+    return until if until is not None and until > now else None
 
 
 def public_hosts(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:

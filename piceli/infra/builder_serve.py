@@ -63,6 +63,9 @@ host claims no image build while it is backed off or blocked.
 0.76.0: both answers carry the build's ``steps`` (each command's seconds,
 from its container's receipt; a failed build's last line lists those that
 ran), so ``piceli gitops builds`` shows a host build's step times.
+0.103.0: a docker host's build container also mounts the host's development
+cache read-only, so a step that declares ``reuse`` takes the output a
+development run on this host published (the step's ``reuse`` says which).
 
 0.33.0: the host claims only while it runs the controller's Piceli version
 (``controller.version`` in its status). On a mismatch it claims nothing
@@ -95,6 +98,16 @@ publish, and only for a release this host's own composition declares in
 writes the rehearsal host's branch pointer to the prebuild, reads that
 host's status over SSH until it runs the commit with its checks passed,
 fails it or times out, and answers ``nix-rehearsed``.
+
+0.103.0: a docker host held with ``piceli dev hold`` (its hold marker,
+:mod:`piceli.dev.hosts`) claims nothing new while held: no image build,
+candidate step, Nix publish or rehearsal (:attr:`BuilderServe.read_hold`).
+It says why once and tells the controller at once: its lease
+(``build-host-lease``) carries ``hold`` (who, why, until), and the next one
+without ``hold`` ends it. A build already running goes on. Each build
+container carries the labels ``piceli.io/dev-host=<host>`` and
+``piceli.io/builder-build=<id>`` (:func:`docker_container`), so a hold sees
+it as running work.
 
 Nothing here holds a Tailscale, registry or cluster credential of its own:
 the profile reaches the API, the API reaches the registry; the nodes are
@@ -785,6 +798,16 @@ class BuilderServe:
     #: (``controller.symbols_deployed``) as last applied to the store;
     #: ``None``: not applied yet (or a symbol was kept since).
     _symbols_synced: frozenset[str] | None = None
+    #: 0.103.0: reads this host's hold (``piceli dev hold``): the live one
+    #: or ``None`` (:meth:`piceli.dev.hosts.HostQueue.hold`); ``None``: the
+    #: host is never held (a native host).
+    read_hold: Callable[[], Mapping[str, Any] | None] | None = None
+    #: 0.103.0: the hold the last :meth:`pick` found, and the one the last
+    #: lease carried (a change is sent at once).
+    hold: dict[str, Any] | None = None
+    _lease_hold: dict[str, Any] | None = None
+    #: 0.103.0: the id of the image build in hand (its container's label).
+    building: str | None = None
 
     def _skip(self, build: str, why: str) -> None:
         """Say once, plainly, why this host leaves ``build`` (0.27.1)."""
@@ -957,6 +980,8 @@ class BuilderServe:
         if self.undeclared():
             return None
         self._serving = True  # 0.89.0: it may claim: an idle one renews its lease
+        if self.held() is not None:  # 0.103.0: nothing new starts while held
+            return None
         # 0.22.0: what this host answered stays until the controller drops
         # it (its next poll); never build it again meanwhile.
         self.answered &= {str(entry.get("id")) for entry in entries}
@@ -1030,6 +1055,29 @@ class BuilderServe:
                 f"claimed by build host {claimed.get('host')} at {claimed.get('at')}",
             )
         return None
+
+    def held(self) -> dict[str, Any] | None:
+        """0.103.0: this host's live hold (``piceli dev hold``), or ``None``;
+        said once when it starts and when it ends. An unreadable hold is
+        none (the engine's own failure shows in the build)."""
+        found: dict[str, Any] | None = None
+        if self.read_hold is not None:
+            try:
+                value = self.read_hold()
+            except Exception:  # never a reason to stop the loop
+                value = None
+            found = dict(value) if isinstance(value, Mapping) else None
+        if found != self.hold:
+            if found is not None:
+                self.say(
+                    f"builder: {self.host} is held by {found.get('by')} until "
+                    f"{found.get('until')}: {found.get('reason')} (piceli dev "
+                    "hold); claiming no builds"
+                )
+            else:
+                self.say(f"builder: {self.host} is no longer held; claiming builds")
+        self.hold = found
+        return found
 
     def _can_publish(self, entry: Mapping[str, Any]) -> bool:
         """Whether this host publishes ``entry``: it is the release's builder
@@ -1243,23 +1291,33 @@ class BuilderServe:
         (``build-host-lease``), at most once every
         :data:`~piceli.infra.remote_builds.LEASE_SECONDS`; only to a
         controller on this host's version (one that knows the request).
-        Whether it was sent; a failure is said once and never stops the loop."""
+        Whether it was sent; a failure is said once and never stops the loop.
+
+        0.103.0: it carries this host's hold (:attr:`hold`), sent at once
+        when it changed since the last lease."""
         from piceli.gitops.state import build_host_lease_request
         from piceli.infra.remote_builds import LEASE_SECONDS
 
         if self.controller_version != self.version:
             return False
         now = self.clock()
-        if self._leased is not None and now - self._leased < LEASE_SECONDS:
+        if (
+            self._leased is not None
+            and now - self._leased < LEASE_SECONDS
+            and self.hold == self._lease_hold
+        ):
             return False
         try:
-            self.channel.add_request(*build_host_lease_request(self.host, self.version))
+            self.channel.add_request(
+                *build_host_lease_request(self.host, self.version, hold=self.hold)
+            )
         except Exception as error:
             if not self._lease_said:
                 self._lease_said = True
                 self.say(f"builder: could not renew the lease of {self.host} ({error})")
             return False
         self._leased, self._lease_said = now, False
+        self._lease_hold = self.hold
         return True
 
     def take_next(self, timeout: float = 1800.0, poll: float = 2.0) -> str | None:
@@ -1327,6 +1385,7 @@ class BuilderServe:
         self.repaired = {}
         self.symbol_ids = []
         self._progress = self._reporter(build, tail)
+        self.building = build  # 0.103.0: its container's label
         try:
             # 0.70.0: the claim is renewed on a timer, not only by log lines.
             with self._progress.alive():
@@ -1370,6 +1429,8 @@ class BuilderServe:
             if signal is not None:
                 self._record_health(signal)
             return build
+        finally:
+            self.building = None
         from piceli.gitops.state import built_request
         from piceli.infra import provenance
 
@@ -2148,6 +2209,8 @@ def docker_container(
     cache_volume: str = CACHE_VOLUME,
     *,
     move_symbols: bool = False,
+    dev_host: str | None = None,
+    build_id: Callable[[], str | None] = lambda: None,
 ) -> Callable[[list[str], Mapping[str, Path], Path, Callable[[str], None]], int]:
     """Run ``piceli`` with ``argv`` in the builder image on a docker build
     host: each checkout read-only at ``/work/src/<name>`` (copied to
@@ -2156,7 +2219,20 @@ def docker_container(
     ``move_symbols`` (0.101.1): the builder keeps symbol files, so a build
     may remove the ones it copied from its declared folder
     (:data:`piceli.artifacts.host_execution.MOVE_SYMBOLS_ENV`). Without it a
-    build leaves the folder as it is."""
+    build leaves the folder as it is.
+
+    ``dev_host`` (0.103.0): the build host's name; the container is
+    labelled with it and with the build in hand (``build_id``), so
+    ``piceli dev hold`` sees it as running work.
+
+    0.103.0: the host's development cache (the ``piceli-dev-cache`` volume)
+    is mounted read-only at ``/dev-cache`` and ``PICELI_DEV_OUTPUTS`` names
+    its ``outputs``, so a step that declares ``reuse`` copies what a
+    development run published instead of running (:mod:`piceli.dev.outputs`)."""
+
+    from piceli.dev.hosts import BUILD_LABEL, HOST_LABEL
+    from piceli.dev.hosts import CACHE_VOLUME as DEV_CACHE_VOLUME
+    from piceli.dev.outputs import OUTPUTS, OUTPUTS_ENV
 
     def run(
         argv: list[str],
@@ -2169,13 +2245,18 @@ def docker_container(
             for name, path in sorted(sources.items())
             for item in ("-v", f"{path}:/work/src/{name}:ro")
         ]
+        build = build_id() or "build"  # 0.103.0
         command = cli.argv(
             "run", "--rm",
             "--user", "65532:65532", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
             *mounts, "-v", f"{out}:/work/out",
             "-v", f"{cache_volume}:/cache", "-e", "HOME=/work/out/.home",
+            "-v", f"{DEV_CACHE_VOLUME}:/dev-cache:ro",
+            "-e", f"{OUTPUTS_ENV}=/dev-cache/{OUTPUTS}",
             *(("-e", f"{MOVE_SYMBOLS_ENV}=1") if move_symbols else ()),
+            *(("--label", f"{HOST_LABEL}={dev_host}") if dev_host else ()),
+            *(("--label", f"{BUILD_LABEL}={build}") if dev_host else ()),
             "--entrypoint", "sh", image, "-c", _COPY_AND_RUN, "sh", *argv,
         )  # fmt: skip
         process = subprocess.Popen(
