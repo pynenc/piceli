@@ -62,11 +62,12 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli cluster init`](#cli-cluster-init) | Set the cluster up: node labels, registry and mirrors, controller, UI (plan first; --approve HASH applies). | writes | yes |
 | [`piceli cluster status`](#cli-cluster-status) | Nodes, registry and mirrors, controller, UI and Git Secret of a declared cluster (read-only). | reads | no |
 | [`piceli codegen crd`](#cli-codegen-crd) | Generate pydantic models for one CRD version, from a file or a cluster. | reads | no |
-| [`piceli cycle report`](#cli-cycle-report) | Push to running and checked per target: p50, p90, count, slowest phase and slowest cycle, from the controller's history and local records. | reads | no |
+| [`piceli cycle report`](#cli-cycle-report) | Push to running and checked per target: p50, p90, count, slowest phase and slowest cycle, from the controller's history and local records; with --cluster, the queue wait of its dev runs per build host and priority. | reads | no |
 | [`piceli deploy`](#cli-deploy) | Deploy a pipeline: inputs → build → deliver → plan → apply → checks. | writes | yes |
 | [`piceli dev cache clear`](#cli-dev-cache-clear) | Empty free lineages' cargo targets (a corrupted cache); busy ones are skipped. | writes | no |
 | [`piceli dev cancel`](#cli-dev-cancel) | Cancel a queued or running run (its Job and pod are deleted). | writes | no |
-| [`piceli dev hosts`](#cli-dev-hosts) | Each declared build host: up or down (why), platforms, slots, runs and queue; a docker or native host's cache and lineages. | reads | no |
+| [`piceli dev hold`](#cli-dev-hold) | Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding. | none | no |
+| [`piceli dev hosts`](#cli-dev-hosts) | Each declared build host: up or down (why), platforms, slots, runs and queue; a docker or native host's cache and lineages (0.103.0: its hold). | reads | no |
 | [`piceli dev logs`](#cli-dev-logs) | A run's output (stdout): live, or the recorded tail of a finished run. | reads | no |
 | [`piceli dev nix build`](#cli-dev-nix-build) | Build a flake output on a Nix build host; with --publish, sign and push it. | none | yes |
 | [`piceli dev nix gc`](#cli-dev-nix-gc) | Remove builds of old commits from a Nix cache: plan, then --approve. | none | yes |
@@ -96,7 +97,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops disable`](#cli-gitops-disable) | Remove the controller (plan first; --approve HASH removes). Never an environment. | writes | yes |
 | [`piceli gitops enable`](#cli-gitops-enable) | Install the GitOps controller (plan first; --approve HASH installs). | writes | yes |
 | [`piceli gitops history`](#cli-gitops-history) | Each environment's deploy runs, newest first, with their time windows. | reads | no |
-| [`piceli gitops hosts`](#cli-gitops-hosts) | The health events, quarantine, source blocks and container-engine backoff the controller recorded per build host, and (0.89.0) whether its in-cluster fallback waits for each host (busy, live, upgrading, stale). | reads | no |
+| [`piceli gitops hosts`](#cli-gitops-hosts) | The health events, quarantine, source blocks and container-engine backoff the controller recorded per build host, and (0.89.0) whether its in-cluster fallback waits for each host (busy, live, upgrading, stale; 0.103.0: held, with its hold). | reads | no |
 | [`piceli gitops rebuild`](#cli-gitops-rebuild) | Ask the controller to rebuild the images a host built and deploy them. | writes | no |
 | [`piceli gitops release-host`](#cli-gitops-release-host) | Ask the controller to forget a build host's health events (end its quarantine). | writes | no |
 | [`piceli gitops run`](#cli-gitops-run) | Run the controller loop (the Deployment's entrypoint); --once for one poll. | writes | no |
@@ -1311,7 +1312,7 @@ Generate pydantic models for one CRD version, from a file or a cluster.
 (cli-cycle-report)=
 ### `piceli cycle report`
 
-Push to running and checked per target: p50, p90, count, slowest phase and slowest cycle, from the controller's history and local records.
+Push to running and checked per target: p50, p90, count, slowest phase and slowest cycle, from the controller's history and local records; with --cluster, the queue wait of its dev runs per build host and priority.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1325,17 +1326,20 @@ Push to running and checked per target: p50, p90, count, slowest phase and slowe
 | `--namespace` | text | `piceli-system` | The controller's namespace |
 | `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
 | `--transport` | text | `https` | https, or loopback-http for a local test API |
+| `--cluster` | text | env `PICELI_DEV_CLUSTER` | MODULE:ATTR of the piceli.infra.Cluster with dev=DevBuilds(...) (or PICELI_DEV_CLUSTER): also the queue wait of its dev runs |
+| `--allow-exec` | boolean | `False` | Allow the profile's exec credential plugin |
+| `--exec-sha256` | text |  | Pin the exec credential plugin's sha256 |
 
 **Contract**
 
-- **Reads:** kubeconfig or --state-dir (optional), the controller's status and history, local train run records, host switches piceli host wait kept
+- **Reads:** kubeconfig or --state-dir (optional), the controller's status and history, local train run records, host switches piceli host wait kept, with --cluster: the dev scheduler's status and each docker or native build host's queue history
 - **Writes:** nothing (read-only)
 - **Cluster:** reads
 - **Approval required:** no
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.28.0. Read-only. --json prints piceli.cycle-report.v1; --markdown prints a Markdown table on stdout instead; --since (24h, 7d or an ISO time) and --target filter it (cycle-options-invalid). Without --kubeconfig/--context or --state-dir the controller is not read.
+- **Notes:** 0.28.0. Read-only. --json prints piceli.cycle-report.v1; --markdown prints a Markdown table on stdout instead; --since (24h, 7d or an ISO time) and --target filter it (cycle-options-invalid). Without --kubeconfig/--context or --state-dir the controller is not read. 0.103.0: --cluster (or PICELI_DEV_CLUSTER) adds the dev-run kind, the queue wait of development runs per build host and priority; an unreachable host is noted in sources.
 
 (cli-deploy)=
 ### `piceli deploy`
@@ -1423,10 +1427,38 @@ Cancel a queued or running run (its Job and pod are deleted).
 - **Output contract:** conforms
 - **Notes:** Only your own runs (the run id dev run printed); the run ends as dev-run-cancelled. dev-run-unknown when it is not queued or running.
 
+(cli-dev-hold)=
+### `piceli dev hold`
+
+Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--cluster` | text | env `PICELI_DEV_CLUSTER` | MODULE:ATTR of the piceli.infra.Cluster with dev=DevBuilds(...) (or PICELI_DEV_CLUSTER) |
+| `--host` | text | required | The declared docker or native build host |
+| `COMMAND` | text |  |  |
+| `--for` | text |  | How long the hold lasts at most (60, 30s, 10m, 1h); it ends by itself then, also when this command was killed |
+| `--reason` | text |  | Why (shown to everyone who waits) |
+| `--drain-timeout` | text | `5m` | Wait at most this long for the runs and builds already running to end (0: do not wait) |
+| `--requester` | text |  | Who holds it (default PICELI_DEV_REQUESTER or user-host) |
+| `--release` | boolean | `False` | End the host's hold now, whoever took it |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** MODULE:ATTR (piceli.infra.Cluster with dev=), the host's queue (its container engine on a docker host, the queue files in a native host's state_dir)
+- **Writes:** the host's hold marker (a created, never started container piceli-dev-HOST-hold on a docker host; queue/hold.json in a native host's state_dir)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** no
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.103.0. Never contacts the cluster. One hold per host: a second is refused with dev-host-held. A hold ends by itself at --for. With -- CMD the hold ends when CMD exits and the exit code is CMD's; without, it stays until --for or --release. Ctrl-C or SIGTERM before it returns removes the hold. --json prints piceli.dev-hold.v1 (host, reason, by, at, until, drained, still_running; exit_code and released with CMD).
+
 (cli-dev-hosts)=
 ### `piceli dev hosts`
 
-Each declared build host: up or down (why), platforms, slots, runs and queue; a docker or native host's cache and lineages.
+Each declared build host: up or down (why), platforms, slots, runs and queue; a docker or native host's cache and lineages (0.103.0: its hold).
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1445,7 +1477,7 @@ Each declared build host: up or down (why), platforms, slots, runs and queue; a 
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.20.0. Read-only. A docker host is asked with its CLI (`info`, `ps`, `volume ls`), locally or over its ssh:// context. 0.22.0: each host's health events and quarantine (health).
+- **Notes:** 0.20.0. Read-only. A docker host is asked with its CLI (`info`, `ps`, `volume ls`), locally or over its ssh:// context. 0.22.0: each host's health events and quarantine (health). 0.103.0: its hold (queue.hold: reason, who, until), removed when expired.
 
 (cli-dev-logs)=
 ### `piceli dev logs`
@@ -1590,6 +1622,8 @@ Run COMMAND on the builder for a commit (--ref) or a working tree (default: here
 | `--artifact` | text (repeatable) |  | Copy back files matching this glob (target/... is the target dir; repeat) |
 | `--artifacts-dir` | path | `piceli-dev-artifacts` | Where artifacts land (under RUN/) |
 | `--env` | text (repeatable) |  | NAME=VALUE, or NAME for its value here, over the profile's env for this run (repeat; not for secrets: the run's Job shows it) |
+| `--publish` | text (repeatable) |  | NAME=PATH: when the run passes, keep PATH (in the repository, or target/... in the target dir) on the build host for host builds to reuse (repeat; needs --reads; 0.103.0) |
+| `--reads` | text (repeatable) |  | A path of the repository the published outputs are made from (repeat; their tracked files make the outputs' key; 0.103.0) |
 | `--queue-timeout` | integer | `3600` | Seconds to wait for a slot |
 | `--unschedulable-seconds` | integer | `60` | Fail when the run's pod finds no node for this long, with the scheduler's reason (0.35.0) |
 | `--quiet` | boolean | `False` | Do not stream the run's log (the tail is still in the result) |
@@ -2269,7 +2303,7 @@ Each environment's deploy runs, newest first, with their time windows.
 (cli-gitops-hosts)=
 ### `piceli gitops hosts`
 
-The health events, quarantine, source blocks and container-engine backoff the controller recorded per build host, and (0.89.0) whether its in-cluster fallback waits for each host (busy, live, upgrading, stale).
+The health events, quarantine, source blocks and container-engine backoff the controller recorded per build host, and (0.89.0) whether its in-cluster fallback waits for each host (busy, live, upgrading, stale; 0.103.0: held, with its hold).
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2289,7 +2323,7 @@ The health events, quarantine, source blocks and container-engine backoff the co
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.22.0. Read-only (controller.build_health in gitops status). 0.75.0: also each source block (controller.source_quarantine, with its end) and container-engine backoff or block (controller.engine_backoff), with reason, cause and times; --json adds source_quarantine and engine_backoff.
+- **Notes:** 0.22.0. Read-only (controller.build_health in gitops status). 0.75.0: also each source block (controller.source_quarantine, with its end) and container-engine backoff or block (controller.engine_backoff), with reason, cause and times; --json adds source_quarantine and engine_backoff. 0.103.0: a host held with piceli dev hold (from its lease) shows HELD until T: REASON; liveness carries its hold and the state held.
 
 (cli-gitops-rebuild)=
 ### `piceli gitops rebuild`

@@ -217,6 +217,8 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`dev-cache-clear-failed`](#error-dev-cache-clear-failed) | dev | yes |
 | [`dev-cache-over-cap`](#error-dev-cache-over-cap) | dev | yes |
 | [`dev-command-failed`](#error-dev-command-failed) | dev | yes |
+| [`dev-hold-invalid`](#error-dev-hold-invalid) | dev | no |
+| [`dev-host-held`](#error-dev-host-held) | dev | yes |
 | [`dev-host-publish-only`](#error-dev-host-publish-only) | dev | no |
 | [`dev-host-unavailable`](#error-dev-host-unavailable) | dev | no |
 | [`dev-host-unknown`](#error-dev-host-unknown) | dev | no |
@@ -5508,6 +5510,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Command failed.** The command ran and exited non-zero (a compile error or a failing test). The result has `exit_code`, `tests` and the last log lines.
 
 - **Fix:** Read `log_tail` (or `piceli dev logs RUN`), fix the code, run again.
+- **Retry-safe:** yes
+
+(error-dev-hold-invalid)=
+### `dev-hold-invalid`
+
+**Hold refused.** `piceli dev hold` (0.103.0) took no hold: `--for` or `--reason` is missing, a duration is not seconds or 30s, 5m, 1h, `--for` is 0, or `--release` came with a command.
+
+- **Fix:** Pass `--for DURATION --reason TEXT` (for example `--for 10m --reason "benchmark"`), or only `--release`.
+- **Retry-safe:** no
+
+(error-dev-host-held)=
+### `dev-host-held`
+
+**The build host is already held.** `piceli dev hold` (0.103.0) found the host held by someone else (one hold per host). The message and the rejection's `hold` say who holds it, until when and why.
+
+- **Fix:** Wait until the hold ends (`piceli dev hosts` shows the time left), ask its holder, or end it with `piceli dev hold --host NAME --release`.
 - **Retry-safe:** yes
 
 (error-dev-host-publish-only)=

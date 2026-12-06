@@ -13036,7 +13036,10 @@
    "cycle report": {
     "arguments": [],
     "flags": [
+     "--allow-exec",
+     "--cluster",
      "--context",
+     "--exec-sha256",
      "--json",
      "--kubeconfig",
      "--markdown",
@@ -13076,6 +13079,7 @@
     "subcommands": [
      "cache",
      "cancel",
+     "hold",
      "hosts",
      "logs",
      "nix",
@@ -13117,6 +13121,22 @@
      "--exec-sha256",
      "--json",
      "--transport"
+    ],
+    "subcommands": []
+   },
+   "dev hold": {
+    "arguments": [
+     "command"
+    ],
+    "flags": [
+     "--cluster",
+     "--drain-timeout",
+     "--for",
+     "--host",
+     "--json",
+     "--reason",
+     "--release",
+     "--requester"
     ],
     "subcommands": []
    },
@@ -13230,8 +13250,10 @@
      "--platform",
      "--priority",
      "--profile",
+     "--publish",
      "--queue-timeout",
      "--quiet",
+     "--reads",
      "--ref",
      "--repo",
      "--requester",
@@ -15485,6 +15507,8 @@
    "dev-cache-clear-failed",
    "dev-cache-over-cap",
    "dev-command-failed",
+   "dev-hold-invalid",
+   "dev-host-held",
    "dev-host-publish-only",
    "dev-host-unavailable",
    "dev-host-unknown",
@@ -18103,6 +18127,7 @@
   "piceli.dev.nix_publish",
   "piceli.dev.nix_step",
   "piceli.dev.nix_verify",
+  "piceli.dev.outputs",
   "piceli.dev.pack",
   "piceli.dev.pod",
   "piceli.dev.scheduler",
@@ -18471,5 +18496,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.102.0"
+ "version": "0.103.0"
 }

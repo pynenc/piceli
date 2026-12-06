@@ -66,12 +66,16 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.102
+## What's new in 0.103
 
-- **`piceli gitops wait` ends on progress**: `--timeout 0` has no total
-  limit, and `--stall S` ends the wait as `stalled` (`controller-not-live` or
-  `build-host-silent`) only when the controller or the claiming build host
-  stops reporting. A slow build no longer fails the wait.
+- **`piceli dev hold`** keeps a build host quiet for a measurement: new dev
+  runs and builder builds wait, running work drains, and the hold ends on
+  exit or after `--for`. `gitops hosts` shows it.
+- **Build once, promote**: `dev run --publish NAME=PATH --reads PATH` keeps
+  a passing run's output; a host build step with `reuse = NAME` takes it
+  when the key matches, else builds as before.
+- **Queue wait in `cycle report`**: the `dev-run` kind gives p50 and p90 of
+  the wait for a slot per build host and priority.
 
 ## Web UI
 
