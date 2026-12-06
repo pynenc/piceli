@@ -7,6 +7,11 @@ that ended running and checked, the count, p50 and p90 of their time, the
 slowest phase (the highest p50 by phase) and the slowest single cycle.
 Percentiles are nearest-rank: p90 of ten cycles is the ninth fastest.
 
+0.103.0: ``dev-run`` targets are build hosts: per host and priority, the
+count, p50 and p90 of how long development runs waited for a slot
+(``queue_wait_seconds``), and each run's record (:func:`queue_target`).
+Without dev sources the report is as before.
+
 Importing this module is side-effect free.
 """
 
@@ -23,12 +28,15 @@ from piceli.cycle.record import (
     epoch,
     host_cycle,
     iso,
+    queue_cycle,
     release_cycle,
     train_cycle,
 )
 
 _SINCE = re.compile(r"(\d+(?:\.\d+)?)([smhdw])")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+#: 0.103.0: the dev run priorities in report order (the scheduler's).
+_PRIORITIES = ("round", "agent", "normal")
 
 
 def parse_since(text: str, now: float) -> float:
@@ -57,10 +65,13 @@ def collect(
     status: Mapping[str, Any] | None = None,
     trains: Iterable[Mapping[str, Any]] = (),
     hosts: Iterable[Mapping[str, Any]] = (),
+    dev_runs: Iterable[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Every cycle the sources hold: the controller's history (or, without
     one, the last cycle of each environment in its status), its Nix
-    releases, train run records and the host attempts ``host wait`` kept."""
+    releases, train run records and the host attempts ``host wait`` kept;
+    0.103.0: and development runs' queue history records (``dev_runs``),
+    each run once per host."""
     found: list[dict[str, Any]] = []
     releases: list[Mapping[str, Any]] = []
     if history:
@@ -88,11 +99,21 @@ def collect(
             found.append(train_cycle(record))
     for entry in hosts:
         found.append(host_cycle(str(entry.get("host")), entry, releases))
+    # 0.103.0: two declared hosts on one engine share one history.
+    queued: set[tuple[str, str]] = set()
+    for record in dev_runs:
+        item = queue_cycle(record) if isinstance(record, Mapping) else None
+        if item is not None and (item["target"], item["run"]) not in queued:
+            queued.add((item["target"], item["run"]))
+            found.append(item)
     return found
 
 
 def _when(item: Mapping[str, Any]) -> float | None:
-    return epoch(item.get("checked_at") or item.get("seen_at"))
+    # 0.103.0: a dev run counts from when it took its slot.
+    return epoch(
+        item.get("checked_at") or item.get("seen_at") or item.get("started_at")
+    )
 
 
 def report(
@@ -116,7 +137,7 @@ def report(
         groups.setdefault(key, []).append(item)
     order = {kind: index for index, kind in enumerate(KINDS)}
     targets = [
-        _target(kind, name, items)
+        queue_target(name, items) if kind == "dev-run" else _target(kind, name, items)
         for (kind, name), items in sorted(
             groups.items(), key=lambda pair: (order.get(pair[0][0], 99), pair[0][1])
         )
@@ -182,6 +203,53 @@ def _target(kind: str, name: str, items: list[Mapping[str, Any]]) -> dict[str, A
     }
 
 
+def queue_target(name: str, items: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """0.103.0: a ``dev-run`` target (a build host): the count, p50 and p90
+    of its runs' queue wait, overall and per priority, and every run. It
+    has the fields of the other targets (no phases, push or failures)."""
+    timed = [
+        item
+        for item in items
+        if isinstance(item.get("queue_wait_seconds"), int | float)
+    ]
+    waits = [float(item["queue_wait_seconds"]) for item in timed]
+    by_priority: dict[str, list[float]] = {}
+    for item in timed:
+        by_priority.setdefault(str(item.get("priority") or "agent"), []).append(
+            float(item["queue_wait_seconds"])
+        )
+    rank = {level: index for index, level in enumerate(_PRIORITIES)}
+    return {
+        "target": name,
+        "kind": "dev-run",
+        "measure": "queue_wait_seconds",
+        "cycles": len(timed),
+        "failed": 0,
+        "p50_seconds": percentile(waits, 0.5),
+        "p90_seconds": percentile(waits, 0.9),
+        "phases_p50": {},
+        "slowest_phase": None,
+        "slowest_cycle": None,
+        "push_unknown": 0,
+        "first_seen_at": None,
+        "priorities": [
+            {
+                "priority": priority,
+                "cycles": len(values),
+                "p50_seconds": percentile(values, 0.5),
+                "p90_seconds": percentile(values, 0.9),
+            }
+            for priority, values in sorted(
+                by_priority.items(), key=lambda pair: (rank.get(pair[0], 99), pair[0])
+            )
+        ],
+        "runs": sorted(
+            (dict(item) for item in items),
+            key=lambda item: (str(item.get("started_at") or ""), str(item["run"])),
+        ),
+    }
+
+
 # ------------------------------------------------------------------ output
 
 
@@ -227,7 +295,21 @@ def notes(document: Mapping[str, Any]) -> list[str]:
     for name, value in (document.get("sources") or {}).items():
         if isinstance(value, str):
             found.append(f"{name}: {value}")
+        elif isinstance(value, Mapping):  # 0.103.0: per dev host
+            found.extend(
+                f"{name} {part}: {said}"
+                for part, said in value.items()
+                if isinstance(said, str)
+            )
     return found
+
+
+def _wait(seconds: float | None) -> str:
+    """0.103.0: ``42s``, ``312s (5m 12s)``; ``-`` when unknown."""
+    if seconds is None:
+        return "-"
+    plain = f"{round(seconds, 1):g}s"
+    return plain if seconds < 60 else f"{plain} ({duration(seconds)})"
 
 
 def text(document: Mapping[str, Any]) -> list[str]:
@@ -236,8 +318,21 @@ def text(document: Mapping[str, Any]) -> list[str]:
     lines = [
         f"cycle report{f' since {since}' if since else ''}: "
         f"{len(document['targets'])} target(s), push to running and checked"
+        + (
+            "; dev runs: queue wait for a slot"
+            if any(item["kind"] == "dev-run" for item in document["targets"])
+            else ""
+        )
     ]
     for item in document["targets"]:
+        if item["kind"] == "dev-run":  # 0.103.0
+            lines.extend(
+                f"  {'dev-run':<12} {item['target']:<20} {group['priority']:<7} "
+                f"{group['cycles']} run(s)  queue wait p50 "
+                f"{_wait(group['p50_seconds'])}  p90 {_wait(group['p90_seconds'])}"
+                for group in item["priorities"]
+            )
+            continue
         failed = f", {item['failed']} failed" if item["failed"] else ""
         lines.append(
             f"  {item['kind']:<12} {item['target']:<20} {item['cycles']} cycle(s)"
@@ -260,6 +355,14 @@ def markdown(document: Mapping[str, Any]) -> str:
         "| --- | --- | ---: | ---: | ---: | --- | --- |",
     ]
     for item in document["targets"]:
+        if item["kind"] == "dev-run":  # 0.103.0: queue wait, per priority
+            rows.extend(
+                f"| {item['target']} ({group['priority']}) | dev-run (queue wait) | "
+                f"{group['cycles']} | {duration(group['p50_seconds'])} | "
+                f"{duration(group['p90_seconds'])} | - | - |"
+                for group in item["priorities"]
+            )
+            continue
         failed = f" (+{item['failed']} failed)" if item["failed"] else ""
         rows.append(
             f"| {item['target']} | {item['kind']} | {item['cycles']}{failed} | "

@@ -164,7 +164,7 @@ def test_no_status_lists_the_declared_hosts_as_never_seen() -> None:
 
 def test_a_held_host_is_held_until_its_hold_ends() -> None:
     """0.103.0: a lease's hold (piceli dev hold) is kept per host; liveness
-    says ``held`` (the fallback does not wait) with the hold, and the host is
+    says ``held`` (the fallback waits for it) with the hold, and the host is
     itself again once the hold's time passed or a lease without it came."""
     from piceli.infra import remote_builds
     from piceli.infra.build_host_status import liveness
@@ -186,7 +186,7 @@ def test_a_held_host_is_held_until_its_hold_ends() -> None:
         "last_poll": _iso(now + 60),
     }
     (item,) = liveness(controller).values()
-    assert (item["state"], item["waits"], item["hold"]) == ("held", False, hold)
+    assert (item["state"], item["waits"], item["hold"]) == ("held", True, hold)
     # Past its until: no hold, the host is live again.
     later = liveness(controller, now + 301)["builder-1"]
     assert later["state"] == "live" and "hold" not in later

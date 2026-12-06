@@ -459,3 +459,58 @@ def test_a_held_build_host_admits_no_run_and_says_who_holds_it() -> None:
     assert admit(order(queued, []), [], 3, held=held) == []
     assert waiting_for(held, 3, 0, priority="round") == held["message"]
     assert len(admit(order(queued, []), [], 3, held=None)) == 1  # the round run
+
+
+# ------------------------------------------------------------------ 0.103.0
+
+
+def test_a_started_run_gets_a_queue_history_record() -> None:
+    from datetime import UTC, datetime
+
+    port = FakePort([job("q1", requester="b", created="2026-10-08T07:00:01Z")])
+    now = datetime(2026, 10, 8, 7, 1, 1, tzinfo=UTC).timestamp()
+    Scheduler(port, _dev(1), clock=lambda: now).tick()
+    assert port.published[-1]["queue_history"] == [
+        {
+            "run": "q1",
+            "host": "n",
+            "requester": "b",
+            "priority": "agent",
+            "profile": "rust",
+            "queued_at": "2026-10-08T07:00:01Z",
+            "started_at": "2026-10-08T07:01:01Z",
+            "queue_wait_seconds": 60.0,
+        }
+    ]
+    # No run started yet: the status is as before.
+    idle = FakePort([])
+    Scheduler(idle, _dev(1), clock=lambda: now).tick()
+    assert "queue_history" not in idle.published[-1]
+
+
+def test_the_queue_history_is_bounded() -> None:
+    from piceli.dev.scheduler import MAX_QUEUE_HISTORY
+
+    assert MAX_QUEUE_HISTORY == 500
+    port = FakePort([])
+    scheduler = Scheduler(port, _dev(), clock=lambda: 1000.0)
+    for index in range(MAX_QUEUE_HISTORY + 10):
+        scheduler._record_start(job(f"r{index}"), 1000.0)
+    scheduler.tick()
+    kept = port.published[-1]["queue_history"]
+    assert len(kept) == MAX_QUEUE_HISTORY
+    assert kept[0]["run"] == f"r{MAX_QUEUE_HISTORY + 9}" and kept[-1]["run"] == "r10"
+
+
+def test_a_restarted_scheduler_keeps_its_queue_history() -> None:
+    class Restarted(FakePort):
+        def status(self) -> dict[str, Any]:
+            return {"queue_history": [{"run": "r2"}, {"run": "r1"}, "junk"]}
+
+    port = Restarted([job("r3", created="2026-10-08T07:00:01Z")])
+    Scheduler(port, _dev(1), clock=lambda: 2_000_000_000.0).tick()
+    assert [r["run"] for r in port.published[-1]["queue_history"]] == [
+        "r3",
+        "r2",
+        "r1",
+    ]

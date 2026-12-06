@@ -125,8 +125,9 @@ no Job. An offer under any other key is never used.
 
 0.103.0: a build host held with ``piceli dev hold`` says so in its lease
 (``hold``: who, why, until; kept as ``controller.build_hosts[host].hold``).
-Until the hold ends it is not live, so the fallback does not wait
-``host_wait`` for it; a lease without ``hold``, or a claim, ends the record.
+A held host still renews its lease, so it stays live: the fallback
+waits for it as for a busy host (a hold is minutes, a cold in-cluster
+build is slower); a lease without ``hold``, or a claim, ends the record.
 
 Importing this module is side-effect free.
 """
@@ -882,11 +883,8 @@ class HostBuilds:
         """0.71.0: whether the controller heard from ``host`` (a claim, a
         report, a standby; 0.89.0: the lease an idle host renews) within
         :data:`CLAIM_STALE_SECONDS`, or it stands by now. 0.103.0: a host
-        held by ``piceli dev hold`` (its lease says so) claims nothing until
-        its hold ends: not live."""
+        held by ``piceli dev hold`` renews its lease, so it stays live."""
         seen = (self.state.get(HOSTS_KEY) or {}).get(host) or {}
-        if held_until(seen, now) is not None:
-            return False
         if now - float(seen.get("seen_epoch") or 0) < CLAIM_STALE_SECONDS:
             return True
         return host in live_standby(self.state, now)
@@ -916,13 +914,6 @@ class HostBuilds:
         if eligible and not any(
             self._live(h, now) or self._upgrading(h, now) is not None for h in eligible
         ):
-            seen = self.state.get(HOSTS_KEY) or {}
-            held = [h for h in eligible if held_until(seen.get(h) or {}, now)]
-            if held:  # 0.103.0
-                return (
-                    f"no live host may take it ({', '.join(held)} held: "
-                    "piceli dev hold)"
-                )
             return (
                 f"no live host may take it (none reported in the last "
                 f"{int(CLAIM_STALE_SECONDS // 60)} min)"

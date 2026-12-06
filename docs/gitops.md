@@ -762,9 +762,9 @@ already runs goes on. Its `builder serve` tells the controller at once: its
 lease carries the hold (who, why, until), kept as
 `controller.build_hosts[HOST].hold`. `piceli gitops hosts` prints `HELD
 until TIME: REASON` for it, and `liveness` in `--json` has its `hold` and
-the state `held`. The fallback does not wait `host_wait` for a held host;
-the waiting environment says `no live host may take it (HOST held: piceli
-dev hold)`. The next lease without a hold, or a hold whose time passed,
+the state `held`. A held host stays live (it renews its lease), so the
+in-cluster fallback waits for it as for a busy host: a hold lasts minutes,
+a cold in-cluster build often takes longer. The next lease without a hold, or a hold whose time passed,
 ends it.
 
 The waiting environment says why, for example `in-cluster fallback at
@@ -2348,6 +2348,42 @@ What it cannot know, it says: the controller learns of a push when it polls,
 so a cycle runs from when Piceli first saw the commit. A Nix host's switch
 is known only when `piceli host wait` saw it; a host cycle starts at the
 controller's release of the same commit when the report has it.
+
+**Queue wait of dev runs** (0.103.0). With `--cluster MODULE:ATTR` (or
+`PICELI_DEV_CLUSTER`, as for `piceli dev`), the report adds the kind
+`dev-run`: per build host and priority, how many development runs took a
+slot and the p50 and p90 of how long they waited for it:
+
+```console
+$ piceli cycle report --since 7d --cluster infra.py:cluster
+cycle report since 2026-10-17T09:00:00Z: 2 target(s), push to running and checked; dev runs: queue wait for a slot
+  dev-run      builder-1            round   4 run(s)  queue wait p50 3s  p90 12s
+  dev-run      builder-1            agent   31 run(s)  queue wait p50 45s  p90 312s (5m 12s)
+  dev-run      mini                 agent   18 run(s)  queue wait p50 2s  p90 8.5s
+```
+
+The waits come from the queue history each run leaves when it takes a slot
+(see [Development builds](dev_builds.md)): the cluster queue's status
+(read through the cluster's credential profile; `--allow-exec` and
+`--exec-sha256` as for `piceli dev`) and each declared docker or native
+host. A host that cannot be read is a note in `sources`, never a failure.
+In `--json` a `dev-run` target has the fields of the others plus
+`priorities` (`priority`, `cycles`, `p50_seconds`, `p90_seconds`) and
+`runs`, one record per run:
+
+```json
+{"target": "mini", "kind": "dev-run", "measure": "queue_wait_seconds",
+ "cycles": 18, "p50_seconds": 2.0, "p90_seconds": 8.5,
+ "priorities": [{"priority": "agent", "cycles": 18, "p50_seconds": 2.0, "p90_seconds": 8.5}],
+ "runs": [{"target": "mini", "kind": "dev-run",
+           "run": "20261205-101500-ab12", "requester": "agent-1",
+           "priority": "agent", "profile": "rust",
+           "queued_at": "2026-12-05T10:15:00.120Z",
+           "started_at": "2026-12-05T10:15:01.320Z",
+           "queue_wait_seconds": 1.2}]}
+```
+
+Without `--cluster` the report has no `dev-run` targets and is as before.
 
 #### Compatibility of the documents
 

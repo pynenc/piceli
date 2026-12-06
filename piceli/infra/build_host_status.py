@@ -17,7 +17,7 @@ host, whether the in-cluster fallback waits for it, and why not.
 
 0.103.0: :func:`liveness` carries a host's ``hold`` (``piceli dev hold``,
 from its last lease) until it ends; a held host that builds nothing is
-``held`` and the fallback does not wait for it.
+``held``; the fallback waits for it as for a busy host.
 
 Importing this module is side-effect free.
 """
@@ -183,7 +183,7 @@ def liveness(
         if name in busy:
             item.update(state="busy", waits=True, builds=busy[name])
         elif held_until(sighting, now) is not None:  # 0.103.0
-            item.update(state="held", waits=False)
+            item.update(state="held", waits=True)
         elif seen is not None and now - seen < CLAIM_STALE_SECONDS:
             item.update(state="live", waits=True)
         elif upgrading and since is not None and now - since < UPGRADE_GRACE_SECONDS:

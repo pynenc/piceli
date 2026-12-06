@@ -1998,8 +1998,7 @@ def hosts(
                 text += f"; {held}"
         elif state == "held":  # 0.103.0
             text = (
-                f"{held}: it claims nothing; the in-cluster fallback does not "
-                "wait for it"
+                f"{held}: it claims nothing new; the in-cluster fallback waits for it"
             )
         elif state == "live":
             text = f"live: last heard {item['last_seen']} ({item['seen']})"

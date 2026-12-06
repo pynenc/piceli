@@ -3,6 +3,9 @@
 Pure records and report math first, then the command on local records
 (a controller state directory, train run records, host switches): no
 cluster, no network.
+
+0.103.0: the ``dev-run`` kind, the queue wait of development runs per
+build host and priority.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from piceli.cycle.record import (
     environment_cycle,
     host_cycle,
     iso,
+    queue_cycle,
     release_cycle,
     train_cycle,
 )
@@ -61,6 +65,8 @@ def done(
 @pytest.fixture(autouse=True)
 def _own_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    # 0.103.0: the dev runs are read only for a named cluster.
+    monkeypatch.delenv("PICELI_DEV_CLUSTER", raising=False)
 
 
 # ------------------------------------------------------------------ records
@@ -366,6 +372,114 @@ def test_the_host_log_is_kept_once_and_bounded(tmp_path: Path) -> None:
     assert kept_all[-1]["started_at"] == at(10 + local.MAX_HOSTS + 4)
 
 
+# ------------------------------------------------------------------ dev runs
+
+
+def queued(
+    run: str,
+    wait: float,
+    *,
+    host: str = "builder-1",
+    priority: str = "agent",
+    start: float = 0,
+) -> dict[str, Any]:
+    """A queue history record (``piceli.dev.hosts.history_record``'s shape)."""
+    return {
+        "run": run, "host": host, "requester": "agent-1", "priority": priority,
+        "profile": "rust", "queued_at": at(start), "started_at": at(start + wait),
+        "queue_wait_seconds": wait,
+    }  # fmt: skip
+
+
+def test_a_queue_record_is_a_dev_run_cycle() -> None:
+    item = queue_cycle(queued("r-1", 42.5))
+    assert item == {
+        "target": "builder-1", "kind": "dev-run", "run": "r-1",
+        "requester": "agent-1", "priority": "agent", "profile": "rust",
+        "queued_at": at(0), "started_at": at(42.5), "queue_wait_seconds": 42.5,
+    }  # fmt: skip
+    # Without a number, the wait runs from queued_at to started_at.
+    bare = {**queued("r-2", 30), "queue_wait_seconds": None}
+    timed = queue_cycle(bare)
+    assert timed is not None and timed["queue_wait_seconds"] == 30.0
+    assert queue_cycle({"run": "r-3"}) is None
+    assert queue_cycle({"host": "builder-1"}) is None
+
+
+def test_dev_runs_are_grouped_by_host_and_priority_nearest_rank() -> None:
+    records = [queued(f"r-{n}", float(n), priority="round") for n in range(1, 11)]
+    records += [queued(f"a-{n}", wait) for n, wait in enumerate((400, 30, 90))]
+    records += [queued("m-1", 5, host="mini", priority="normal")]
+    # Two hosts on one engine share a history: each run counts once.
+    records.append(queued("r-1", 1.0, priority="round"))
+    document = report(collect(dev_runs=records), now=T0 + 10_000)
+    builder, mini = document["targets"]
+    assert (builder["kind"], builder["target"]) == ("dev-run", "builder-1")
+    assert builder["measure"] == "queue_wait_seconds"
+    assert builder["cycles"] == 13 and builder["failed"] == 0
+    assert builder["priorities"] == [
+        {"priority": "round", "cycles": 10, "p50_seconds": 5.0, "p90_seconds": 9.0},
+        {"priority": "agent", "cycles": 3, "p50_seconds": 90.0, "p90_seconds": 400.0},
+    ]
+    assert len(builder["runs"]) == 13
+    assert {r["run"]: r["queue_wait_seconds"] for r in builder["runs"]}["a-0"] == 400
+    assert mini["priorities"] == [
+        {"priority": "normal", "cycles": 1, "p50_seconds": 5.0, "p90_seconds": 5.0}
+    ]
+    lines = text(document)
+    assert lines[0].endswith("; dev runs: queue wait for a slot")
+    assert lines[1] == (
+        "  dev-run      builder-1            round   10 run(s)  queue wait "
+        "p50 5s  p90 9s"
+    )
+    assert lines[2] == (
+        "  dev-run      builder-1            agent   3 run(s)  queue wait p50 "
+        "90s (1m 30s)  p90 400s (6m 40s)"
+    )
+    row = "| builder-1 (agent) | dev-run (queue wait) | 3 | 1m 30s | 6m 40s | - | - |"
+    assert row in markdown(document)
+    json.dumps(document)  # one JSON document
+
+
+def test_dev_runs_follow_since_and_target() -> None:
+    now = T0 + 100_000
+    old = queued("r-old", 10, start=0)
+    new = queued("r-new", 20, start=now - 600)
+    other = queued("r-mini", 30, host="mini", start=now - 600)
+    recent = report(
+        collect(dev_runs=[old, new, other]), now=now, since=parse_since("1h", now)
+    )
+    assert [(t["target"], t["cycles"]) for t in recent["targets"]] == [
+        ("builder-1", 1),
+        ("mini", 1),
+    ]
+    only = report(collect(dev_runs=[old, new, other]), now=now, target="mini")
+    assert [t["target"] for t in only["targets"]] == ["mini"]
+
+
+def test_without_dev_sources_the_report_is_unchanged() -> None:
+    cycles = [done("main", 90, {"applying": 30.0})]
+    before = report(cycles, now=T0 + 1000, sources={"controller": True})
+    after = report(
+        collect(status={"envs": {"main": {"cycle": cycles[0]}}}, dev_runs=()),
+        now=T0 + 1000,
+        sources={"controller": True},
+    )
+    assert after == before
+    assert text(after) == text(before)
+    assert "dev runs" not in text(after)[0]
+    assert "dev-run" not in markdown(after)
+
+
+def test_an_unreachable_dev_host_is_a_note() -> None:
+    document = report(
+        [],
+        now=T0,
+        sources={"dev_hosts": {"mini": "unreachable: no engine", "laptop": 3}},
+    )
+    assert "  note: dev_hosts mini: unreachable: no engine" in text(document)
+
+
 # ------------------------------------------------------------------ command
 
 
@@ -440,6 +554,82 @@ def test_the_command_without_a_controller_says_so(tmp_path: Path) -> None:
     assert [t["target"] for t in body["targets"]] == ["shop"]
     assert body["sources"]["controller"].startswith("not read")
     assert "controller: not read" in result.stderr
+    # 0.103.0: no --cluster, no dev sources and no dev-run kind.
+    assert set(body["sources"]) == {"controller", "train_runs", "host_switches"}
+    assert "dev runs" not in result.stderr
+
+
+def test_the_command_reads_the_dev_runs_of_a_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.103.0: the scheduler's status and each build host's history; an
+    unreachable host is noted, never a failure."""
+    from types import SimpleNamespace
+
+    import piceli.dev.hosts as dev_hosts
+    import piceli.k8s.cli.cycle as cycle_cli
+    from piceli.dev.model import BuildHost, DevBuilds, DevError
+
+    _, trains = _write_sources(tmp_path)
+    laptop = BuildHost.native("laptop", state_dir=str(tmp_path / "laptop"))
+    mini = BuildHost.docker("mini", context="ssh://builder@mini")
+    image = "ghcr.io/example/builder@sha256:" + "a" * 64
+    dev = DevBuilds(node="builder-1", image=image, hosts=[laptop, mini])
+    history = tmp_path / "laptop" / "queue" / "history.jsonl"
+    for record in (queued("r-1", 12, host="laptop"), queued("r-2", 80, host="laptop")):
+        dev_hosts.append_history(history, record)
+    original = dev_hosts.read_history
+
+    def read(host: Any, declared: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        if host.kind == "docker":
+            raise DevError("dev-host-unavailable", "build host mini is unavailable")
+        return original(host, declared, **kwargs)
+
+    status = {"queue_history": [queued("r-9", 4, priority="round")]}
+    monkeypatch.setattr(dev_hosts, "read_history", read)
+    monkeypatch.setattr(
+        cycle_cli,
+        "load_cluster",
+        lambda ref: SimpleNamespace(name="c", credentials="c", dev=dev),
+    )
+    monkeypatch.setattr(cycle_cli, "_dev_status", lambda *_args: status)
+    result = CliRunner().invoke(
+        app,
+        ["cycle", "report", "--train-state-dir", str(trains),
+         "--cluster", "infra.py:c", "--json"],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert [(t["kind"], t["target"], t["cycles"]) for t in body["targets"]] == [
+        ("train", "shop", 1),
+        ("dev-run", "builder-1", 1),
+        ("dev-run", "laptop", 2),
+    ]
+    assert body["sources"]["dev_scheduler"] == 1
+    assert body["sources"]["dev_hosts"] == {
+        "laptop": 2,
+        "mini": "unreachable: build host mini is unavailable",
+    }
+    laptop_runs = body["targets"][2]["runs"]
+    assert [r["queue_wait_seconds"] for r in laptop_runs] == [12.0, 80.0]
+    assert "dev_hosts mini: unreachable" in result.stderr
+    assert "laptop               agent   2 run(s)" in result.stderr
+
+    def down(*_args: Any) -> dict[str, Any]:
+        raise OSError("no route")
+
+    monkeypatch.setattr(cycle_cli, "_dev_status", down)
+    result = CliRunner().invoke(
+        app,
+        ["cycle", "report", "--train-state-dir", str(trains), "--json"],
+        env={"PICELI_DEV_CLUSTER": "infra.py:c"},
+    )
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert body["sources"]["dev_scheduler"] == "unreachable (OSError)"
+    assert [t["target"] for t in body["targets"] if t["kind"] == "dev-run"] == [
+        "laptop"
+    ]
 
 
 def test_the_command_refuses_bad_options(tmp_path: Path) -> None:
