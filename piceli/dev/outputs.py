@@ -15,7 +15,15 @@ formula is one:
   the file is executable);
 - the key: sha256 of the canonical JSON (sorted keys, no spaces) of
   ``{"name", "reads_digest", "command", "profile"}``: the output's name, the
-  digest, the run's argv and its profile name.
+  digest, the run's argv and its profile name. 0.105.0: ``"env"`` (the run's
+  ``--env`` variables, sorted) and ``"toolchain"`` (the digest of the
+  toolchain probe's output, when the run asks for it) are added only when
+  there is something to add, so a run without them keeps its 0.104.0 key.
+
+0.105.0: the reads may come from several sources (a dev run) or contexts (a
+host build): ``SOURCE:PATH``. A bare ``PATH`` is the root source's (the
+build's default context). A digest line of another source starts with
+``SOURCE:``; the root's lines do not, as before.
 
 A stored entry is ``<key>/meta.json`` (name, key, reads_digest, command,
 profile, run, created_at, bytes) and ``<key>/out/``: a published directory's
@@ -56,6 +64,8 @@ KEEP = 3
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 _PART = re.compile(r"[A-Za-z0-9._+@-]+")
 _KEY = re.compile(r"[0-9a-f]{64}")
+#: 0.105.0: a source or context name in ``SOURCE:PATH``.
+_SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 #: A partial or replaced entry older than this is a crashed store's leftover.
 STALE_SECONDS = 3600.0
 
@@ -99,6 +109,36 @@ def under(path: str, reads: Sequence[str]) -> bool:
     )
 
 
+def toolchain_digest(output: bytes) -> str:
+    """0.105.0: the toolchain's identity in a key: the sha256 of its probe's
+    output (``rustc --version``), whitespace at the ends removed."""
+    return hashlib.sha256(output.strip()).hexdigest()
+
+
+def split_read(item: str, what: str = "reads") -> tuple[str | None, str]:
+    """0.105.0: ``SOURCE:PATH`` as ``(source, path)``; a bare ``PATH`` as
+    ``(None, path)``. The path is made canonical by :func:`check_path`.
+
+    :raises ValueError: an invalid source name or path.
+    """
+    head, colon, tail = str(item).partition(":")
+    if not colon:
+        return None, check_path(item, what)
+    if not _SOURCE.fullmatch(head):
+        raise ValueError(f"{what} {str(item)[:64]!r}: SOURCE is a source name")
+    return head, check_path(tail, what)
+
+
+def prefixed(
+    entries: Iterable[tuple[str, str, bool]], source: str | None
+) -> list[tuple[str, str, bool]]:
+    """0.105.0: ``entries`` of a source other than the root (``None``) with
+    ``SOURCE:`` before each path, as the digest lists them."""
+    if source is None:
+        return list(entries)
+    return [(f"{source}:{path}", sha, x) for path, sha, x in entries]
+
+
 def reads_digest(entries: Iterable[tuple[str, str, bool]]) -> str:
     """The reads digest of ``(path, sha256 hex, executable)`` entries."""
     lines = sorted(
@@ -111,14 +151,29 @@ def reads_digest(entries: Iterable[tuple[str, str, bool]]) -> str:
     return digest.hexdigest()
 
 
-def key(name: str, digest: str, command: Sequence[str], profile: str) -> str:
-    """The key of an output: what it is, what it read, how it was made."""
-    document = {
+def key(
+    name: str,
+    digest: str,
+    command: Sequence[str],
+    profile: str,
+    env: Mapping[str, str] | None = None,
+    toolchain: str | None = None,
+) -> str:
+    """The key of an output: what it is, what it read, how it was made.
+
+    0.105.0: ``env`` (the run's declared variables) and ``toolchain`` (see
+    :func:`toolchain_digest`) are in the key only when given: without them
+    the key is the one of 0.104.0."""
+    document: dict[str, Any] = {
         "name": name,
         "reads_digest": digest,
         "command": [str(part) for part in command],
         "profile": profile,
     }
+    if env:
+        document["env"] = {str(k): str(v) for k, v in env.items()}
+    if toolchain:
+        document["toolchain"] = toolchain
     text = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -327,6 +382,8 @@ def store(
             "key": output_key,
             "created_at": now,
             "bytes": size,
+            # 0.105.0: a reused directory replaces its target whole.
+            "kind": "dir" if source.is_dir() else "file",
         }
         (partial / "meta.json").write_text(json.dumps(written, sort_keys=True))
         _readable(partial / "meta.json")
@@ -388,6 +445,47 @@ def copy_into(entry: Path, dest: Path) -> int:
     :raises OSError: the copy failed.
     """
     return _copy_tree(entry / "out", dest)
+
+
+def replace_into(entry: Path, dest: Path) -> int:
+    """0.105.0: put a stored entry's output at ``dest``. A directory output
+    *replaces* the directory ``dest`` whole: it is copied to a temporary
+    sibling, then swapped in, so no file of an earlier build stays and a
+    failure leaves the old directory as it was. A file output (or an entry
+    stored before 0.105.0, whose kind is unknown) is copied into ``dest`` as
+    :func:`copy_into` does. The bytes copied.
+
+    :raises OSError: the copy or the swap failed (``dest`` is unchanged).
+    """
+    if read_meta(entry).get("kind") != "dir":
+        return copy_into(entry, dest)
+    parent = dest.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    suffix = f"{os.getpid()}-{os.urandom(3).hex()}"
+    fresh = parent / f".{dest.name}.piceli-new-{suffix}"
+    aside = parent / f".{dest.name}.piceli-old-{suffix}"
+    moved = False
+    try:
+        size = _copy_tree(entry / "out", fresh)
+        if os.path.lexists(dest):
+            os.rename(dest, aside)
+            moved = True
+        try:
+            os.rename(fresh, dest)
+        except OSError:
+            if moved:
+                os.rename(aside, dest)  # the old directory, as it was
+                moved = False
+            raise
+    finally:
+        if fresh.exists():
+            _remove(fresh)
+        if moved and os.path.lexists(aside):
+            if aside.is_dir() and not aside.is_symlink():
+                _remove(aside)
+            else:
+                aside.unlink(missing_ok=True)
+    return size
 
 
 def units(

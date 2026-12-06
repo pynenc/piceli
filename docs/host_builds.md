@@ -527,14 +527,31 @@ reuse_into = "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release"
   Use the same paths as the run's `--reads` (relative to the repository
   root): the keys match when the context stages the repository root and
   every tracked file under those paths.
-- `reads_context`: the context `reads` are in; needed when the build has
-  more than one context.
+- `reads_context`: the context a bare `reads` path is in; needed when the
+  build has more than one context.
+- (0.105.0) `reads` may also name other contexts: `"CONTEXT:PATH"`, such as
+  `reads = ["crates", "lib:src"]`. This is the build side of the run's
+  `--reads SOURCE:PATH`: give the context the name of the run's source. A
+  path with the `reads_context` name in front is the bare path. Every path
+  of every context is in the key. A context the spec does not declare is
+  refused when the spec is read (`reuse-reads-unknown`).
+- (0.105.0) `reuse_env`: the variables of the run's `--env`, as a table
+  (`reuse_env = { CARGO_INCREMENTAL = "0" }`). They are in the key, so a
+  run with other variables is another output. Leave it out for a run with
+  no `--env` (the key is then the one of 0.104.0).
+- (0.105.0) `reuse_toolchain`: an argv whose output is the toolchain
+  version (`["rustc", "--version"]`), for a run published with
+  `--key-toolchain`. It runs through the build's own pinned tools, so its
+  first word must be in `tools`. When it cannot be read (not a declared
+  tool, or it fails) the build log says `toolchain version not read`, the
+  key is made without it and so the run's output is not found (a miss,
+  never a wrong reuse): put the version in `reuse_command` instead.
 - `reuse_command` and `reuse_profile`: the run's command (its argv, word
   for word) and profile name.
 - `reuse_into`: where the output goes: a path relative to the build's
   working directory, or `$CARGO_TARGET_DIR[/...]` (the command's target
-  directory). A directory's contents land there; a file lands there by its
-  name. It may use the node's placeholders, except in a shared command.
+  directory). A directory output's contents become that directory (0.105.0:
+  it replaces it whole); a file lands in it by its name. It may use the node's placeholders, except in a shared command.
 - `reuse` without `reads`, `reuse_command`, `reuse_profile` and
   `reuse_into` (or one of them without `reuse`) is refused when the spec is
   loaded (`invalid-spec`). `images` may be given too. The spec digest and
@@ -546,7 +563,12 @@ by `piceli builder serve`, which mounts the docker host's development cache
 read-only into its build container):
 
 - a stored output: copied into `reuse_into`, the command does not run; the
-  log says `reused site (key <k>)`;
+  log says `reused site (key <k>)`. (0.105.0) A **directory** output
+  replaces the directory `reuse_into` whole: it is copied to a temporary
+  sibling and swapped in, so a file of an earlier build does not stay, and
+  a failure leaves the old directory as it was (the step then builds). A
+  **file** output replaces the file of that name, as before. An output
+  stored by 0.104.0 (no kind in its record) is merged as before;
 - none: the command runs as before; the log says
   `built site (no stored output for key <k>)`. A miss never fails the
   build, and a build without `$PICELI_DEV_OUTPUTS` (in the cluster, on

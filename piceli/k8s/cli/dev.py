@@ -17,6 +17,12 @@ output on its build host for host builds to reuse
 (:mod:`piceli.dev.outputs`); only docker and native build hosts keep them,
 so the cluster's builder node is never chosen for such a run
 (``dev-run-invalid`` when no other host can take it).
+
+0.105.0: ``--reads SOURCE:PATH`` reads a source the run ships (an unknown one
+is ``dev-reads-source-unknown``); the run's ``--env`` variables are in the
+key, and with ``--key-toolchain`` the toolchain version. A host that declares
+``ssh`` is reached through it from every machine but its own
+(:meth:`piceli.dev.model.BuildHost.transport`); ``dev hosts`` shows which.
 """
 
 from __future__ import annotations
@@ -293,10 +299,21 @@ def run(
         list[str] | None,
         typer.Option(
             "--reads",
-            help="A path of the repository the published outputs are made from "
-            "(repeat; their tracked files make the outputs' key; 0.103.0)",
+            help="A path the published outputs are made from: PATH of the root "
+            "source, or SOURCE:PATH of a source the run ships with --source "
+            "(repeat; their tracked files make the outputs' key; 0.103.0, "
+            "SOURCE: 0.105.0)",
         ),
     ] = None,
+    key_toolchain: Annotated[
+        bool,
+        typer.Option(
+            "--key-toolchain",
+            help="Put the toolchain version (the profile's toolchain probe, "
+            "read on the host) in the published outputs' keys; the host "
+            "build's reuse_toolchain must read the same (0.105.0)",
+        ),
+    ] = False,
     queue_timeout: Annotated[
         int, typer.Option("--queue-timeout", help="Seconds to wait for a slot", min=1)
     ] = 3600,
@@ -362,6 +379,7 @@ def run(
             env=_run_env(env or ()),
             publish=_publish(publish or ()),
             reads=list(reads or ()),
+            key_toolchain=key_toolchain,
         )
     except DevError as error:
         reject(error.code, str(error))
@@ -772,8 +790,10 @@ def hosts(
             + ("" if state.host.runs else "; publishes Nix releases only (runs=False)")
         )
         health = state.health or {}
-        if state.host.machine:  # 0.104.0
-            say(f"{'':<12} machine {state.host.machine}")
+        if state.host.machine:  # 0.104.0; 0.105.0: and how it is reached
+            from piceli.dev.hosts import machine_text
+
+            say(f"{'':<12} {machine_text(state.host)}")
         held = state.hold
         if held is not None:  # 0.103.0
             until = _hold_epoch(held.get("until"))
@@ -1106,7 +1126,11 @@ def _hold(
             + (dev_hosts.hold_text(current) if current else "held by someone else"),
             hold=current,
         )
-    say(f"build host {host}: {dev_hosts.hold_text(record)}")
+    where = dev_hosts.machine_text(chosen)  # 0.105.0
+    say(
+        f"build host {host}: {dev_hosts.hold_text(record)}"
+        + (f" [{where}]" if where else "")
+    )
     code: int | None = None
     try:
         with _terminate_as_interrupt():
@@ -1124,6 +1148,9 @@ def _hold(
             result: dict[str, Any] = {
                 "schema": dev_hosts.HOLD_SCHEMA,
                 **{key: record[key] for key in ("host", "reason", "by", "at", "until")},
+                # 0.105.0: the machine the hold is on and how it was reached.
+                **({"machine": chosen.machine} if chosen.machine else {}),
+                **({"transport": tr} if (tr := chosen.transport()) else {}),
                 "drained": not still,
                 "still_running": still,
             }

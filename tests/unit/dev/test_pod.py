@@ -773,6 +773,38 @@ def test_a_passing_run_publishes_its_output(tmp_path: Path) -> None:
     assert f"[piceli-dev] published site (key {'a' * 16})" in lines
 
 
+def test_the_toolchain_version_finishes_the_key_when_asked_for(
+    tmp_path: Path,
+) -> None:
+    """0.105.0: ``key_toolchain``: the key is made here, with the digest of the
+    profile's toolchain probe; the run's env and reads are kept in the meta."""
+    from piceli.dev import outputs
+
+    data = _archive({"app/a.txt": "x"})
+    probe = ["sh", "-c", "echo rustc 1.91.0"]
+    command = ["sh", "-c", "mkdir -p dist && echo page > dist/index.html"]
+    env = {"CARGO_INCREMENTAL": "0"}
+    asked = _publish(env=env, key_toolchain=True, reads=["web", "lib:src"])
+    spec = _spec(data, command, publish=[asked], toolchain_probe=probe)
+    result, lines = _run(tmp_path, data, spec)
+    version = outputs.toolchain_digest(b"rustc 1.91.0\n")
+    key = outputs.key("site", "b" * 64, ["sh", "-c", "build"], "wasm", env, version)
+    assert result["published"][0]["key"] == key != "a" * 64
+    entry = tmp_path / "cache" / "outputs" / "site" / key
+    meta = json.loads((entry / "meta.json").read_text())
+    assert meta["env"] == env and meta["reads"] == ["web", "lib:src"]
+    assert meta["kind"] == "dir"
+    # Not asked for: the client's key stands, whatever the toolchain is.
+    plain = _spec(data, command, publish=[_publish()], toolchain_probe=probe)
+    result, _ = _run(tmp_path, data, plain, "w2")
+    assert result["published"][0]["key"] == "a" * 64
+    # Asked for, but the profile has no probe: said, and the key stays.
+    nothing = _spec(data, command, publish=[_publish(key_toolchain=True)])
+    result, lines = _run(tmp_path, data, nothing, "w3")
+    assert result["published"][0]["key"] == "a" * 64
+    assert any("toolchain version not read (site)" in line for line in lines)
+
+
 def test_a_failed_or_refused_run_publishes_nothing(tmp_path: Path) -> None:
     data = _archive({"app/a.txt": "x"})
     spec = _spec(data, ["sh", "-c", "mkdir -p dist && touch dist/x && exit 1"])

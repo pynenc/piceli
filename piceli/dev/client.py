@@ -95,8 +95,12 @@ class RunRequest:
     #: its build host (PATH relative to the root source, or ``target/...``).
     publish: dict[str, str] = field(default_factory=dict)
     #: 0.103.0: ``--reads PATH``: what those outputs are made from, relative
-    #: to the root source's repository.
+    #: to the root source's repository. 0.105.0: ``SOURCE:PATH`` reads a
+    #: source the run ships (``--source``).
     reads: list[str] = field(default_factory=list)
+    #: 0.105.0: ``--key-toolchain``: the toolchain version the profile's
+    #: ``toolchain`` probe reads on the host is part of the outputs' keys.
+    key_toolchain: bool = False
 
 
 def queue_lines(status: dict[str, Any] | None) -> list[str]:
@@ -130,6 +134,15 @@ def queue_lines(status: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def _where(host: Any) -> str:
+    """0.105.0: ``HOST`` and, when it names a machine, ``(machine M, via
+    ssh)``: where an output is kept."""
+    from piceli.dev.hosts import machine_text
+
+    text = machine_text(host)
+    return host.name + (f" ({text})" if text else "")
+
+
 def publishing(request: RunRequest, profile: str, host: Any) -> list[dict[str, Any]]:
     """0.103.0: what the run publishes, for the wrapper's spec: per
     ``--publish`` its ``name``, ``path`` (in the run's tree), ``key``,
@@ -139,7 +152,9 @@ def publishing(request: RunRequest, profile: str, host: Any) -> list[dict[str, A
 
     :raises DevError: ``dev-run-invalid`` (``--publish`` without ``--reads``
         or the other way round, an invalid name or path, the cluster's
-        builder node), ``dev-source-invalid``, ``dev-ref-unknown``.
+        builder node), ``dev-reads-source-unknown`` (0.105.0: ``--reads
+        SOURCE:PATH`` of a source the run does not ship),
+        ``dev-source-invalid``, ``dev-ref-unknown``.
     """
     if not request.publish and not request.reads:
         return []
@@ -157,37 +172,66 @@ def publishing(request: RunRequest, profile: str, host: Any) -> list[dict[str, A
     from piceli.dev.pack import resolve, toplevel
 
     try:
-        reads = sorted({outputs.check_path(item, "--reads") for item in request.reads})
         named = {
             outputs.check_name(name): outputs.check_path(path, "--publish")
             for name, path in request.publish.items()
         }
+        wanted: dict[str | None, set[str]] = {}
+        for item in request.reads:
+            source, path = outputs.split_read(item, "--reads")
+            wanted.setdefault(
+                None if source == request.root.name else source, set()
+            ).add(path)
     except ValueError as error:
         raise DevError("dev-run-invalid", str(error)) from None
-    repo = toplevel(request.root.path)
-    commit = None if request.root.ref is None else resolve(repo, request.root.ref)
-    try:
-        entries, refused = outputs.tree_entries(repo, reads, commit)
-    except ValueError as error:
-        raise DevError("dev-source-invalid", str(error)) from None
+    # 0.105.0: a read of another source is checked before anything runs.
+    shipped = {extra.name: extra for extra in request.extras}
+    for source in wanted:
+        if source is not None and source not in shipped:
+            raise DevError(
+                "dev-reads-source-unknown",
+                f"--reads {source}:...: the run ships no source named {source!r} "
+                f"(sources: {', '.join([request.root.name, *shipped])})",
+            )
+    entries: list[tuple[str, str, bool]] = []
+    refused: str | None = None
+    reads: list[str] = []
+    for source, paths in wanted.items():
+        item = request.root if source is None else shipped[source]
+        repo = toplevel(item.path)
+        commit = None if item.ref is None else resolve(repo, item.ref)
+        try:
+            found, why = outputs.tree_entries(repo, sorted(paths), commit)
+        except ValueError as error:
+            raise DevError("dev-source-invalid", str(error)) from None
+        entries += outputs.prefixed(found, source)
+        if why is not None and refused is None:
+            refused = why if source is None else f"{source}: {why}"
+        reads += [path if source is None else f"{source}:{path}" for path in paths]
+    reads.sort()
     digest = outputs.reads_digest(entries)
-    found: list[dict[str, Any]] = []
+    env = dict(request.env)
+    found_outputs: list[dict[str, Any]] = []
     for name, path in named.items():
         if not (path == "target" or path.startswith("target/")):
             path = f"{request.root.name}/{path}".rstrip("/")
-        found.append(
+        found_outputs.append(
             {
                 "name": name,
                 "path": path,
-                "key": outputs.key(name, digest, request.command, profile),
+                # 0.105.0: without a toolchain this is the final key; with
+                # --key-toolchain the host reads the version and finishes it.
+                "key": outputs.key(name, digest, request.command, profile, env),
                 "reads_digest": digest,
                 "reads": reads,
                 "command": list(request.command),
                 "profile": profile,
+                **({"env": env} if env else {}),
+                **({"key_toolchain": True} if request.key_toolchain else {}),
                 **({"refused": refused} if refused else {}),
             }
         )
-    return found
+    return found_outputs
 
 
 def _iso_now() -> str:
@@ -283,7 +327,17 @@ def run(
         "profile": profile.name,
         "node": dev.node if host is None or host.kind == "cluster" else None,
         # 0.20: where it ran (a build host's name, kind and platform).
-        **({"host": host.describe()} if host is not None else {}),
+        # 0.105.0: and how this client reached it, when it declares ssh.
+        **(
+            {
+                "host": {
+                    **host.describe(),
+                    **({"transport": t} if (t := host.transport()) else {}),
+                }
+            }
+            if host is not None
+            else {}
+        ),
         "requester": request.requester,
         "priority": request.priority,
     }
@@ -320,8 +374,12 @@ def run(
                 + (
                     f"will publish nothing ({item['name']}): {item['refused']}"
                     if item.get("refused")
-                    else f"publishes {item['name']} if it passes "
-                    f"(key {item['key'][:16]})"
+                    else f"publishes {item['name']} if it passes on {_where(host)} "
+                    + (
+                        "(the host reads the toolchain and sets the key)"
+                        if item.get("key_toolchain")
+                        else f"(key {item['key'][:16]})"
+                    )
                 )
             )
     # Removed on every exit, SIGTERM and SIGHUP included (piceli.tempfiles).
