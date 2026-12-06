@@ -58,6 +58,10 @@ when a development run on the build host stored it, copies it into
 ``reuse_into`` instead of running the command
 (:mod:`piceli.artifacts.host_execution`). ``reuse`` without the other keys is
 refused (``invalid-spec``); the spec digest and the plan hash cover them.
+0.105.0: ``reads`` entries may be ``"CONTEXT:PATH"`` (an unknown context is
+``reuse-reads-unknown``), ``reuse_env`` and ``reuse_toolchain`` put the run's
+``--env`` and its toolchain version in the key, and a reused directory
+replaces ``reuse_into`` whole.
 
 * `HostBuildSpec.from_toml` parses and validates; nothing runs.
 * `HostBuildSpec.plan` scans the contexts and pins the tools (hashes them). It
@@ -329,7 +333,16 @@ class HostFileOutput:
 
 #: 0.103.0: the keys of a command table that reuses a stored output.
 REUSE_KEYS = frozenset(
-    {"reuse", "reads", "reads_context", "reuse_command", "reuse_profile", "reuse_into"}
+    {
+        "reuse",
+        "reads",
+        "reads_context",
+        "reuse_command",
+        "reuse_profile",
+        "reuse_into",
+        "reuse_env",
+        "reuse_toolchain",
+    }
 )
 _PROFILE = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 _TARGET_PREFIX = "$CARGO_TARGET_DIR"
@@ -350,6 +363,11 @@ class CommandReuse:
     profile: str
     into: str
     context: str | None = None
+    #: 0.105.0: the run's ``--env`` variables that are part of the key.
+    env: tuple[tuple[str, str], ...] = ()
+    #: 0.105.0: the command whose output is the toolchain version in the key
+    #: (the run's profile ``toolchain`` probe, with ``--key-toolchain``).
+    toolchain: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -359,6 +377,13 @@ class CommandReuse:
             "reuse_command": list(self.command),
             "reuse_profile": self.profile,
             "reuse_into": self.into,
+            # 0.105.0: only when set, so earlier specs keep their hashes.
+            **({"reuse_env": dict(self.env)} if self.env else {}),
+            **(
+                {"reuse_toolchain": list(self.toolchain)}
+                if self.toolchain is not None
+                else {}
+            ),
         }
 
 
@@ -392,19 +417,35 @@ def _reuse(item: Mapping[str, Any], what: str) -> CommandReuse | None:
         raise _fail(f"{what}: reads must list 1-64 paths")
     if not all(isinstance(value, str) for value in reads):
         raise _fail(f"{what}: reads must list paths")
-    try:
-        normal = tuple(outputs.check_path(value, "reads entry") for value in reads)
-    except ValueError as error:
-        raise _fail(f"{what}: {error}") from None
-    if len(set(normal)) != len(normal):
-        raise _fail(f"{what}: reads lists a path twice")
     context = item.get("reads_context")
     if context is not None:
         _match(_NAME, context, f"{what} reads_context")
+    try:
+        # 0.105.0: "CONTEXT:PATH" reads another context; the default
+        # context's own paths are listed bare (the key is the same).
+        pairs = [outputs.split_read(value, "reads entry") for value in reads]
+    except ValueError as error:
+        raise _fail(f"{what}: {error}") from None
+    pairs = [(None if name == context else name, path) for name, path in pairs]
+    if len(set(pairs)) != len(pairs):
+        raise _fail(f"{what}: reads lists a path twice")
+    normal = tuple(path if name is None else f"{name}:{path}" for name, path in pairs)
     into = item["reuse_into"]
     if not isinstance(into, str):
         raise _fail(f"invalid {what} reuse_into")
     _template(into, f"{what} reuse_into", _reuse_into)
+    env = item.get("reuse_env") or {}
+    if not isinstance(env, dict) or len(env) > 64:
+        raise _fail(f"{what}: reuse_env is a table of at most 64 variables")
+    for variable, value in env.items():
+        if (
+            not isinstance(variable, str)
+            or not isinstance(value, str)
+            or _ENV_KEY.fullmatch(variable) is None
+            or _ENV_VALUE.fullmatch(value) is None
+        ):
+            raise _fail(f"{what}: reuse_env holds invalid variable names or values")
+    toolchain = item.get("reuse_toolchain")
     return CommandReuse(
         name=name,
         reads=tuple(sorted(normal)),
@@ -412,6 +453,10 @@ def _reuse(item: Mapping[str, Any], what: str) -> CommandReuse | None:
         profile=_match(_PROFILE, item["reuse_profile"], f"{what} reuse_profile"),
         into=into,
         context=context,
+        env=tuple(sorted(env.items())),
+        toolchain=None
+        if toolchain is None
+        else _argv(toolchain, f"{what} reuse_toolchain"),
     )
 
 
@@ -657,6 +702,15 @@ class HostBuildSpec:
                         f"{what}: reuse {item.name!r} reads unknown context "
                         f"{item.context!r}"
                     )
+                for read in item.reads:  # 0.105.0: "CONTEXT:PATH"
+                    named = read.partition(":")[0] if ":" in read else None
+                    if named is not None and named not in contexts:
+                        raise BuildSpecError(
+                            "reuse-reads-unknown",
+                            f"{what}: reuse {item.name!r} reads {read!r}: no "
+                            f"context named {named!r} (contexts: "
+                            f"{', '.join(contexts)})",
+                        )
                 found = uses_placeholder(item.into)
                 if what == "build.shared_commands" and found is not None:
                     raise _fail(

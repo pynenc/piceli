@@ -1626,7 +1626,8 @@ Run COMMAND on the builder for a commit (--ref) or a working tree (default: here
 | `--artifacts-dir` | path | `piceli-dev-artifacts` | Where artifacts land (under RUN/) |
 | `--env` | text (repeatable) |  | NAME=VALUE, or NAME for its value here, over the profile's env for this run (repeat; not for secrets: the run's Job shows it) |
 | `--publish` | text (repeatable) |  | NAME=PATH: when the run passes, keep PATH (in the repository, or target/... in the target dir) on the build host for host builds to reuse (repeat; needs --reads; 0.103.0) |
-| `--reads` | text (repeatable) |  | A path of the repository the published outputs are made from (repeat; their tracked files make the outputs' key; 0.103.0) |
+| `--reads` | text (repeatable) |  | A path the published outputs are made from: PATH of the root source, or SOURCE:PATH of a source the run ships with --source (repeat; their tracked files make the outputs' key; 0.103.0, SOURCE: 0.105.0) |
+| `--key-toolchain` | boolean | `False` | Put the toolchain version (the profile's toolchain probe, read on the host) in the published outputs' keys; the host build's reuse_toolchain must read the same (0.105.0) |
 | `--queue-timeout` | integer | `3600` | Seconds to wait for a slot |
 | `--unschedulable-seconds` | integer | `60` | Fail when the run's pod finds no node for this long, with the scheduler's reason (0.35.0) |
 | `--quiet` | boolean | `False` | Do not stream the run's log (the tail is still in the result) |

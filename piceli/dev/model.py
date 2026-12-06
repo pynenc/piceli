@@ -199,6 +199,26 @@ _CONTEXT = re.compile(
 _CLI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}")
 #: 0.104.0: ``BuildHost.machine``: a host name or its short name.
 _MACHINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+#: 0.105.0: ``BuildHost.ssh``: the CLI's own SSH transport, ``ssh://[user@]host[:port]``.
+_SSH = re.compile(r"ssh://(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._:-]{0,252}")
+#: 0.105.0: the variable that names this machine for ``BuildHost.machine``.
+MACHINE_ENV = "PICELI_MACHINE"
+
+
+def short_name(name: str) -> str:
+    """A machine's short host name: lowercase, without its domain."""
+    return name.strip().split(".")[0].lower()
+
+
+def local_machine() -> str:
+    """0.105.0: this machine's short host name (``PICELI_MACHINE`` overrides
+    it), what ``BuildHost.machine`` is compared with."""
+    import os
+    import socket
+
+    return short_name(os.environ.get(MACHINE_ENV) or socket.gethostname())
+
+
 HOST_KINDS = ("docker", "native", "cluster")
 #: 0.22.0: health events within the window that quarantine a build host.
 QUARANTINE_AFTER = 2
@@ -259,10 +279,16 @@ class BuildHost:
         development cache may hold (``300Gi``), instead of
         ``DevBuilds.cache_size`` times ``cache_budget``: a host with more disk
         than the cluster's claim keeps more lineages warm.
-    :param machine: 0.104.0: the machine this host lives on (``amedes``).
+    :param machine: 0.104.0: the machine this host lives on (``shop-1``).
         Hosts that name the same machine share it: a hold of one of them
         (``piceli dev hold``, the cluster's builder node included) holds them
         all. ``None``: the host is alone on its machine.
+    :param ssh: 0.105.0, ``docker`` only: ``ssh://user@host``, the CLI's SSH
+        transport to the engine of ``machine`` for every other machine. On
+        ``machine`` itself (compared with its short host name, or
+        ``PICELI_MACHINE``) the local ``context`` socket is used. Needs
+        ``machine``; with ``ssh`` the ``context`` is a local ``unix://``
+        socket or ``None``. Without ``ssh`` nothing changes.
     """
 
     name: str
@@ -282,6 +308,7 @@ class BuildHost:
     roots_dir: str | None = None
     cache_max: str | None = None
     machine: str | None = None
+    ssh: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _LABEL.fullmatch(self.name):
@@ -354,6 +381,21 @@ class BuildHost:
                 f"host {self.name}: machine is a host name (letters, digits, "
                 "'.', '_' and '-')"
             )
+        if self.ssh is not None:
+            if self.kind != "docker" or not isinstance(self.ssh, str):
+                raise _invalid(f"host {self.name}: ssh is for docker hosts only")
+            if not _SSH.fullmatch(self.ssh):
+                raise _invalid(f"host {self.name}: ssh is an ssh://user@host URL")
+            if self.machine is None:
+                raise _invalid(
+                    f"host {self.name}: ssh needs machine (the machine whose "
+                    "engine the local context reaches)"
+                )
+            if self.context is not None and not self.context.startswith("unix://"):
+                raise _invalid(
+                    f"host {self.name}: with ssh, context is a local unix:// "
+                    "socket (or None); ssh is used from the other machines"
+                )
         if self.cache_max is not None and (
             self.kind == "cluster" or (_bytes(self.cache_max) or 0) < 1 << 30
         ):
@@ -381,6 +423,20 @@ class BuildHost:
         """A Job on a cluster node (``node`` defaults to ``name``)."""
         return cls(name, "cluster", node=node or name, **options)
 
+    def transport(self, local: str | None = None) -> str | None:
+        """0.105.0: how this client reaches the host's engine when it declares
+        ``ssh``: ``"local"`` (on its machine, through ``context``) or
+        ``"ssh"``; ``None`` without ``ssh`` (nothing changes)."""
+        if self.ssh is None or self.machine is None:
+            return None
+        here = short_name(local) if local else local_machine()
+        return "local" if short_name(self.machine) == here else "ssh"
+
+    def engine_context(self, local: str | None = None) -> str | None:
+        """0.105.0: the container CLI context this client uses: ``ssh`` from
+        another machine, else ``context``."""
+        return self.ssh if self.transport(local) == "ssh" else self.context
+
     def describe(self) -> dict[str, Any]:
         return (
             {
@@ -400,6 +456,7 @@ class BuildHost:
                     "roots_dir": self.roots_dir,
                     "cache_max": self.cache_max,
                     "machine": self.machine,  # 0.104.0
+                    "ssh": self.ssh,  # 0.105.0: only when set
                     # 0.22.0: only when changed, so earlier declarations keep
                     # their hashes.
                     "quarantine_after": self.quarantine_after
@@ -442,6 +499,7 @@ class BuildHost:
             roots_dir=value.get("roots_dir"),
             cache_max=value.get("cache_max"),
             machine=value.get("machine"),
+            ssh=value.get("ssh"),
         )
 
 

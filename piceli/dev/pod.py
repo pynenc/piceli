@@ -2690,14 +2690,35 @@ def publish(
     cache: Path,
     run: Any,
     emit: Callable[[str], None],
+    version: str | None = None,
 ) -> list[dict[str, Any]]:
     """0.103.0: store what a run publishes (its spec's ``publish``) under
     ``cache/outputs`` (:func:`piceli.dev.outputs.store`) when it passed. A
     path is relative to the run's tree (``<root>/...``) or, ``target/...``,
-    to its target directory. One log line each; the result's ``published``."""
+    to its target directory. One log line each; the result's ``published``.
+
+    0.105.0: an entry that asks for the toolchain in its key
+    (``key_toolchain``) gets its final key here, from ``version`` (the digest
+    of the profile's toolchain probe); when the probe gave none, the key stays
+    the one without it and the log says so."""
     done: list[dict[str, Any]] = []
     for entry in entries:
         name, key = str(entry.get("name")), str(entry.get("key") or "")
+        if entry.get("key_toolchain"):
+            if version is None:
+                emit(
+                    f"[piceli-dev] toolchain version not read ({name}); the key is "
+                    "made without it: put the version in the command"
+                )
+            elif entry.get("reads_digest") and entry.get("command") is not None:
+                key = outputs.key(
+                    name,
+                    str(entry["reads_digest"]),
+                    entry["command"],
+                    str(entry.get("profile")),
+                    entry.get("env") or None,
+                    version,
+                )
         path = str(entry.get("path") or "")
         why = entry.get("refused")
         if why is None and not passed:
@@ -2721,6 +2742,10 @@ def publish(
                     field: entry.get(field)
                     for field in ("reads_digest", "command", "profile", "path")
                 }
+                if entry.get("env"):  # 0.105.0
+                    meta["env"] = entry["env"]
+                if entry.get("reads"):
+                    meta["reads"] = entry["reads"]
                 meta["run"] = run
                 try:
                     stored = outputs.store(
@@ -2747,17 +2772,18 @@ def publish(
 # ------------------------------------------------------------------ main
 
 
-def _toolchain(spec: dict[str, Any], env: dict[str, str] | None = None) -> str:
+def _probe(spec: dict[str, Any], env: dict[str, str] | None = None) -> bytes | None:
+    """The output of the profile's toolchain probe (``rustc --version``);
+    ``None`` when it has none or cannot run."""
     probe = spec.get("toolchain_probe")
     if not probe or shutil.which(probe[0]) is None:
-        return "none"
+        return None
     try:
-        output = subprocess.run(
+        return subprocess.run(
             probe, capture_output=True, timeout=120, check=False, env=env
         ).stdout
     except (OSError, subprocess.SubprocessError):
-        return "none"
-    return hashlib.sha256(output).hexdigest()[:10]
+        return None
 
 
 # ------------------------------------------------- the source's toolchain (0.20)
@@ -2912,6 +2938,7 @@ def main(
     min_free = float(spec.get("cache_min_free_ratio") or 0)
     tree = work / "tree"
     collected = False
+    version: str | None = None  # 0.105.0: the toolchain's identity in a key
     for scratch in ("home", "tmp"):
         (work / scratch).mkdir(parents=True, exist_ok=True)
     try:
@@ -2958,7 +2985,12 @@ def main(
                 result["toolchain"] = {"rust": done_report}
             else:  # a native host: its own rustup reads the file itself
                 result["toolchain"] = {"rust": {**pin, "installed": False}}
-        toolchain = _toolchain(spec, {**os.environ, **selected} if selected else None)
+        probed = _probe(spec, {**os.environ, **selected} if selected else None)
+        toolchain = (
+            "none" if probed is None else hashlib.sha256(probed).hexdigest()[:10]
+        )
+        if probed is not None and probed.strip():
+            version = outputs.toolchain_digest(probed)  # 0.105.0: for the keys
         timeline.phase("lineage")
         limit = int(spec.get("cache_max_bytes") or 1 << 62)
         share = float(spec.get("cache_free_share") or 0)
@@ -3577,6 +3609,7 @@ def main(
                     cache,
                     spec.get("run"),
                     emit,
+                    version,
                 )
             except Exception as error:  # a report, never the run's outcome
                 emit(f"[piceli-dev] published nothing: {type(error).__name__}")

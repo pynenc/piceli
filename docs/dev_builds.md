@@ -132,7 +132,38 @@ slower than native; for Rust prefer a native run that cross-compiles with
 its platforms, busy slots and waiting runs, and (0.103.0) its hold, if
 someone holds it (see [hold a build host](#the-queue)). (0.104.0) A host
 declared with `machine="shop-1"` says which machine it lives on; hosts that
-name the same machine are held together.
+name the same machine are held together. (0.105.0) A docker host that also
+declares `ssh=` says how it is reached from each machine
+({ref}`one host, two transports <one-host-two-transports>`).
+
+(one-host-two-transports)=
+### One host, two transports (0.105.0)
+
+A docker host's engine is reached through its local socket from the machine
+it runs on, and over SSH from every other machine. Declare both once:
+
+```python
+BuildHost.docker(
+    "shop-docker",
+    context="unix:///var/run/docker.sock",  # on the machine itself
+    machine="shop-1",
+    ssh="ssh://builder@shop-1.example.org",  # from any other machine
+)
+```
+
+The client compares `machine` with this machine's short host name
+(`PICELI_MACHINE` overrides it, for a container or a name that differs).
+On `shop-1` the container CLI runs with the `context`; anywhere else with
+`--host ssh://...`. Rules: `ssh` is an `ssh://` URL, for docker hosts, and
+needs `machine`; with `ssh` the `context` is a local `unix://` socket or
+left out. A host without `ssh` is reached as before, whatever `machine` says.
+
+Everything that names the host says the machine and the transport: `piceli
+dev hosts` (`machine shop-1 (ssh)` or `(local socket)`; `--json` has
+`machine` and `transport`), `piceli dev hold` (the line it prints and its
+`--json`), the queue history records of a run (`machine`, `transport`) and
+the run's `host` in its result. The line of `--publish` says which host and
+machine keep the output.
 
 **Each host keeps its own queue,** so it works while the cluster (or its
 GitOps controller) is down, and every client of the host shares it: on a
@@ -305,10 +336,27 @@ piceli dev run --host builder-1 --profile wasm \
   directory (`$CARGO_TARGET_DIR`). `--reads PATH` (repeat) names what the
   output is made from, relative to the repository root. One needs the
   other (`dev-run-invalid`).
+- (0.105.0) **Reads from several sources.** `--reads SOURCE:PATH` reads a
+  source the run ships with `--source NAME=PATH[@REF]`; a bare `PATH` (or
+  the root source's own name in front) is the root source's, as before.
+  Every path of every source is in the key, listed with its source name, so
+  a host build with a context of the same name and the same paths gets the
+  same key. A source the run does not ship is refused before anything runs
+  (`dev-reads-source-unknown`).
 - Before anything ships, the client computes the output's key: a SHA-256
   (Secure Hash Algorithm) digest of the name, the command, the profile
   and the content of every tracked file under the `--reads` paths. The
-  run prints the first 16 characters.
+  run prints the first 16 characters. (0.105.0) The variables of `--env`
+  are in the key too (their names and values, in any order); a run with
+  none keeps the key it had in 0.104.0. With `--key-toolchain` the
+  toolchain version is also in the key: the output of the profile's
+  `toolchain` probe (default `rustc --version`), read on the build host
+  once the run has its toolchain; the key printed at the start is then
+  finished there, and the result's `published` has the final one. When the
+  host cannot read it (no probe, or it fails) the log says `toolchain
+  version not read` and the key is made without it: put the version in the
+  command (its argv) instead. The profile's own `env` is not in the key:
+  rename the profile when it changes.
 - Only a run that **passed** keeps its output, under
   `outputs/<name>/<key>/` in the build host's development cache. The log
   says `published <name> (key <k>)`, or `published nothing` and why: the
@@ -523,7 +571,10 @@ names `shop-1`, each with a hold of its own that says `(machine shop-1, held
 with builder-1)`: their dev runs wait, and `piceli builder serve` on them
 claims no build. The hold is taken and released together: when one of them
 is already held by someone else, or its engine does not answer, nothing is
-held and the command says which. `--release` ends the node's hold and
+held and the command says which. (0.105.0) A docker mate that declares
+`ssh` is held through it from another machine, so the hold of the node can
+be taken from any machine. A native host has no remote transport: its queue
+is lock files on its own machine, so hold it from there. `--release` ends the node's hold and
 the ones it made. A host that names another machine, or none, is not
 touched. `machine` is a host name (letters, digits, `.`, `_`, `-`); without
 it nothing changes. A hold of a docker or native host alone holds only that

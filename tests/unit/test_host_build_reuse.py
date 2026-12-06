@@ -229,3 +229,146 @@ def test_the_builder_container_mounts_the_dev_cache_read_only() -> None:
     (argv,) = calls
     assert "piceli-dev-cache:/dev-cache:ro" in argv
     assert f"{outputs.OUTPUTS_ENV}=/dev-cache/outputs" in argv
+
+
+# ------------------------------------------------------------------ 0.105.0
+
+
+def _lib_spec(project: Path, cache: Path, **reuse: Any) -> HostBuildSpec:
+    """The project with a second context ``lib`` (``util.txt``)."""
+    lib = project.parent / "lib"
+    lib.mkdir(exist_ok=True)
+    if not (lib / "util.txt").exists():
+        (lib / "util.txt").write_text("util 1\n")
+    value = tomllib.loads(project.read_text())
+    value["context"]["lib"] = {"path": "lib", "include": ["*.txt"]}
+    value["build"]["shared_commands"][0] = {
+        "run": value["build"]["shared_commands"][0],
+        **REUSE,
+        "reads_context": "src",
+        **reuse,
+    }
+    spec = HostBuildSpec.from_dict(value, project.parent)
+    return spec.for_node(FACTS_16K).with_cache_dir(cache)
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _store_dir(tmp_path: Path, key: str, text: str = "from the dev run\n") -> Path:
+    root = tmp_path / "dev-cache" / "outputs"
+    stored = tmp_path / "published"
+    stored.mkdir(exist_ok=True)
+    (stored / "app.wasm").write_text(text)
+    outputs.store(root, "site", key, stored, {"run": "r1"})
+    return root
+
+
+def test_reads_may_name_another_context(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``reads = ["CONTEXT:PATH"]``: every path of every context is in the key,
+    the same one the run computes with ``--reads SOURCE:PATH``."""
+    digest = outputs.reads_digest(
+        [("main.txt", _sha("v1\n"), False)]
+        + outputs.prefixed([("util.txt", _sha("util 1\n"), False)], "lib")
+    )
+    both = outputs.key("site", digest, REUSE["reuse_command"], "wasm")
+    monkeypatch.setenv(outputs.OUTPUTS_ENV, str(_store_dir(tmp_path, both)))
+    cache = tmp_path / "cache"
+    spec = _lib_spec(project, cache, reads=["main.txt", "lib:util.txt"])
+    assert spec.shared_command_reuse[0].reads == ("lib:util.txt", "main.txt")  # type: ignore[union-attr]
+    receipt, runner, _ = _build(spec, tmp_path / "out")
+    step = next(item for item in receipt["steps"] if item["kind"] == "shared-1")
+    assert step["reuse"]["outcome"] == "reused" and step["reuse"]["key"] == both
+    # The default context's own name in front is the bare path.
+    same = _lib_spec(project, cache, reads=["src:main.txt", "lib:util.txt"])
+    assert same.shared_command_reuse[0].reads == ("lib:util.txt", "main.txt")  # type: ignore[union-attr]
+    # Every path counts: a file of the other context changes the key.
+    (project.parent / "lib" / "util.txt").write_text("util changed\n")
+    receipt, _, _ = _build(
+        _lib_spec(project, cache, reads=["main.txt", "lib:util.txt"]),
+        tmp_path / "out2",
+    )
+    step = next(item for item in receipt["steps"] if item["kind"] == "shared-1")
+    assert step["reuse"]["outcome"] == "built" and step["reuse"]["key"] != both
+
+
+def test_an_unknown_context_in_reads_is_refused_when_the_spec_is_read(
+    project: Path, tmp_path: Path
+) -> None:
+    with pytest.raises(BuildSpecError, match="no context named 'web'") as error:
+        _lib_spec(project, tmp_path / "cache", reads=["main.txt", "web:app"])
+    assert error.value.code == "reuse-reads-unknown"
+    from piceli.errors import ERRORS
+
+    assert "reuse-reads-unknown" in ERRORS
+    # A malformed one is the spec's ordinary refusal.
+    assert "relative path" in refused(document(reads=["lib:../up"]))
+
+
+def test_the_runs_env_and_a_declared_toolchain_are_in_the_key(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    digest = outputs.reads_digest([("main.txt", _sha("v1\n"), False)])
+    env = {"CARGO_INCREMENTAL": "0"}
+    with_env = outputs.key("site", digest, REUSE["reuse_command"], "wasm", env)
+    assert with_env != _key()
+    monkeypatch.setenv(outputs.OUTPUTS_ENV, str(_store_dir(tmp_path, with_env)))
+    spec = _spec(project, cache, reuse_env=env)
+    receipt, _, _ = _build(spec, tmp_path / "out")
+    step = next(item for item in receipt["steps"] if item["kind"] == "shared-1")
+    assert step["reuse"] == {"name": "site", "key": with_env, "outcome": "reused"}
+    # The plan hash covers it; without env nothing is added to the entry.
+    assert spec.plan().plan_hash != _spec(project, cache).plan().plan_hash
+    assert "reuse_env" not in _spec(project, cache).to_dict()["shared_commands"][0]
+    # The toolchain version: a declared tool's output, in the key.
+    version = outputs.toolchain_digest(b"rustc 1.91.0\n")
+    with_tool = outputs.key(
+        "site", digest, REUSE["reuse_command"], "wasm", None, version
+    )
+    monkeypatch.setenv(outputs.OUTPUTS_ENV, str(_store_dir(tmp_path, with_tool)))
+    probe = ["sh", "-c", "echo rustc 1.91.0"]
+    receipt, _, said = _build(
+        _spec(project, cache, reuse_toolchain=probe), tmp_path / "o2"
+    )
+    step = next(item for item in receipt["steps"] if item["kind"] == "shared-1")
+    assert step["reuse"]["key"] == with_tool and step["reuse"]["outcome"] == "reused"
+    assert not any("toolchain version not read" in line for line in said)
+
+
+def test_a_toolchain_that_cannot_be_read_is_said_and_left_out(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(outputs.OUTPUTS_ENV, str(_store_dir(tmp_path, _key())))
+    cache = tmp_path / "cache"
+    # `rustc` is not a declared tool of this build: it is never run.
+    spec = _spec(project, cache, reuse_toolchain=["rustc", "--version"])
+    receipt, _, said = _build(spec, tmp_path / "out")
+    step = next(item for item in receipt["steps"] if item["kind"] == "shared-1")
+    assert step["reuse"] == {"name": "site", "key": _key(), "outcome": "reused"}
+    assert any(
+        "toolchain version not read (rustc)" in line and "reuse_command" in line
+        for line in said
+    )
+    # A probe that fails reads nothing either.
+    failing = ["sh", "-c", "exit 3"]
+    _, _, said = _build(_spec(project, cache, reuse_toolchain=failing), tmp_path / "o2")
+    assert any("toolchain version not read (sh)" in line for line in said)
+
+
+def test_a_reused_directory_replaces_the_target_whole(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(outputs.OUTPUTS_ENV, str(_store_dir(tmp_path, _key())))
+    cache = tmp_path / "cache"
+    old = cache / "target" / "shared" / "site"
+    old.mkdir(parents=True)
+    (old / "from-an-earlier-build.txt").write_text("stale\n")
+    receipt, _, _ = _build(_spec(project, cache), tmp_path / "out")
+    step = next(item for item in receipt["steps"] if item["kind"] == "shared-1")
+    assert step["reuse"]["outcome"] == "reused"
+    assert (old / "app.wasm").read_text() == "from the dev run\n"
+    assert not (old / "from-an-earlier-build.txt").exists()

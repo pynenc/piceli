@@ -238,6 +238,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`dev-not-enabled`](#error-dev-not-enabled) | dev | no |
 | [`dev-profile-unknown`](#error-dev-profile-unknown) | dev | no |
 | [`dev-queue-timeout`](#error-dev-queue-timeout) | dev | yes |
+| [`dev-reads-source-unknown`](#error-dev-reads-source-unknown) | dev | no |
 | [`dev-ref-unknown`](#error-dev-ref-unknown) | dev | no |
 | [`dev-registry-src-damaged`](#error-dev-registry-src-damaged) | dev | yes |
 | [`dev-run-abandoned`](#error-dev-run-abandoned) | dev | yes |
@@ -711,6 +712,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`retention-invalid`](#error-retention-invalid) | retention | no |
 | [`retention-live-unknown`](#error-retention-live-unknown) | retention | yes |
 | [`retention-not-approved`](#error-retention-not-approved) | retention | yes |
+| [`reuse-reads-unknown`](#error-reuse-reads-unknown) | build-spec | no |
 | [`rollout-stopped`](#error-rollout-stopped) | gitops | no |
 | [`rollout-waiting`](#error-rollout-waiting) | gitops | yes |
 | [`rotate-not-valid-for-rollback`](#error-rotate-not-valid-for-rollback) | release | no |
@@ -1692,6 +1694,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Build plan not approved.** `--approve-plan` does not match the current build plan hash (the spec or inputs changed).
 
 - **Fix:** Run `build-spec preview` again and approve the new plan hash.
+- **Retry-safe:** no
+
+(error-reuse-reads-unknown)=
+### `reuse-reads-unknown`
+
+**A reuse reads path names an unknown context.** A command's `reads = ["CONTEXT:PATH"]` (0.105.0, build once, promote) names a context the build spec does not declare. The spec is refused when it is read, before anything runs.
+
+- **Fix:** Name a context declared under `[context.NAME]` in the spec, or list the path bare to read the build's default context (`reads_context`).
 - **Retry-safe:** no
 
 (error-smoke-env-secret)=
@@ -5679,6 +5689,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Wait for the queue (`piceli dev status`), raise `--queue-timeout`, or add slots (`DevBuilds(slots=...)`).
 - **Retry-safe:** yes
+
+(error-dev-reads-source-unknown)=
+### `dev-reads-source-unknown`
+
+**A --reads path names a source the run does not ship.** `piceli dev run --reads SOURCE:PATH` (0.105.0) names a source that is neither the root source nor one of the run's `--source NAME=PATH` sources. Nothing was packed or published.
+
+- **Fix:** Use a source name the run ships (`--source NAME=PATH@REF`, or the root source's name), or a bare PATH for the root source.
+- **Retry-safe:** no
 
 (error-dev-ref-unknown)=
 ### `dev-ref-unknown`

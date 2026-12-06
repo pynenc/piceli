@@ -817,7 +817,7 @@ class ContainerCli:
         self.popen = popen
 
     def argv(self, *args: str) -> list[str]:
-        context = self.host.context
+        context = self.host.engine_context()  # 0.105.0: ssh from another machine
         prefix = [self.host.cli]
         if context and "://" in context:
             prefix += ["--host", context]
@@ -1233,7 +1233,12 @@ class DockerPort:
 
         labels = job["metadata"]["labels"]
         record = history_record(
-            self.host.name, entry, labels.get(PROFILE_LABEL), time.time()
+            self.host.name,
+            entry,
+            labels.get(PROFILE_LABEL),
+            time.time(),
+            self.host.machine,
+            self.host.transport(),
         )
         try:
             self.cli.run(
@@ -1662,7 +1667,12 @@ class NativePort:
 
         labels = self.jobs[entry.run]["metadata"]["labels"]
         record = history_record(
-            self.host.name, entry, labels.get(PROFILE_LABEL), time.time()
+            self.host.name,
+            entry,
+            labels.get(PROFILE_LABEL),
+            time.time(),
+            self.host.machine,
+            self.host.transport(),
         )
         try:
             append_history(native_history_path(self.queue), record)
@@ -1772,16 +1782,36 @@ HISTORY_READ_SOURCE = (
 )
 
 
+def machine_text(host: BuildHost) -> str:
+    """0.105.0: ``machine shop-1`` and, when the host declares ``ssh``, how
+    this client reaches it (``local socket`` or ``ssh``); ``""`` without a
+    machine."""
+    if not host.machine:
+        return ""
+    transport = host.transport()
+    return f"machine {host.machine}" + (
+        f" ({'local socket' if transport == 'local' else 'ssh'})" if transport else ""
+    )
+
+
 def history_record(
-    host: str, entry: Entry, profile: str | None, started: float
+    host: str,
+    entry: Entry,
+    profile: str | None,
+    started: float,
+    machine: str | None = None,
+    transport: str | None = None,
 ) -> dict[str, Any]:
     """0.103.0: one queue history record: ``entry`` asked for a slot on
     ``host`` at ``queued_at`` (its queue entry's creation) and took one at
-    ``started`` (seconds since the epoch)."""
+    ``started`` (seconds since the epoch). 0.105.0: the host's ``machine``
+    and the ``transport`` this client used, when the host declares them."""
     queued = _epoch(entry.created) if entry.created else None
     return {
         "run": entry.run,
         "host": host,
+        **({"machine": machine} if machine else {}),
+        **({"transport": transport} if transport else {}),
         "requester": entry.requester,
         "priority": entry.priority,
         "profile": profile,
@@ -1914,6 +1944,10 @@ class HostState:
             "name": self.host.name,
             "kind": self.host.kind,
             **({"machine": self.host.machine} if self.host.machine else {}),
+            # 0.105.0: how this client reaches the engine (ssh declared).
+            **(
+                {"transport": transport} if (transport := self.host.transport()) else {}
+            ),
             "up": self.up,
             "detail": self.detail,
             "platforms": list(self.platforms),

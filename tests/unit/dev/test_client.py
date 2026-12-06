@@ -299,3 +299,138 @@ def test_publish_refusals_create_nothing(
     with pytest.raises(DevError) as raised:
         run(port, DEV, request, host=host)
     assert raised.value.code == "dev-run-invalid" and port.jobs == {}
+
+
+def _published_key(app: Path, tmp_path: Path, **request: object) -> tuple[str, dict]:  # type: ignore[type-arg]
+    from piceli.dev.model import BuildHost
+
+    port = LocalPort(tmp_path / "cluster")
+    result = run(
+        port,
+        request.pop("dev", DEV),  # type: ignore[arg-type]
+        RunRequest(
+            SourceRequest("shop", app, None),
+            ["sh", "t.sh"],
+            publish={"site": "dist"},
+            **request,  # type: ignore[arg-type]
+        ),
+        host=BuildHost("builder-1", "docker"),
+    )
+    assert result["state"] == "passed", result
+    (item,) = result["published"]
+    assert item["state"] == "published", item
+    return item["key"], result
+
+
+def test_reads_may_name_a_source_the_run_ships(tmp_path: Path) -> None:
+    """0.105.0: ``--reads SOURCE:PATH``; every path is in the key, a bare
+    PATH is the root's and the root's own name is the same as bare."""
+    from piceli.dev import outputs
+
+    app = repo(
+        tmp_path / "shop", {"web/lib.rs": "a", "t.sh": "mkdir -p dist; echo x > dist/i"}
+    )
+    lib = repo(tmp_path / "lib", {"src/lib.rs": "pub fn lib() {}\n"})
+    extras = [SourceRequest("lib", lib, None)]
+    key, result = _published_key(app, tmp_path, reads=["web", "lib:src"], extras=extras)
+    root_entries, _ = outputs.tree_entries(app, ["web"])
+    lib_entries, _ = outputs.tree_entries(lib, ["src"])
+    digest = outputs.reads_digest(root_entries + outputs.prefixed(lib_entries, "lib"))
+    assert key == outputs.key("site", digest, ["sh", "t.sh"], "sh")
+    assert result["publish"][0]["reads_digest"] == digest
+    # The root's name in front is the bare path.
+    same, _ = _published_key(
+        app, tmp_path, reads=["shop:web", "lib:src"], extras=extras
+    )
+    assert same == key
+    # Another file of the other source: another key.
+    (lib / "src" / "lib.rs").write_text("changed\n")
+    commit(lib, {})
+    again, _ = _published_key(app, tmp_path, reads=["web", "lib:src"], extras=extras)
+    assert again != key
+
+
+def test_reads_of_an_unknown_source_are_refused_before_anything_runs(
+    tmp_path: Path,
+) -> None:
+    from piceli.dev.model import BuildHost
+
+    app = repo(tmp_path / "shop", {"web/lib.rs": "a"})
+    port = LocalPort(tmp_path / "cluster")
+    request = RunRequest(
+        SourceRequest("shop", app, None),
+        ["true"],
+        publish={"site": "dist"},
+        reads=["web", "lib:src"],
+    )
+    with pytest.raises(DevError, match="no source named 'lib'") as raised:
+        run(port, DEV, request, host=BuildHost("builder-1", "docker"))
+    assert raised.value.code == "dev-reads-source-unknown" and port.jobs == {}
+
+
+def test_the_runs_env_and_toolchain_version_are_in_the_key(tmp_path: Path) -> None:
+    from piceli.dev import outputs
+
+    app = repo(
+        tmp_path / "shop",
+        {"web/lib.rs": "a", "t.sh": "mkdir -p dist; echo x > dist/i"},
+    )
+    plain, result = _published_key(app, tmp_path, reads=["web"])
+    entries, _ = outputs.tree_entries(app, ["web"])
+    digest = outputs.reads_digest(entries)
+    # No env, no toolchain: the key of 0.104.0.
+    assert plain == outputs.key("site", digest, ["sh", "t.sh"], "sh")
+    with_env, _ = _published_key(
+        app, tmp_path, reads=["web"], env={"CARGO_INCREMENTAL": "0"}
+    )
+    assert with_env == outputs.key(
+        "site", digest, ["sh", "t.sh"], "sh", {"CARGO_INCREMENTAL": "0"}
+    )
+    assert with_env != plain
+    # The toolchain version, read on the host, when asked for.
+    dev = DevBuilds(
+        node="builder-1",
+        image=IMAGE,
+        profiles=[
+            DevProfile("sh", tools=["sh"], toolchain=["sh", "-c", "echo rustc-1.91"])
+        ],
+    )
+    asked, result = _published_key(
+        app, tmp_path, reads=["web"], key_toolchain=True, dev=dev
+    )
+    version = outputs.toolchain_digest(b"rustc-1.91\n")
+    assert asked == outputs.key("site", digest, ["sh", "t.sh"], "sh", None, version)
+    # Not asked for: the key does not move with the toolchain.
+    quiet, _ = _published_key(app, tmp_path, reads=["web"], dev=dev)
+    assert quiet == plain
+
+
+def test_an_unreadable_toolchain_is_said_and_left_out_of_the_key(
+    tmp_path: Path,
+) -> None:
+    from piceli.dev import outputs
+
+    app = repo(
+        tmp_path / "shop",
+        {"web/lib.rs": "a", "t.sh": "mkdir -p dist; echo x > dist/i"},
+    )
+    lines: list[str] = []
+    from piceli.dev.model import BuildHost
+
+    result = run(
+        LocalPort(tmp_path / "cluster"),
+        DEV,  # its profile declares no toolchain probe
+        RunRequest(
+            SourceRequest("shop", app, None),
+            ["sh", "t.sh"],
+            publish={"site": "dist"},
+            reads=["web"],
+            key_toolchain=True,
+        ),
+        log=lines.append,
+        host=BuildHost("builder-1", "docker"),
+    )
+    assert any("toolchain version not read" in line for line in lines)
+    entries, _ = outputs.tree_entries(app, ["web"])
+    expected = outputs.key("site", outputs.reads_digest(entries), ["sh", "t.sh"], "sh")
+    assert result["published"][0]["key"] == expected

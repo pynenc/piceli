@@ -4,6 +4,41 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.105.0
+
+- **One docker host, two transports.** `BuildHost.docker(name,
+  context="unix:///var/run/docker.sock", machine="shop-1",
+  ssh="ssh://builder@shop-1.example.org")`: on the machine named `machine`
+  (compared with this machine's short host name; `PICELI_MACHINE` overrides
+  it) the container CLI uses the local `context`; from any other machine it
+  uses `ssh`. `ssh` is an `ssh://` URL, needs `machine`, and with it the
+  `context` is a local `unix://` socket or none; a host without `ssh` is
+  unchanged and keeps its hash. Holds, queues, `--publish`, queue history
+  records and `piceli dev hosts` (text and `--json`: `machine`,
+  `transport`) name the machine and the transport. A docker host of the
+  builder node's machine is now held through `ssh` from another machine;
+  a native host's queue is local files, so it is held from its own machine
+  ({doc}`dev_builds`).
+- **Reads across sources and contexts.** `piceli dev run --reads
+  SOURCE:PATH` (repeat) reads a source the run ships with `--source`; a host
+  build step's `reads = ["CONTEXT:PATH", ...]` reads several contexts. A bare
+  PATH keeps its meaning (the root source, the `reads_context`), and the
+  same paths on both sides give the same key; every path is in it. An
+  unknown source is refused before the run ships (`dev-reads-source-unknown`),
+  an unknown context when the spec is read (`reuse-reads-unknown`)
+  ({doc}`host_builds`).
+- **Reuse replaces the directory.** A reused directory output used to be
+  merged into `reuse_into`, leaving files of an earlier build. It now
+  replaces the directory whole: copied to a temporary sibling, then swapped
+  in; a failure leaves the old directory. A file output replaces the file as
+  before. Outputs stored by 0.104.0 have no kind and are merged as before.
+- **The run's env and toolchain are in the key.** The variables of `--env`
+  (host build: `reuse_env`) are in the key; `--key-toolchain` (host build:
+  `reuse_toolchain`, an argv of a declared tool) adds the toolchain version.
+  A toolchain that cannot be read is said in the log and left out of the
+  key: put the version in the command. A run with no `--env` and no
+  `--key-toolchain` keeps the key of 0.104.0, so stored outputs still match.
+
 ## Version 0.104.0
 
 - **`piceli dev hold` holds the cluster's builder node.** `--host NODE`

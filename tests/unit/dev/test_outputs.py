@@ -186,3 +186,178 @@ def test_stored_outputs_are_budget_units_oldest_first(tmp_path: Path) -> None:
     remove = next(item[3] for item in found if "docs" in item[2])
     assert remove() is True
     assert not (cache / "outputs" / "docs" / ("d" * 64)).exists()
+
+
+# ------------------------------------------------------------------ 0.105.0
+
+
+def test_a_key_without_env_or_toolchain_is_the_one_of_0_104_0() -> None:
+    """Existing stored outputs still match: the document is unchanged."""
+    import hashlib
+
+    digest = "d" * 64
+    document = (
+        '{"command":["cargo","build"],"name":"site","profile":"wasm",'
+        f'"reads_digest":"{digest}"}}'
+    )
+    expected = hashlib.sha256(document.encode()).hexdigest()
+    assert outputs.key("site", digest, ["cargo", "build"], "wasm") == expected
+    assert outputs.key("site", digest, ["cargo", "build"], "wasm", {}, None) == expected
+
+
+def test_env_and_toolchain_are_in_the_key() -> None:
+    base = outputs.key("site", "d" * 64, COMMAND, "wasm")
+    flagged = outputs.key("site", "d" * 64, COMMAND, "wasm", {"CARGO_INCREMENTAL": "0"})
+    other = outputs.key("site", "d" * 64, COMMAND, "wasm", {"CARGO_INCREMENTAL": "1"})
+    assert len({base, flagged, other}) == 3
+    # The order the variables are given in does not matter.
+    one = outputs.key("site", "d" * 64, COMMAND, "wasm", {"A": "1", "B": "2"})
+    two = outputs.key("site", "d" * 64, COMMAND, "wasm", {"B": "2", "A": "1"})
+    assert one == two
+    version = outputs.toolchain_digest(b"rustc 1.91.0 (abc 2026-10-01)\n")
+    assert version == outputs.toolchain_digest(b"  rustc 1.91.0 (abc 2026-10-01)")
+    newer = outputs.toolchain_digest(b"rustc 1.92.0 (def 2026-12-01)\n")
+    assert outputs.key("site", "d" * 64, COMMAND, "wasm", None, version) not in {
+        base,
+        outputs.key("site", "d" * 64, COMMAND, "wasm", None, newer),
+    }
+
+
+def test_reads_may_name_a_source_and_both_sides_agree(tmp_path: Path) -> None:
+    """``SOURCE:PATH``: the run's source and the build's context of that
+    name give the same digest, and every path is in it."""
+    app = repo(tmp_path / "shop", FILES)
+    lib = repo(tmp_path / "lib", {"src/lib.rs": "pub fn lib() {}\n", "x.md": "no\n"})
+    root, _ = outputs.tree_entries(app, ["crates"])
+    other, why = outputs.tree_entries(lib, ["src"])
+    assert why is None
+    digest = outputs.reads_digest(root + outputs.prefixed(other, "lib"))
+    # The builder's side: two staged contexts, the second one named "lib".
+    checkout = tmp_path / "checkout"
+    git(tmp_path, "clone", "-q", str(app), str(checkout))
+    sibling = tmp_path / "sibling"
+    git(tmp_path, "clone", "-q", str(lib), str(sibling))
+    context = ContextSelection(("**",))
+    entries = [
+        (i.path, i.sha256.removeprefix("sha256:"), i.executable)
+        for i in context.scan(checkout).files
+        if outputs.under(i.path, ["crates"])
+    ] + outputs.prefixed(
+        [
+            (i.path, i.sha256.removeprefix("sha256:"), i.executable)
+            for i in context.scan(sibling).files
+            if outputs.under(i.path, ["src"])
+        ],
+        "lib",
+    )
+    assert outputs.reads_digest(entries) == digest
+    # Every path is in the key: the other source's file changes it.
+    (lib / "src" / "lib.rs").write_text("pub fn lib() { /* changed */ }\n")
+    changed, _ = outputs.tree_entries(lib, ["src"])
+    assert outputs.reads_digest(root + outputs.prefixed(changed, "lib")) != digest
+    # A bare PATH is the root's, exactly as in 0.104.0.
+    assert outputs.reads_digest(root) == outputs.reads_digest(
+        outputs.prefixed(root, None)
+    )
+
+
+def test_split_read_takes_a_source_and_a_path() -> None:
+    assert outputs.split_read("crates/") == (None, "crates")
+    assert outputs.split_read("lib:./src/") == ("lib", "src")
+    assert outputs.split_read("lib:") == ("lib", "")
+    for bad in ("lib:../up", "lib:/etc", ":src", "li b:src"):
+        with pytest.raises(ValueError):
+            outputs.split_read(bad)
+
+
+def _stored(tmp_path: Path, content: str, *, directory: bool = True) -> Path:
+    root = tmp_path / "outputs"
+    source = tmp_path / f"src-{content}"
+    if directory:
+        (source / "assets").mkdir(parents=True)
+        (source / "index.html").write_text(content)
+    else:
+        source.write_text(content)
+    outputs.store(root, "site", "a" * 64, source, {})
+    entry = outputs.lookup(root, "site", "a" * 64)
+    assert entry is not None
+    return entry
+
+
+def test_reuse_replaces_a_directory_whole(tmp_path: Path) -> None:
+    entry = _stored(tmp_path, "new")
+    into = tmp_path / "target" / "site"
+    (into / "old").mkdir(parents=True)
+    (into / "old" / "gone.txt").write_text("an earlier build\n")
+    (into / "index.html").write_text("old")
+    outputs.replace_into(entry, into)
+    assert (into / "index.html").read_text() == "new"
+    assert not (into / "old").exists()  # no file of the earlier build stays
+    assert sorted(p.name for p in into.parent.iterdir()) == ["site"]  # no leftover
+    # A missing target is made, and a file in its place is replaced.
+    fresh = tmp_path / "deep" / "er" / "site"
+    outputs.replace_into(entry, fresh)
+    assert (fresh / "index.html").read_text() == "new"
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file")
+    outputs.replace_into(entry, blocker)
+    assert (blocker / "index.html").read_text() == "new"
+
+
+def test_a_failed_replace_leaves_the_old_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _stored(tmp_path, "new")
+    into = tmp_path / "site"
+    into.mkdir()
+    (into / "keep.txt").write_text("old build\n")
+
+    def broken(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(outputs.shutil, "copyfile", broken)
+    with pytest.raises(OSError):
+        outputs.replace_into(entry, into)
+    assert (into / "keep.txt").read_text() == "old build\n"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
+    # The swap itself failing puts the old directory back.
+    monkeypatch.undo()
+    real = os.rename
+    calls: list[str] = []
+
+    def swap(source: object, target: object) -> None:
+        calls.append(str(target))
+        if len(calls) == 2:  # the new directory into place
+            raise OSError("busy")
+        real(str(source), str(target))
+
+    monkeypatch.setattr(outputs.os, "rename", swap)
+    with pytest.raises(OSError):
+        outputs.replace_into(entry, into)
+    monkeypatch.undo()
+    assert (into / "keep.txt").read_text() == "old build\n"
+    assert not (into / "index.html").exists()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
+
+
+def test_a_file_output_is_replaced_as_before(tmp_path: Path) -> None:
+    entry = _stored(tmp_path, "wasm-2", directory=False)
+    into = tmp_path / "release"
+    into.mkdir()
+    (into / "other.wasm").write_text("kept: a file output lands in the directory")
+    (into / "src-wasm-2").write_text("wasm-1")
+    outputs.replace_into(entry, into)
+    assert (into / "src-wasm-2").read_text() == "wasm-2"
+    assert (into / "other.wasm").exists()
+
+
+def test_an_entry_stored_before_0_105_0_is_merged_as_before(tmp_path: Path) -> None:
+    entry = _stored(tmp_path, "new")
+    meta = json.loads((entry / "meta.json").read_text())
+    del meta["kind"]
+    (entry / "meta.json").write_text(json.dumps(meta))
+    into = tmp_path / "site"
+    into.mkdir()
+    (into / "keep.txt").write_text("merged, not replaced\n")
+    outputs.replace_into(entry, into)
+    assert (into / "keep.txt").exists() and (into / "index.html").exists()

@@ -1220,6 +1220,7 @@
     "cpu",
     "describe",
     "docker",
+    "engine_context",
     "from_dict",
     "image",
     "kind",
@@ -1235,7 +1236,9 @@
     "roots_dir",
     "runs",
     "slots",
-    "state_dir"
+    "ssh",
+    "state_dir",
+    "transport"
    ],
    "init": [
     "cache_max",
@@ -1254,17 +1257,24 @@
     "roots_dir",
     "runs",
     "slots",
+    "ssh",
     "state_dir"
    ],
    "methods": {
     "cluster": null,
     "describe": [],
     "docker": null,
+    "engine_context": [
+     "local"
+    ],
     "from_dict": [
      "value"
     ],
     "native": null,
-    "quarantine_policy": []
+    "quarantine_policy": [],
+    "transport": [
+     "local"
+    ]
    },
    "returns": {
     "cluster": "BuildHost",
@@ -13250,6 +13260,7 @@
      "--host",
      "--json",
      "--keep",
+     "--key-toolchain",
      "--name",
      "--node",
      "--platform",
@@ -15533,6 +15544,7 @@
    "dev-not-enabled",
    "dev-profile-unknown",
    "dev-queue-timeout",
+   "dev-reads-source-unknown",
    "dev-ref-unknown",
    "dev-registry-src-damaged",
    "dev-run-abandoned",
@@ -16006,6 +16018,7 @@
    "retention-invalid",
    "retention-live-unknown",
    "retention-not-approved",
+   "reuse-reads-unknown",
    "rollout-stopped",
    "rollout-waiting",
    "rotate-not-valid-for-rollback",
@@ -18501,5 +18514,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.104.0"
+ "version": "0.105.0"
 }

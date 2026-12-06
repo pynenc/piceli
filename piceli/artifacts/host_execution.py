@@ -950,14 +950,34 @@ class HostExecution:
         host has one for this step's key; the step's ``reuse``."""
         from piceli.dev import outputs
 
-        context = reuse.context or self.spec.contexts[0].name
-        manifest = self.plan.contexts[context]
-        digest = outputs.reads_digest(
-            (item.path, item.sha256.removeprefix("sha256:"), item.executable)
-            for item in manifest.files
-            if outputs.under(item.path, reuse.reads)
+        default = reuse.context or self.spec.contexts[0].name
+        wanted: dict[str, list[str]] = {}
+        for read in reuse.reads:  # 0.105.0: "CONTEXT:PATH" or a bare PATH
+            named, path = outputs.split_read(read)
+            wanted.setdefault(named or default, []).append(path)
+        entries: list[tuple[str, str, bool]] = []
+        for context, paths in wanted.items():
+            entries += outputs.prefixed(
+                (
+                    (item.path, item.sha256.removeprefix("sha256:"), item.executable)
+                    for item in self.plan.contexts[context].files
+                    if outputs.under(item.path, paths)
+                ),
+                None if context == default else context,
+            )
+        digest = outputs.reads_digest(entries)
+        toolchain, said = self._reuse_toolchain(reuse, cwd, env)
+        if said:
+            log.line(f"### {label}: {said}")
+            log.say(f"[piceli] {label}: {said}")
+        key = outputs.key(
+            reuse.name,
+            digest,
+            reuse.command,
+            reuse.profile,
+            dict(reuse.env),
+            toolchain,
         )
-        key = outputs.key(reuse.name, digest, reuse.command, reuse.profile)
         found: dict[str, Any] = {"name": reuse.name, "key": key, "outcome": "built"}
         root = os.environ.get(outputs.OUTPUTS_ENV)
         entry = outputs.lookup(Path(root), reuse.name, key) if root else None
@@ -970,7 +990,8 @@ class HostExecution:
                     *PurePosixPath(rest).parts
                 )
             try:
-                outputs.copy_into(entry, into)
+                # 0.105.0: a directory output replaces the directory whole.
+                outputs.replace_into(entry, into)
                 found["outcome"] = "reused"
             except OSError as error:
                 why = (
@@ -985,6 +1006,39 @@ class HostExecution:
         log.line(f"### {text}")
         log.say(f"[piceli] {text}")
         return found
+
+    def _reuse_toolchain(
+        self, reuse: CommandReuse, cwd: Path, env: Mapping[str, str]
+    ) -> tuple[str | None, str]:
+        """0.105.0: the toolchain version in the key, from ``reuse_toolchain``
+        (its output's digest), and what to say when it is declared but cannot
+        be read: the key is then made without it, so put the version in
+        ``reuse_command``."""
+        if reuse.toolchain is None:
+            return None, ""
+        from piceli.dev import outputs
+
+        unread = (
+            f"toolchain version not read ({reuse.toolchain[0]}); the key is made "
+            "without it: put the version in reuse_command"
+        )
+        pinned = self.plan.tools.get(reuse.toolchain[0])
+        if pinned is None:  # only a declared (pinned) tool is run
+            return None, unread
+        try:
+            receipt, stdout, _stderr = self.runner(
+                [str(pinned[0]), *reuse.toolchain[1:]],
+                cwd,
+                ProcessLimits(60, 1 << 16),
+                dict(env),
+                self.grant.expires_at,
+            )
+        except OSError:
+            return None, unread
+        self._verify_tools()
+        if receipt.get("state") != "succeeded" or not (stdout or b"").strip():
+            return None, unread
+        return outputs.toolchain_digest(bytes(stdout)), ""
 
     def _verify_tools(self) -> None:
         for _, pin in self.plan.tools.values():

@@ -847,6 +847,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "build-spec",
     ),
     _E(
+        "reuse-reads-unknown",
+        "A reuse reads path names an unknown context",
+        'A command\'s `reads = ["CONTEXT:PATH"]` (0.105.0, build once, promote) names a context the build spec does not declare. The spec is refused when it is read, before anything runs.',
+        "Name a context declared under `[context.NAME]` in the spec, or list the path bare to read the build's default context (`reads_context`).",
+        False,
+        "build-spec",
+    ),
+    _E(
         "invalid-spec",
         "Invalid build spec",
         "The build spec (or a build context in it) is invalid: unknown keys, bad "
@@ -6267,6 +6275,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "Run request refused",
         "No command after `--`, an unknown priority, a `--cwd` outside the root source, or a `--node` other than the declared builder.",
         "Fix the arguments the message names.",
+        False,
+        "dev",
+    ),
+    _E(
+        "dev-reads-source-unknown",
+        "A --reads path names a source the run does not ship",
+        "`piceli dev run --reads SOURCE:PATH` (0.105.0) names a source that is neither the root source nor one of the run's `--source NAME=PATH` sources. Nothing was packed or published.",
+        "Use a source name the run ships (`--source NAME=PATH@REF`, or the root source's name), or a bare PATH for the root source.",
         False,
         "dev",
     ),

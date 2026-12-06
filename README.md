@@ -66,14 +66,17 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.104
+## What's new in 0.105
 
-- **Hold the builder node.** `piceli dev hold --host NODE` now also holds the
-  cluster's builder node: the dev queue starts no run there, and every docker
-  or native host that declares the same `machine` starts no build, until the
-  hold ends. Running work is not killed.
-- **`BuildHost(machine=...)`** names the machine a host lives on; hosts that
-  name the same machine are held together.
+- **One host, two transports.** `BuildHost.docker(..., machine="m",
+  ssh="ssh://user@host")` reaches the engine through its local socket on
+  machine `m` and over SSH from any other; holds, queues and `dev hosts` say
+  which.
+- **Reads across sources and contexts.** `dev run --reads SOURCE:PATH` and
+  `reads = ["CONTEXT:PATH"]` put the files of several sources in a reused
+  output's key.
+- **Reuse replaces the directory** instead of merging into it, and the run's
+  `--env` (and, with `--key-toolchain`, the toolchain version) is in the key.
 
 ## Web UI
 
