@@ -66,16 +66,14 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.103
+## What's new in 0.104
 
-- **`piceli dev hold`** keeps a build host quiet for a measurement: new dev
-  runs and builder builds wait, running work drains, and the hold ends on
-  exit or after `--for`. `gitops hosts` shows it.
-- **Build once, promote**: `dev run --publish NAME=PATH --reads PATH` keeps
-  a passing run's output; a host build step with `reuse = NAME` takes it
-  when the key matches, else builds as before.
-- **Queue wait in `cycle report`**: the `dev-run` kind gives p50 and p90 of
-  the wait for a slot per build host and priority.
+- **Hold the builder node.** `piceli dev hold --host NODE` now also holds the
+  cluster's builder node: the dev queue starts no run there, and every docker
+  or native host that declares the same `machine` starts no build, until the
+  hold ends. Running work is not killed.
+- **`BuildHost(machine=...)`** names the machine a host lives on; hosts that
+  name the same machine are held together.
 
 ## Web UI
 

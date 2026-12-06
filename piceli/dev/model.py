@@ -23,6 +23,8 @@ CACHE_CLAIM = "piceli-dev-cache"
 CONFIG_MAP = "piceli-dev-config"
 #: Where the scheduler publishes runs, queue and cache use (piceli-system).
 STATUS_CONFIG_MAP = "piceli-dev-status"
+#: 0.104.0: the hold of the builder node (``piceli dev hold``), in piceli-system.
+HOLD_CONFIG_MAP = "piceli-dev-hold"
 
 _LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 _PINNED = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
@@ -195,6 +197,8 @@ _CONTEXT = re.compile(
     r"(?:(?:ssh|tcp|unix|npipe)://\S+|[A-Za-z0-9][A-Za-z0-9._-]{0,63})"
 )
 _CLI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}")
+#: 0.104.0: ``BuildHost.machine``: a host name or its short name.
+_MACHINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 HOST_KINDS = ("docker", "native", "cluster")
 #: 0.22.0: health events within the window that quarantine a build host.
 QUARANTINE_AFTER = 2
@@ -255,6 +259,10 @@ class BuildHost:
         development cache may hold (``300Gi``), instead of
         ``DevBuilds.cache_size`` times ``cache_budget``: a host with more disk
         than the cluster's claim keeps more lineages warm.
+    :param machine: 0.104.0: the machine this host lives on (``amedes``).
+        Hosts that name the same machine share it: a hold of one of them
+        (``piceli dev hold``, the cluster's builder node included) holds them
+        all. ``None``: the host is alone on its machine.
     """
 
     name: str
@@ -273,6 +281,7 @@ class BuildHost:
     runs: bool = True
     roots_dir: str | None = None
     cache_max: str | None = None
+    machine: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _LABEL.fullmatch(self.name):
@@ -338,6 +347,13 @@ class BuildHost:
                 f"host {self.name}: roots_dir is an absolute path of the host "
                 "(docker hosts only)"
             )
+        if self.machine is not None and (
+            not isinstance(self.machine, str) or not _MACHINE.fullmatch(self.machine)
+        ):
+            raise _invalid(
+                f"host {self.name}: machine is a host name (letters, digits, "
+                "'.', '_' and '-')"
+            )
         if self.cache_max is not None and (
             self.kind == "cluster" or (_bytes(self.cache_max) or 0) < 1 << 30
         ):
@@ -383,6 +399,7 @@ class BuildHost:
                     "image": self.image,
                     "roots_dir": self.roots_dir,
                     "cache_max": self.cache_max,
+                    "machine": self.machine,  # 0.104.0
                     # 0.22.0: only when changed, so earlier declarations keep
                     # their hashes.
                     "quarantine_after": self.quarantine_after
@@ -424,6 +441,7 @@ class BuildHost:
             runs=bool(value.get("runs", True)),
             roots_dir=value.get("roots_dir"),
             cache_max=value.get("cache_max"),
+            machine=value.get("machine"),
         )
 
 

@@ -5523,7 +5523,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-dev-host-held)=
 ### `dev-host-held`
 
-**The build host is already held.** `piceli dev hold` (0.103.0) found the host held by someone else (one hold per host). The message and the rejection's `hold` say who holds it, until when and why.
+**The build host is already held.** `piceli dev hold` (0.103.0) found the host held by someone else (one hold per host; 0.104.0: also a docker or native host of the builder node's machine, or the node). The message and the rejection's `hold` say who holds it, until when and why.
 
 - **Fix:** Wait until the hold ends (`piceli dev hosts` shows the time left), ask its holder, or end it with `piceli dev hold --host NAME --release`.
 - **Retry-safe:** yes

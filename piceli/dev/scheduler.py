@@ -40,6 +40,12 @@ cancelled (``dev-run-client-gone``).
 ``piceli dev hold``); :func:`waiting_for` then says who holds it, until when
 and why. The cluster's own queue has no hold.
 
+0.104.0: the cluster's builder node can be held too (``piceli dev hold
+--host NODE``): while the ``piceli-dev-hold`` ConfigMap says so, the queue
+starts no run (``held`` cause ``dev-host-held``, ``waiting_for`` names who
+holds it, until when and why); running runs go on. The status's ``held``
+carries the ``hold``. A hold that cannot be read counts as none.
+
 0.103.0: each run the scheduler starts gets a queue history record (run,
 host, requester, priority, profile, ``queued_at`` its Job's creation,
 ``started_at`` the tick that un-suspended it, ``queue_wait_seconds``); the
@@ -373,10 +379,27 @@ class Scheduler:
                 **({"lineages": list(lineages)} if isinstance(lineages, list) else {}),
             }
 
+    def _node_hold(self) -> dict[str, Any] | None:
+        """0.104.0: the builder node's live hold (``piceli dev hold``)."""
+        read = getattr(self.port, "hold", None)
+        if read is None:
+            return None
+        try:
+            found = read()
+        except Exception:  # a read, never a reason to stop the queue
+            return None
+        return dict(found) if isinstance(found, Mapping) else None
+
     def held(self) -> dict[str, Any] | None:
         """0.38.1: why new runs are held back (``cause``, ``message``), or
-        ``None``: the node under disk pressure, else the last reported cache
+        ``None``: 0.104.0: the node's hold (``dev-host-held``), else the node
+        under disk pressure, else the last reported cache
         use over its budget or its disk under the floor."""
+        hold = self._node_hold()
+        if hold is not None:  # 0.104.0
+            from piceli.dev.hosts import HELD, hold_text
+
+            return {"cause": HELD, "message": hold_text(hold), "hold": hold}
         if self.node_pressure:
             return {
                 "cause": "node-disk-pressure",
@@ -581,7 +604,11 @@ class Scheduler:
         free = max(0, slots - len(running))
         if held is not None:
             # 0.38.1: one run at a time, none under disk pressure.
-            free = 0 if held["cause"] == "node-disk-pressure" or running else 1
+            free = (
+                0
+                if held["cause"] in ("node-disk-pressure", "dev-host-held") or running
+                else 1
+            )
             if waiting and held != self._held:
                 self.say(f"dev scheduler: runs held: {held['message']}")
         self._held = held

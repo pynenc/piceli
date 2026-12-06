@@ -4,6 +4,31 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.104.0
+
+- **`piceli dev hold` holds the cluster's builder node.** `--host NODE`
+  (the `BuildHost.cluster` host) used to be refused ("only a docker or native
+  build host can be held"). Now the hold is a `piceli-dev-hold` ConfigMap in
+  `piceli-system`; the dev scheduler reads it every tick and admits no new
+  run while it lasts (`piceli dev status` shows `held`, and each waiting run
+  says who holds the node, until when and why). Runs already running are
+  not killed. One hold per node: a second is refused with `dev-host-held`.
+  The hold ends at `--for`, at the exit of `-- CMD`, or with `--release`,
+  and `dev hosts` shows it on the node ({doc}`dev_builds`).
+- **`BuildHost(machine=...)`: hosts that share a machine are held
+  together.** `BuildHost.docker/native/cluster(name, machine="shop-1")`
+  names the machine a host lives on (a host name; `None` by default, and
+  then nothing changes). A hold of the builder node that declares a machine
+  also holds, in their own queues, every docker or native host that names
+  the same machine: their dev runs wait, and `piceli builder serve` on them
+  claims no build (a native host's `builder serve` now reads its hold, as a
+  docker host's did). If one of those hosts is held by someone else, or
+  cannot be reached, nothing is held and the command says which. The wait for
+  running work covers the node and all of them. `piceli dev hosts` prints
+  the machine of each host and each hold, and `piceli gitops hosts` prints
+  `HELD` for the ones that run `builder serve`. Hosts of other machines are
+  not touched.
+
 ## Version 0.103.0
 
 - **`piceli dev hold`: keep a build host quiet for one job.** `piceli dev

@@ -377,8 +377,10 @@ def serve(
             host_status=host_status,
             candidate_steps=candidate_steps,
             symbols=symbol_store,
-            # 0.103.0: a docker host's hold (piceli dev hold) stops its claims
-            read_hold=_hold_reader(cli),
+            # 0.103.0: a docker host's hold (piceli dev hold) stops its claims;
+            # 0.104.0: a native host's too, and a hold of the machine's builder
+            # node reaches both (its mates carry it)
+            read_hold=_hold_reader(cli, chosen),
         )
         symbols_running = _start_symbols(symbol_store, listen, root)
         try:
@@ -421,11 +423,17 @@ def serve(
                 symbols_server.stop(*symbols_running)
 
 
-def _hold_reader(cli: Any) -> Any:
+def _hold_reader(cli: Any, host: Any = None) -> Any:
     """0.103.0: reads a docker host's hold (``piceli dev hold``) on each
-    look; ``None`` for a native host (never held for builds)."""
+    look. 0.104.0: a native host's too (its queue folder); a hold of the
+    cluster's builder node that names this host's machine was copied into
+    this host's own hold by ``piceli dev hold``, so it is read here as well."""
     if cli is None:
-        return None
+        if host is None or host.kind != "native":
+            return None
+        from piceli.dev.hosts import host_queue
+
+        return lambda: host_queue(host).hold()
     from piceli.dev.hosts import DockerQueue
 
     return lambda: DockerQueue(cli).hold()

@@ -752,6 +752,11 @@ def hosts(
 
     states = [probe(item, cluster_up=cluster_up(item.node)) for item in dev.hosts]
     for state in states:
+        if state.host.kind == "cluster" and state.up:
+            # 0.104.0: the builder node's hold lives in the cluster.
+            found = _cluster_hold(declared, transport, allow_exec, exec_sha256)
+            if found is not None:
+                state.queue = {**(state.queue or {}), "hold": found}
         if state.up and state.host.kind in {"docker", "native"}:
             # 0.53.0: the host's own lineages, from its last budget check.
             state.cache = host_cache(state.host, dev)
@@ -767,6 +772,8 @@ def hosts(
             + ("" if state.host.runs else "; publishes Nix releases only (runs=False)")
         )
         health = state.health or {}
+        if state.host.machine:  # 0.104.0
+            say(f"{'':<12} machine {state.host.machine}")
         held = state.hold
         if held is not None:  # 0.103.0
             until = _hold_epoch(held.get("until"))
@@ -862,22 +869,59 @@ def release_host(
         )
 
 
+def _cluster_hold(
+    declared: Any, transport: str, allow_exec: bool, exec_sha256: str | None
+) -> dict[str, Any] | None:
+    """0.104.0: the live hold of the cluster's builder node, or ``None``
+    (also when the cluster cannot be read: ``dev hosts`` never fails on it)."""
+    from piceli.dev.cluster import DevCluster
+    from piceli.gitops.install import Api
+    from piceli.k8s.cli.cluster import exec_policy
+    from piceli.k8s.ops.provider_factory import api_client_from_kubeconfig
+    from piceli.profiles import override, resolve
+
+    try:
+        found = resolve(override() or declared.credentials)
+        client = api_client_from_kubeconfig(
+            found.kubeconfig.absolute(), found.context, transport=transport,  # type: ignore[arg-type]
+            exec_policy=exec_policy(allow_exec, exec_sha256),
+        )  # fmt: skip
+        return DevCluster(Api(client)).hold()
+    except Exception:
+        return None
+
+
 def _hold_epoch(text: Any) -> float | None:
     from piceli.dev.hosts import _epoch
 
     return _epoch(text)
 
 
-def _host_queue(chosen: Any) -> Any:
-    """0.103.0: a docker or native host's queue."""
-    from piceli.dev.hosts import ContainerCli, DockerQueue, FileQueue
+@contextmanager
+def _held_queue(
+    chosen: Any,
+    dev: Any,
+    cluster: str,
+    transport: str,
+    allow_exec: bool,
+    exec_sha256: str | None,
+) -> Iterator[Any]:
+    """0.103.0: a docker or native host's queue. 0.104.0: the cluster's
+    builder node's, held through the cluster (``piceli-dev-hold``) and, with
+    ``machine``, with every docker and native host of that machine."""
+    from piceli.dev.hosts import ClusterQueue, MachineQueue, host_queue, machine_mates
 
-    if chosen.kind == "docker":
-        return DockerQueue(ContainerCli(chosen))
-    root = Path(
-        chosen.state_dir or Path.home() / ".cache" / "piceli" / "dev" / chosen.name
-    ).expanduser()
-    return FileQueue(root / "queue")
+    if chosen.kind != "cluster":
+        yield host_queue(chosen)
+        return
+    mates = machine_mates(dev, chosen)
+    with _port(cluster, transport, allow_exec, exec_sha256) as (port, _installed):
+        node = ClusterQueue(port)
+        yield (
+            MachineQueue(node, chosen, [(mate, host_queue(mate)) for mate in mates])
+            if mates
+            else node
+        )
 
 
 def _let_go(queue: Any, record: Any, host: str) -> bool:
@@ -924,7 +968,11 @@ def hold(
     cluster: ClusterOption,
     host: Annotated[
         str,
-        typer.Option("--host", help="The declared docker or native build host"),
+        typer.Option(
+            "--host",
+            help="The declared build host: docker, native or the cluster's "
+            "builder node",
+        ),
     ],
     command: Annotated[
         list[str] | None,
@@ -965,28 +1013,48 @@ def hold(
         bool,
         typer.Option("--release", help="End the host's hold now, whoever took it"),
     ] = False,
+    allow_exec: AllowExecOption = False,
+    exec_sha256: ExecSha256Option = None,
+    transport: TransportOption = "https",
     as_json: JsonOption = False,
 ) -> None:
     """Hold a build host (0.103.0): no new dev run or builder build starts
-    there; wait for the running ones to end; with -- CMD run it while holding."""
+    there; wait for the running ones to end; with -- CMD run it while holding.
+    0.104.0: also the cluster's builder node, which holds every docker or
+    native host that declares the same machine."""
+    declared = load_cluster(cluster)
+    dev = declared.dev
+    chosen = dev.host(host) if dev is not None else None
+    if dev is None or chosen is None:
+        reject("dev-host-unknown", f"no build host {host!r} is declared")
+    with _held_queue(chosen, dev, cluster, transport, allow_exec, exec_sha256) as queue:
+        _hold(
+            queue, chosen, dev, host, command, for_, reason, drain_timeout,
+            requester, release, as_json,
+        )  # fmt: skip
+
+
+def _hold(
+    queue: Any,
+    chosen: Any,
+    dev: Any,
+    host: str,
+    command: list[str] | None,
+    for_: str | None,
+    reason: str | None,
+    drain_timeout: str,
+    requester: str | None,
+    release: bool,
+    as_json: bool,
+) -> None:
+    """``piceli dev hold`` on ``queue`` (the host's, or the node's and its
+    machine's)."""
     import shlex
     import subprocess
 
     from piceli.dev import hosts as dev_hosts
     from piceli.dev.model import DevError, parse_seconds
 
-    declared = load_cluster(cluster)
-    dev = declared.dev
-    chosen = dev.host(host) if dev is not None else None
-    if dev is None or chosen is None:
-        reject("dev-host-unknown", f"no build host {host!r} is declared")
-    if chosen.kind == "cluster":
-        reject(
-            "dev-host-unknown",
-            f"{host} is the cluster's builder node: only a docker or native "
-            "build host can be held",
-        )
-    queue = _host_queue(chosen)
     if release:
         if command:
             reject("dev-hold-invalid", "--release runs no command")
@@ -1020,7 +1088,11 @@ def hold(
     if seconds <= 0:
         reject("dev-hold-invalid", "--for must be longer than 0 seconds")
     record = dev_hosts.hold_record(
-        chosen.name, reason, requester_label(requester), seconds
+        chosen.name,
+        reason,
+        requester_label(requester),
+        seconds,
+        machine=chosen.machine if chosen.kind == "cluster" else None,
     )
     try:
         taken = queue.take_hold(record, chosen.image or dev.image)

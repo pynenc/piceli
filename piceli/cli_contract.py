@@ -2436,7 +2436,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "when expired.",
         ),
         "dev hold": _C(
-            "Hold a docker or native build host: no new dev run or builder serve "
+            "Hold a docker or native build host, or the cluster's builder node "
+            "(and the hosts of its machine): no new dev run or builder serve "
             "build starts there until the hold ends; wait for the running ones "
             "to end; optionally run a command while holding.",
             reads=(
@@ -2447,12 +2448,16 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             writes=(
                 "the host's hold marker (a created, never started container "
                 "piceli-dev-HOST-hold on a docker host; queue/hold.json in a "
-                "native host's state_dir)",
+                "native host's state_dir); 0.104.0: for the builder node, the "
+                "piceli-dev-hold ConfigMap in piceli-system and a hold marker "
+                "on each docker or native host that declares the same machine",
             ),
             safe_to_retry=False,
             contract="conforms",
             exit_codes=(0, 1, 2),
-            notes="0.103.0. Never contacts the cluster. One hold per host: a "
+            notes="0.103.0. Contacts the cluster only to hold the builder node "
+            "(0.104.0); a docker or native host is held through its own queue. "
+            "One hold per host: a "
             "second is refused with dev-host-held. A hold ends by itself at "
             "--for. With -- CMD the hold ends when CMD exits and the exit code "
             "is CMD's; without, it stays until --for or --release. Ctrl-C or "

@@ -1223,6 +1223,7 @@
     "from_dict",
     "image",
     "kind",
+    "machine",
     "memory",
     "name",
     "native",
@@ -1243,6 +1244,7 @@
     "cpu",
     "image",
     "kind",
+    "machine",
     "memory",
     "name",
     "node",
@@ -13129,14 +13131,17 @@
      "command"
     ],
     "flags": [
+     "--allow-exec",
      "--cluster",
      "--drain-timeout",
+     "--exec-sha256",
      "--for",
      "--host",
      "--json",
      "--reason",
      "--release",
-     "--requester"
+     "--requester",
+     "--transport"
     ],
     "subcommands": []
    },
@@ -18496,5 +18501,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.103.0"
+ "version": "0.104.0"
 }
