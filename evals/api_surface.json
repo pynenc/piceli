@@ -4879,6 +4879,7 @@
     "values": "HelmValue"
    },
    "attrs": [
+    "allowed",
     "descriptions",
     "existing_secrets",
     "optional",
@@ -4900,6 +4901,7 @@
     "values"
    ],
    "init": [
+    "allowed",
     "descriptions",
     "existing_secrets",
     "optional",
@@ -4995,12 +4997,14 @@
   },
   "HelmValue": {
    "attrs": [
+    "allowed",
     "default",
     "description",
     "resolved",
     "targets"
    ],
    "init": [
+    "allowed",
     "default",
     "description",
     "targets"
@@ -18560,5 +18564,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.106.0"
+ "version": "0.107.0"
 }

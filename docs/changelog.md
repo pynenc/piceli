@@ -4,6 +4,24 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.107.0
+
+- **Allowed values for a chart value.** A setting and a `HelmValue` may
+  declare the values they accept, and the chart's `values.schema.json`
+  carries `"enum": [...]` for them. `HelmChart(allowed={"mode": ["every",
+  "labelled", "off"]})` names them for a setting (strings, like the
+  ConfigMap's; the schema type is then `string`, so a number needs
+  `--set-string`), and `HelmValue(..., allowed=[...])` for a string,
+  integer, number or boolean value. `helm install --set mode=labeled` (a
+  typo) then fails on the schema and names the value. `values.yaml` and the
+  chart's README list the allowed values. Nothing changes for a value
+  without `allowed`: the default render is the same, byte for byte. Refused
+  (`bundle-invalid`): a default that is not one of the values (a required
+  setting starts empty and is not checked), an empty list, a repeated value,
+  a value of another type than the setting's (strings for a string value),
+  an array or object value, and `allowed` for a name that is not a setting
+  ({doc}`client_delivery`).
+
 ## Version 0.106.0
 
 - **A typed priority class.** `priority_class="name"` on any workload (and

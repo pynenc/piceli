@@ -72,6 +72,11 @@ kustomize base and ``prepare.sh``:
 - **A patch of an optional object** (0.106.0). A value may patch an object
   another value makes optional: the object then renders only when the
   first value holds, patched when the second holds too.
+- **Allowed values** (0.107.0). ``HelmChart(allowed={"mode": [...]})`` for a
+  setting and ``HelmValue(allowed=[...])`` for a value list the values the
+  client may set: the schema carries ``"enum"``, so ``helm install --set
+  mode=typo`` fails naming the value, and ``values.yaml`` and the README list
+  them. The default must be one of them.
 - **Rolling** (0.99.2). A workload's ``configmaps-digest`` hashes only the
   values its own ConfigMaps read, and its ``secrets-digest`` only the
   values of the Secrets it reads, made once per render: a value change
@@ -339,6 +344,12 @@ class HelmValue:
     its JSON type (``array``, ``string``, ``integer``, ``number``,
     ``boolean``, ``object``) go to ``values.yaml`` and the schema.
 
+    ``allowed`` (0.107.0) lists the values the client may set (the schema's
+    ``"enum"``, also listed in ``values.yaml`` and the README). It is for a
+    string, integer, number or boolean value; the list is not empty, has no
+    repeats, holds only that type (strings for a string value) and includes
+    the default, or the build is refused (``bundle-invalid``).
+
     Example::
 
         HelmValue("Namespaces whose pods may send", targets=[(
@@ -349,6 +360,7 @@ class HelmValue:
     description: str
     targets: Sequence[tuple[Any, str]]
     default: Any = None
+    allowed: Sequence[Any] | None = None
 
     def resolved(self) -> list[tuple[str, list[str]]]:
         """``("Kind/name", pointer parts)`` of each target."""
@@ -456,6 +468,13 @@ class HelmChart:
         ``priorityClassName`` for the named workloads, and with ``create=``
         the value ``priorityClass.create`` that installs a PriorityClass.
         Not in the default render.
+    :param allowed: 0.107.0: setting name → the values it accepts
+        (``{"mode": ["every", "labelled", "off"]}``), strings like the
+        ConfigMap's. The schema then carries ``"enum"`` and the type
+        ``string`` for it (``--set-string`` for a number), and ``values.yaml``
+        and the README list them. The ConfigMap's value (the default) must be
+        one of them, unless the setting is required. For a
+        :class:`HelmValue` use its own ``allowed=``.
     """
 
     target: Any
@@ -473,6 +492,7 @@ class HelmChart:
     requires: Mapping[str, Sequence[str]] = field(default_factory=dict)
     scheduling: bool | Sequence[str] = False
     priority_class: HelmPriorityClass | None = None
+    allowed: Mapping[str, Sequence[Any]] = field(default_factory=dict)
 
     def requirements(self) -> dict[str, tuple[str, ...]]:
         """0.95.0: value name → the values it needs (checked for shape).
@@ -788,6 +808,43 @@ def _value_default(
         key, pointer = targets[0]
         default = _walk(copy.deepcopy(dict(by_key[key].manifest)), pointer)
     return json.loads(json.dumps(default))
+
+
+_ALLOWED_TYPES: dict[str, Any] = {
+    "string": lambda item: isinstance(item, str),
+    "boolean": lambda item: isinstance(item, bool),
+    "integer": lambda item: isinstance(item, int) and not isinstance(item, bool),
+    "number": lambda item: (
+        isinstance(item, (int, float))
+        and not isinstance(item, bool)
+        and item - item == 0
+    ),  # finite
+}
+
+
+def _allowed(name: str, allowed: Any, kind: str | None) -> tuple[Any, ...]:
+    """0.107.0: the checked ``allowed`` list of the value ``name`` of JSON
+    type ``kind``: not empty, no repeats, every item of that type.
+
+    :raises ValueError: any of those, or a type that cannot list values.
+    """
+    if kind not in _ALLOWED_TYPES:
+        raise ValueError(
+            f"{name}: allowed is for a string, integer, number or boolean value"
+        )
+    if isinstance(allowed, (str, bytes)) or not isinstance(allowed, Sequence):
+        raise ValueError(f"{name}: allowed is a list, got {allowed!r}")
+    if not allowed:
+        raise ValueError(f"{name}: allowed lists no value")
+    if not all(_ALLOWED_TYPES[kind](item) for item in allowed):
+        raise ValueError(f"{name}: every allowed value is of the type {kind}")
+    if len(set(allowed)) != len(allowed):
+        raise ValueError(f"{name}: allowed names a value twice")
+    return tuple(allowed)
+
+
+def _listed(allowed: Sequence[Any]) -> str:
+    return ", ".join(_text(item) for item in allowed)
 
 
 def _dig(value: Any, path: Sequence[str]) -> Any:
@@ -1678,6 +1735,8 @@ class HelmBundle:
     prioritized: tuple[str, ...] = ()
     #: 0.106.0: the PriorityClass ``priorityClass.create`` installs ("Kind/name").
     priority_created: str = ""
+    #: 0.107.0: value name → the values it accepts (the schema's ``enum``).
+    allowed: tuple[tuple[str, tuple[Any, ...]], ...] = ()
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -1741,6 +1800,8 @@ class HelmBundle:
                 "workloads": list(self.prioritized),
                 "create": self.priority_created or None,
             }
+        if self.allowed:
+            result["allowed"] = {name: list(items) for name, items in self.allowed}
         if self.existing_secret_values:
             result["existing_secrets"] = {
                 name: {"secrets": list(secrets), "keys": list(keys)}
@@ -1904,6 +1965,13 @@ def build_helm(
         settings = _settings(bundle, declared.setting_keys())
     except ValueError as error:
         raise BundleError("bundle-invalid", str(error)) from None
+    unknown_allowed = sorted(set(declared.allowed) - set(settings))
+    if unknown_allowed:
+        raise BundleError(
+            "bundle-invalid",
+            f"allowed names {unknown_allowed}, which are not settings (a "
+            "HelmValue lists its own allowed values)",
+        )
     inputs = {
         item["generator"]: _check_name(
             value_name(item["generator"]), f"secret input {item['generator']!r} as"
@@ -2247,6 +2315,7 @@ def build_helm(
         ).encode()
 
     descriptions = dict(declared.descriptions)
+    allowed_of: dict[str, tuple[Any, ...]] = {}
     values: dict[str, Any] = {}
     schema: dict[str, Any] = {}
     comments: list[str] = []
@@ -2268,8 +2337,19 @@ def build_helm(
             "type": ["string", "number", "integer", "boolean"],
             "description": text,
         }
+        listing = ""
+        if name in declared.allowed:
+            items = _checked_allowed(name, declared.allowed[name], "string")
+            # A required setting starts empty: its default is not checked and
+            # the schema names the value when the client sets none.
+            if name not in required:
+                _check_default(name, default, items)
+            schema[name]["type"] = "string"
+            schema[name]["enum"] = list(items)
+            allowed_of[name] = items
+            listing = f" (one of: {_listed(items)})"
         comments.append(
-            f"# {name}: {text}" + (" (required)" if name in required else "")
+            f"# {name}: {text}{listing}" + (" (required)" if name in required else "")
         )
     for generator, name in sorted(inputs.items(), key=lambda item: item[1]):
         values[name] = ""
@@ -2318,8 +2398,15 @@ def build_helm(
                 float: "number", dict: "object"}.get(type(default))  # fmt: skip
         if kind is not None:
             node["type"] = kind
+        listing = ""
+        if item.allowed is not None:
+            items = _checked_allowed(name, item.allowed, kind)
+            _check_default(name, default, items)
+            node["enum"] = list(items)
+            allowed_of[name] = items
+            listing = f" (one of: {_listed(items)})"
         put(parts, default, node)
-        comments.append(f"# {name}: {node['description']}")
+        comments.append(f"# {name}: {node['description']}{listing}")
     for name, (parts, secrets) in sorted(secret_values.items()):
         text = descriptions.get(name) or _existing_text(
             secrets, secret_value_keys[name]
@@ -2547,6 +2634,7 @@ def build_helm(
         priority=priority is not None,
         prioritized=tuple(sorted(priority.workloads or ())) if priority else (),
         priority_created=priority.created if priority else "",
+        allowed=tuple(sorted(allowed_of.items())),
     )
     files["Chart.yaml"] = yaml.safe_dump(chart.metadata(), sort_keys=True).encode()
     files["templates/NOTES.txt"] = _notes(chart).encode()
@@ -2554,6 +2642,24 @@ def build_helm(
         chart, descriptions, toggles, all_optional, declared.values, depends
     ).encode()
     return chart
+
+
+def _checked_allowed(name: str, allowed: Any, kind: str | None) -> tuple[Any, ...]:
+    """0.107.0: :func:`_allowed`, refused as ``bundle-invalid``."""
+    try:
+        return _allowed(name, allowed, kind)
+    except ValueError as error:
+        raise BundleError("bundle-invalid", str(error)) from None
+
+
+def _check_default(name: str, default: Any, allowed: Sequence[Any]) -> None:
+    """0.107.0: the default is one of the allowed values (else ``bundle-invalid``)."""
+    if default not in allowed:
+        raise BundleError(
+            "bundle-invalid",
+            f"{name}: the default {_text(default)!r} is not one of the allowed "
+            f"values ({_listed(allowed)})",
+        )
 
 
 def _storage_probe(
@@ -2886,6 +2992,14 @@ def _notes(chart: HelmBundle) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _one_of(chart: HelmBundle, name: str) -> str:
+    """0.107.0: ``; one of `a`, `b```, or nothing when ``name`` takes any value."""
+    items = dict(chart.allowed).get(name)
+    if items is None:
+        return ""
+    return "; one of " + ", ".join(f"`{_text(item)}`" for item in items)
+
+
 def _readme(
     chart: HelmBundle,
     descriptions: Mapping[str, str],
@@ -2927,7 +3041,7 @@ def _readme(
         config, key = chart.settings[name]
         text = descriptions.get(name) or f"ConfigMap {config}, key {key}"
         flag = " (required)" if name in chart.required else ""
-        lines.append(f"- `{name}`{flag}: {text}")
+        lines.append(f"- `{name}`{flag}: {text}{_one_of(chart, name)}")
     for name in sorted(chart.inputs.values()):
         text = descriptions.get(name) or "a secret input"
         if name in chart.optional_inputs:
@@ -2957,7 +3071,8 @@ def _readme(
             note += f"; the install notes then say: `{item.install_note()}`"
         lines.append(f"- `{name}` (true or false): {text}; {effect}{note}")
     for name, value in sorted((placed or {}).items()):
-        lines.append(f"- `{name}`: {descriptions.get(name) or value.description}")
+        text = descriptions.get(name) or value.description
+        lines.append(f"- `{name}`: {text}{_one_of(chart, name)}")
     if chart.existing_secret_keys:
         keys = ", ".join(f"`{key}`" for key in chart.existing_secret_keys)
         lines.append(

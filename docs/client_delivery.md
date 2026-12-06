@@ -579,6 +579,46 @@ helm install shop ./chart --set priorityClass.create=true                # creat
   values. A class the chart does not gate with `create=` is an ordinary
   object of the app and always renders.
 
+### Allowed values (0.107.0)
+
+A setting or a `HelmValue` may list the values it accepts. The schema then
+carries `"enum"` and Helm rejects anything else when it validates the
+values, naming the value:
+
+```python
+chart = HelmChart(
+    pipeline,
+    settings={"mode": config.key("mode")},
+    allowed={"mode": ["every", "labelled", "off"]},  # a setting: by name
+    values={
+        "log.level": HelmValue(
+            "How much the app logs",
+            default="info",
+            allowed=["debug", "info", "warn"],  # a value: its own keyword
+            targets=[(config, "/data/level")],
+        ),
+    },
+)
+```
+
+`values.schema.json` then has `"enum": ["every", "labelled", "off"]` for
+`mode`, and `helm template --set mode=labeled` fails with a message naming
+`mode`. `values.yaml` and the chart's README list the allowed values on the
+value's line. The default render is the same as without `allowed`.
+
+- A setting's allowed values are strings, like the ConfigMap's. Its schema
+  type is `string`, so give a number-like value with `--set-string`
+  (`--set-string workers=4`).
+- A `HelmValue` may be a string, integer, number or boolean value; its allowed
+  values are of that type (`allowed=[1, 2, 4]` for an integer). An array or
+  object value cannot list allowed values.
+- Refused when the chart is built (`bundle-invalid`): a default that is not
+  one of the values (for a `HelmValue` without `default=`, the value rendered
+  at its first target), an empty list, a value listed twice, a value of
+  another type, and a name in `allowed=` that is not a setting. A required
+  setting starts empty, so its default is not checked: Helm's schema error
+  names it until the client sets one of the values.
+
 ### An install note for an optional value (0.95.0)
 
 `HelmOptional(note=...)` adds one line to the install notes (`NOTES.txt`),
