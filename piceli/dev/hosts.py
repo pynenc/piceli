@@ -45,6 +45,14 @@ container until its slot is claimed again. ``piceli dev hosts`` shows them.
 (:func:`piceli.dev.scheduler.admit`, the same rule as the cluster
 scheduler's); several ``round`` runs still share the slots.
 
+0.103.0: **a host keeps its queue history.** When a run takes a slot, its
+client appends one record to the host's history (:func:`history_record`:
+run, requester, priority, profile, when it asked for a slot, when it took
+one, ``queue_wait_seconds``): a native host in ``state_dir/queue/history.jsonl``,
+a docker host in its cache volume (:data:`HISTORY_FILE`, written through
+the run's own container). The newest :data:`MAX_HISTORY` are kept;
+``piceli cycle report`` reads them (:func:`read_history`).
+
 Importing this module is side-effect free.
 """
 
@@ -750,9 +758,30 @@ class DockerPort:
         self.started[run] = _Started(
             container, slot, lifeline=Lifeline(self.cli, container).start()
         )
+        self._record_start(container, entry, job)  # 0.103.0
         if json.loads(_env(job)["PICELI_DEV_SPEC"]).get("sources"):
             self._wait_for_have(container)
         return container
+
+    def _record_start(
+        self, container: str, entry: Entry, job: Mapping[str, Any]
+    ) -> None:
+        """0.103.0: append the run's queue history record to the host's
+        cache volume, through the run's own container. Never fails the run."""
+        from piceli.dev.jobs import PROFILE_LABEL
+
+        labels = job["metadata"]["labels"]
+        record = history_record(
+            self.host.name, entry, labels.get(PROFILE_LABEL), time.time()
+        )
+        try:
+            self.cli.run(
+                "exec", "-i", container, "python3", "-I", "-c", HISTORY_SOURCE,
+                f"/cache/{HISTORY_FILE}", str(MAX_HISTORY),
+                input=json.dumps(record, sort_keys=True).encode(), timeout=30,
+            )  # fmt: skip
+        except DevError:
+            pass  # a lost record, never a failed run
 
     def _wait(self, entry: Entry, image: str) -> subprocess.Popen[bytes]:
         """An attached container that marks ``entry`` waiting; it exits (and is
@@ -1127,6 +1156,7 @@ class NativePort:
         finally:
             self.queue.unregister(run)
         self.slots[run] = slot
+        self._record_start(entry)  # 0.103.0
         work = self._work(run)
         work.mkdir(parents=True, exist_ok=True)
         (self.root / "cache").mkdir(parents=True, exist_ok=True)
@@ -1163,6 +1193,20 @@ class NativePort:
             ),
         )  # fmt: skip
         return run
+
+    def _record_start(self, entry: Entry) -> None:
+        """0.103.0: append the run's queue history record
+        (``state_dir/queue/history.jsonl``). Never fails the run."""
+        from piceli.dev.jobs import PROFILE_LABEL
+
+        labels = self.jobs[entry.run]["metadata"]["labels"]
+        record = history_record(
+            self.host.name, entry, labels.get(PROFILE_LABEL), time.time()
+        )
+        try:
+            append_history(native_history_path(self.queue), record)
+        except OSError:
+            pass  # a lost record, never a failed run
 
     def have(self, pod: str) -> dict[str, Any] | None:
         try:
@@ -1239,6 +1283,143 @@ class NativePort:
         if slot is not None:
             self.queue.release(slot)
         shutil.rmtree(self._work(run), ignore_errors=True)
+
+
+# ------------------------------------------------------------------ history
+
+#: 0.103.0: queue history records a docker or native host keeps (the newest).
+MAX_HISTORY = 1000
+#: 0.103.0: a docker host's queue history, in its cache volume.
+HISTORY_FILE = "queue-history.jsonl"
+#: 0.103.0: what a docker run's ``docker exec`` runs to append one record
+#: (its input) to the history file (``argv[1]``), keeping the newest
+#: ``argv[2]`` lines, under a lock (runs start at once on several slots).
+HISTORY_SOURCE = (
+    "import fcntl,sys\n"
+    "new=sys.stdin.read().strip()\n"
+    "with open(sys.argv[1],'a+') as f:\n"
+    " fcntl.flock(f,fcntl.LOCK_EX); f.seek(0)\n"
+    " kept=[l for l in f.read().splitlines() if l.strip()]+[new]\n"
+    " f.seek(0); f.truncate()\n"
+    " f.write(''.join(l+'\\n' for l in kept[-int(sys.argv[2]):]))\n"
+)
+#: 0.103.0: what reads it back (nothing when there is no file yet).
+HISTORY_READ_SOURCE = (
+    "import sys\n"
+    "try:\n sys.stdout.write(open(sys.argv[1]).read())\n"
+    "except FileNotFoundError:\n pass\n"
+)
+
+
+def _epoch(value: str) -> float | None:
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
+def history_record(
+    host: str, entry: Entry, profile: str | None, started: float
+) -> dict[str, Any]:
+    """0.103.0: one queue history record: ``entry`` asked for a slot on
+    ``host`` at ``queued_at`` (its queue entry's creation) and took one at
+    ``started`` (seconds since the epoch)."""
+    queued = _epoch(entry.created) if entry.created else None
+    return {
+        "run": entry.run,
+        "host": host,
+        "requester": entry.requester,
+        "priority": entry.priority,
+        "profile": profile,
+        "queued_at": entry.created or None,
+        "started_at": _iso_ms(started),
+        "queue_wait_seconds": None
+        if queued is None
+        else round(max(0.0, started - queued), 3),
+    }
+
+
+def append_history(
+    path: Path, record: Mapping[str, Any], limit: int = MAX_HISTORY
+) -> None:
+    """0.103.0: append ``record`` to the history file ``path``, keeping the
+    newest ``limit`` lines (the same as :data:`HISTORY_SOURCE`)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        kept = [line for line in handle.read().splitlines() if line.strip()]
+        kept.append(json.dumps(record, sort_keys=True))
+        handle.seek(0)
+        handle.truncate()
+        handle.write("".join(f"{line}\n" for line in kept[-limit:]))
+
+
+def parse_history(text: str) -> list[dict[str, Any]]:
+    """0.103.0: the records of a history file, oldest first (an unreadable
+    line is skipped)."""
+    found = []
+    for line in text.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+    return found
+
+
+def native_history_path(queue: FileQueue) -> Path:
+    """0.103.0: a native host's queue history (``state_dir/queue/history.jsonl``)."""
+    return queue.directory / "history.jsonl"
+
+
+def read_history(
+    host: BuildHost,
+    dev: DevBuilds,
+    *,
+    cli: ContainerCli | None = None,
+    cache_volume: str = CACHE_VOLUME,
+) -> list[dict[str, Any]]:
+    """0.103.0: a docker or native host's queue history, oldest first (none
+    for the cluster's host: its scheduler keeps its own in its status).
+
+    A docker host reads it from its cache volume with the image it already
+    has (``--pull never``), never pulling one or creating the volume.
+
+    :raises DevError: ``dev-host-unavailable`` (no engine answers, or the
+        history cannot be read).
+    """
+    if host.kind == "native":
+        root = Path(
+            host.state_dir or Path.home() / ".cache" / "piceli" / "dev" / host.name
+        ).expanduser()
+        try:
+            text = (root / "queue" / "history.jsonl").read_text()
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            raise _unavailable(
+                host, f"its queue history is unreadable ({type(error).__name__})"
+            ) from None
+        return parse_history(text)
+    if host.kind != "docker":
+        return []
+    cli = cli or ContainerCli(host)
+    cli.platform()  # DevError when no engine answers
+    if cli.run("volume", "inspect", cache_volume, timeout=60).returncode != 0:
+        return []  # no run yet
+    done = cli.run(
+        "run", "--rm", "--pull", "never", "--network", "none",
+        "--user", "65532:65532", "-v", f"{cache_volume}:/cache:ro",
+        "--entrypoint", "python3", host.image or dev.image, "-I", "-c",
+        HISTORY_READ_SOURCE, f"/cache/{HISTORY_FILE}",
+        timeout=120,
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise _unavailable(host, "its queue history is unreadable")
+    return parse_history(done.stdout.decode("utf-8", "replace"))
 
 
 # ------------------------------------------------------------------ choosing

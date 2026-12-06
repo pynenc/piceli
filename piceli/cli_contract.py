@@ -1875,6 +1875,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
                 "the controller's status and history",
                 "local train run records",
                 "host switches piceli host wait kept",
+                "with --cluster: the dev scheduler's status and each docker or "
+                "native build host's queue history",
             ),
             cluster="reads",
             contract="conforms",
@@ -1883,7 +1885,10 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "--markdown prints a Markdown table on stdout instead; --since "
             "(24h, 7d or an ISO time) and --target filter it "
             "(cycle-options-invalid). Without --kubeconfig/--context or "
-            "--state-dir the controller is not read.",
+            "--state-dir the controller is not read. 0.103.0: --cluster (or "
+            "PICELI_DEV_CLUSTER) adds the dev-run kind, the queue wait of "
+            "development runs per build host and priority; an unreachable "
+            "host is noted in sources.",
         ),
         "gitops history": _C(
             "List each environment's deploy runs from the controller's "

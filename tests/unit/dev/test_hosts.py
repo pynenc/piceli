@@ -4,6 +4,10 @@ The native port runs the real wrapper as a process of this machine; the
 docker port is checked through its container arguments (a real engine is
 the opt-in ``tests/integration/test_dev_docker_host.py``); the queue and
 the choice of host are pure.
+
+0.103.0: a run that takes a slot appends a queue history record (native:
+a file in the host's state directory; docker: through the run's container
+into the cache volume).
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -295,6 +300,16 @@ def test_a_native_host_runs_the_wrapper_here_and_queues_on_files(
         RunRequest(SourceRequest("shop", app, None), ["true"]), host=host,
     )  # fmt: skip
     assert other["cache"]["warm"] is False and other["cache"]["tree_warm"] is True
+    # 0.103.0: each run left its queue history record, in start order.
+    from piceli.dev.hosts import read_history
+
+    records = read_history(host, dev)
+    assert [r["run"] for r in records] == [
+        result["run"], again["run"], other["run"],
+    ]  # fmt: skip
+    assert {r["host"] for r in records} == {"laptop"}
+    assert records[0]["requester"] == "agent-1" and records[0]["profile"] == "sh"
+    assert all(r["queue_wait_seconds"] >= 0 for r in records)
 
 
 def test_native_runs_share_the_hosts_slots(tmp_path: Path) -> None:
@@ -324,6 +339,143 @@ def test_native_runs_share_the_hosts_slots(tmp_path: Path) -> None:
         thread.join(timeout=120)
     assert [r["state"] for r in results] == ["passed", "passed"]
     assert any("queued #1 of 1 on laptop (1/1 busy)" in line for line in waits)
+
+
+# ------------------------------------------------------------------ history
+
+
+def test_a_history_record_measures_the_wait_for_a_slot() -> None:
+    from datetime import UTC, datetime
+
+    from piceli.dev.hosts import history_record
+
+    entry = Entry("r-1", "agent-1", "round", "2026-10-17T10:00:00.000Z")
+    started = datetime(2026, 10, 17, 10, 0, 42, 500_000, tzinfo=UTC).timestamp()
+    assert history_record("mini", entry, "rust", started) == {
+        "run": "r-1", "host": "mini", "requester": "agent-1", "priority": "round",
+        "profile": "rust", "queued_at": "2026-10-17T10:00:00.000Z",
+        "started_at": "2026-10-17T10:00:42.500Z", "queue_wait_seconds": 42.5,
+    }  # fmt: skip
+    unknown = history_record("mini", Entry("r-2", "a", "agent", ""), None, started)
+    assert unknown["queued_at"] is None and unknown["queue_wait_seconds"] is None
+
+
+def test_a_native_history_keeps_the_newest_1000(tmp_path: Path) -> None:
+    from piceli.dev.hosts import (
+        MAX_HISTORY,
+        append_history,
+        native_history_path,
+        read_history,
+    )
+
+    assert MAX_HISTORY == 1000
+    host = BuildHost.native("laptop", state_dir=str(tmp_path / "state"))
+    assert read_history(host, _dev(host)) == []  # no run yet
+    path = native_history_path(FileQueue(tmp_path / "state" / "queue"))
+    path.write_text(
+        "".join(json.dumps({"run": f"old-{n}"}) + "\n" for n in range(MAX_HISTORY))
+        + "not json\n"
+    )
+    append_history(path, {"run": "new"})
+    kept = read_history(host, _dev(host))
+    assert len(path.read_text().splitlines()) == MAX_HISTORY
+    assert kept[0]["run"] == "old-2" and kept[-1]["run"] == "new"
+
+
+def test_the_docker_history_script_appends_under_a_bound(tmp_path: Path) -> None:
+    """What a docker run's ``docker exec`` runs, here with this Python."""
+    from piceli.dev.hosts import HISTORY_READ_SOURCE, HISTORY_SOURCE
+
+    path = tmp_path / "queue-history.jsonl"
+    for n in range(4):
+        subprocess.run(
+            [sys.executable, "-I", "-c", HISTORY_SOURCE, str(path), "3"],
+            input=json.dumps({"run": f"r-{n}"}).encode(), check=True,
+        )  # fmt: skip
+    read = subprocess.run(
+        [sys.executable, "-I", "-c", HISTORY_READ_SOURCE, str(path)],
+        capture_output=True, check=True,
+    )  # fmt: skip
+    assert [json.loads(line)["run"] for line in read.stdout.splitlines()] == [
+        "r-1", "r-2", "r-3",
+    ]  # fmt: skip
+    missing = subprocess.run(
+        [sys.executable, "-I", "-c", HISTORY_READ_SOURCE, str(tmp_path / "none")],
+        capture_output=True, check=True,
+    )  # fmt: skip
+    assert missing.stdout == b""
+
+
+def test_a_docker_run_records_its_start_through_its_container() -> None:
+    from piceli.dev.hosts import HISTORY_SOURCE, ContainerCli
+    from piceli.dev.jobs import run_job
+
+    host = BuildHost.docker("mini", context="ssh://builder@mini")
+    dev = _dev(host)
+    sent: list[tuple[list[str], bytes | None]] = []
+
+    def engine(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        sent.append((argv, kwargs.get("input")))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    port = DockerPort(host, dev, cli=ContainerCli(host, runner=engine))
+    job = run_job(
+        dev, dev.profile(None), run="r-1",
+        spec={"command": ["true"], "cwd": "shop", "lineage_key": "shop-sh", "sources": []},
+        requester="agent-1", priority="round",
+    )  # fmt: skip
+    entry = Entry("r-1", "agent-1", "round", "2026-10-17T10:00:00.000Z")
+    port._record_start("piceli-dev-mini-0", entry, job)
+    ((argv, data),) = sent
+    assert argv[3:] == [
+        "exec", "-i", "piceli-dev-mini-0", "python3", "-I", "-c", HISTORY_SOURCE,
+        "/cache/queue-history.jsonl", "1000",
+    ]  # fmt: skip
+    record = json.loads(data or b"")
+    assert (record["run"], record["host"], record["priority"], record["profile"]) == (
+        "r-1", "mini", "round", "sh",
+    )  # fmt: skip
+    assert record["queued_at"] == entry.created and record["queue_wait_seconds"] > 0
+
+    def timed_out(argv: list[str], **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, 30)
+
+    port.cli = ContainerCli(host, runner=timed_out)
+    port._record_start("piceli-dev-mini-0", entry, job)  # a lost record, no error
+
+
+def test_reading_a_docker_hosts_history() -> None:
+    """Through a container of the image it has (never pulled), from the
+    cache volume (never created); an engine that does not answer is a
+    ``dev-host-unavailable``."""
+    from piceli.dev.hosts import ContainerCli, read_history
+
+    host = BuildHost.docker("mini", context="ssh://builder@mini")
+    calls: list[list[str]] = []
+    answers = {"info": (0, b"x86_64\n"), "volume": (0, b""),
+               "run": (0, b'{"run": "r-1"}\n{"run": "r-2"}\n')}  # fmt: skip
+
+    def engine(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(argv)
+        code, out = answers[argv[3]]
+        return subprocess.CompletedProcess(argv, code, out, b"no")
+
+    cli = ContainerCli(host, runner=engine)
+    assert [r["run"] for r in read_history(host, _dev(host), cli=cli)] == [
+        "r-1", "r-2",
+    ]  # fmt: skip
+    joined = " ".join(calls[-1])
+    assert "--pull never" in joined and "piceli-dev-cache:/cache:ro" in joined
+    assert "/cache/queue-history.jsonl" in joined
+    answers["volume"] = (1, b"")
+    assert read_history(host, _dev(host), cli=cli) == []  # no run yet
+    assert not any("create" in argv for argv in calls)
+    answers["info"] = (1, b"")
+    with pytest.raises(DevError) as raised:
+        read_history(host, _dev(host), cli=cli)
+    assert raised.value.code == "dev-host-unavailable"
+    cluster = BuildHost.cluster("builder-1")
+    assert read_history(cluster, _dev(node="builder-1")) == []
 
 
 # ------------------------------------------------------------------ docker

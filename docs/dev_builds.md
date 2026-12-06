@@ -412,6 +412,18 @@ the run stops too, and its slot is free again:
   `dev-run-client-gone`. Jobs of clients older than 0.101.0 are left as
   before.
 
+**Each host keeps its queue history** (0.103.0). When a run takes a slot,
+one record is kept: the run, its requester, priority and profile, when it
+asked for a slot (`queued_at`), when it got one (`started_at`) and the
+wait in between (`queue_wait_seconds`). A native host keeps them in
+`state_dir/queue/history.jsonl`; a docker host in its cache volume
+(`queue-history.jsonl`, written through the run's own container). Each
+keeps the newest 1000. The cluster queue keeps the newest 500 in its
+status (`queue_history`). Records stay after the run ends; runs from before
+0.103.0 have none. `piceli cycle report --cluster MODULE:ATTR` gives the p50
+and p90 of the wait per host and priority (*Cycle report* in
+[GitOps](gitops.md)).
+
 ## The shared cache
 
 Each run builds in a **lineage**: a stable directory holding the synced

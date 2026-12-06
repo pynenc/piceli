@@ -21,6 +21,11 @@ Where the records come from:
   (:mod:`piceli.cycle.local`): polling, fetching, activating, checking,
   boot.
 
+0.103.0: a **dev run** cycle is different: how long a development run
+waited for a slot on a build host (``queue_wait_seconds``), from the queue
+history each docker or native host keeps and the cluster scheduler's
+status (:mod:`piceli.dev.hosts`, :mod:`piceli.dev.scheduler`).
+
 ``piceli cycle report`` reads them all (:mod:`piceli.cycle.report`).
 
 Importing this module is side-effect free.
@@ -31,4 +36,5 @@ from __future__ import annotations
 #: The JSON document of ``piceli cycle report --json``.
 REPORT_SCHEMA = "piceli.cycle-report.v1"
 #: Target kinds, in report order.
-KINDS = ("environment", "nix-release", "nix-host", "train")
+#: 0.103.0: ``dev-run`` (queue wait of development runs, per build host).
+KINDS = ("environment", "nix-release", "nix-host", "train", "dev-run")
