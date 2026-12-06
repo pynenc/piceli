@@ -130,7 +130,9 @@ on a docker host, emulated by its engine (QEMU or Rosetta: several times
 slower than native; for Rust prefer a native run that cross-compiles with
 `cargo zigbuild`). `piceli dev hosts` shows each host: up or down and why,
 its platforms, busy slots and waiting runs, and (0.103.0) its hold, if
-someone holds it (see [hold a build host](#the-queue)).
+someone holds it (see [hold a build host](#the-queue)). (0.104.0) A host
+declared with `machine="shop-1"` says which machine it lives on; hosts that
+name the same machine are held together.
 
 **Each host keeps its own queue,** so it works while the cluster (or its
 GitOps controller) is down, and every client of the host shares it: on a
@@ -495,6 +497,37 @@ ended.
 On a docker host the hold is a container named `piceli-dev-HOST-hold`,
 created and never started; on a native host it is `queue/hold.json` in the
 host's `state_dir`.
+
+**Hold the builder node and its machine** (0.104.0). `--host` may also
+name the cluster's builder node (the `BuildHost.cluster` host). Its hold is
+the `piceli-dev-hold` ConfigMap in `piceli-system`: the dev scheduler reads
+it every tick and starts no run while it lasts (a waiting run says `held by
+WHO until TIME: REASON`; `piceli dev status` shows it). Running runs are not
+killed; `dev hold` waits for them as above. A host that has no scheduler
+alive starts runs at once, so this hold needs the GitOps controller (or
+`piceli dev schedule`) running.
+
+A machine often runs more than the node: a docker host on the same server, a
+native host on the same Mac. Declare the machine on each of them:
+
+```python
+hosts = [
+    BuildHost.cluster("builder-1", machine="shop-1"),
+    BuildHost.docker("shop-docker", machine="shop-1"),
+    BuildHost.native("shop-mac", machine="shop-1"),
+]
+```
+
+Holding `builder-1` then also holds every docker or native host that
+names `shop-1`, each with a hold of its own that says `(machine shop-1, held
+with builder-1)`: their dev runs wait, and `piceli builder serve` on them
+claims no build. The hold is taken and released together: when one of them
+is already held by someone else, or its engine does not answer, nothing is
+held and the command says which. `--release` ends the node's hold and
+the ones it made. A host that names another machine, or none, is not
+touched. `machine` is a host name (letters, digits, `.`, `_`, `-`); without
+it nothing changes. A hold of a docker or native host alone holds only that
+host.
 
 **Each host keeps its queue history** (0.103.0). When a run takes a slot,
 one record is kept: the run, its requester, priority and profile, when it

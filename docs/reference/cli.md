@@ -66,7 +66,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli deploy`](#cli-deploy) | Deploy a pipeline: inputs → build → deliver → plan → apply → checks. | writes | yes |
 | [`piceli dev cache clear`](#cli-dev-cache-clear) | Empty free lineages' cargo targets (a corrupted cache); busy ones are skipped. | writes | no |
 | [`piceli dev cancel`](#cli-dev-cancel) | Cancel a queued or running run (its Job and pod are deleted). | writes | no |
-| [`piceli dev hold`](#cli-dev-hold) | Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding. | none | no |
+| [`piceli dev hold`](#cli-dev-hold) | Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding. 0.104.0: also the cluster's builder node, which holds every docker or native host that declares the same machine. | none | no |
 | [`piceli dev hosts`](#cli-dev-hosts) | Each declared build host: up or down (why), platforms, slots, runs and queue; a docker or native host's cache and lineages (0.103.0: its hold). | reads | no |
 | [`piceli dev logs`](#cli-dev-logs) | A run's output (stdout): live, or the recorded tail of a finished run. | reads | no |
 | [`piceli dev nix build`](#cli-dev-nix-build) | Build a flake output on a Nix build host; with --publish, sign and push it. | none | yes |
@@ -1430,30 +1430,33 @@ Cancel a queued or running run (its Job and pod are deleted).
 (cli-dev-hold)=
 ### `piceli dev hold`
 
-Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding.
+Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding. 0.104.0: also the cluster's builder node, which holds every docker or native host that declares the same machine.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--cluster` | text | env `PICELI_DEV_CLUSTER` | MODULE:ATTR of the piceli.infra.Cluster with dev=DevBuilds(...) (or PICELI_DEV_CLUSTER) |
-| `--host` | text | required | The declared docker or native build host |
+| `--host` | text | required | The declared build host: docker, native or the cluster's builder node |
 | `COMMAND` | text |  |  |
 | `--for` | text |  | How long the hold lasts at most (60, 30s, 10m, 1h); it ends by itself then, also when this command was killed |
 | `--reason` | text |  | Why (shown to everyone who waits) |
 | `--drain-timeout` | text | `5m` | Wait at most this long for the runs and builds already running to end (0: do not wait) |
 | `--requester` | text |  | Who holds it (default PICELI_DEV_REQUESTER or user-host) |
 | `--release` | boolean | `False` | End the host's hold now, whoever took it |
+| `--allow-exec` | boolean | `False` | Allow the profile's exec credential plugin |
+| `--exec-sha256` | text |  | Pin the exec credential plugin's sha256 |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
 | `--json` | boolean | `False` | Print one JSON object on stdout |
 
 **Contract**
 
 - **Reads:** MODULE:ATTR (piceli.infra.Cluster with dev=), the host's queue (its container engine on a docker host, the queue files in a native host's state_dir)
-- **Writes:** the host's hold marker (a created, never started container piceli-dev-HOST-hold on a docker host; queue/hold.json in a native host's state_dir)
+- **Writes:** the host's hold marker (a created, never started container piceli-dev-HOST-hold on a docker host; queue/hold.json in a native host's state_dir); 0.104.0: for the builder node, the piceli-dev-hold ConfigMap in piceli-system and a hold marker on each docker or native host that declares the same machine
 - **Cluster:** none
 - **Approval required:** no
 - **Safe to retry:** no
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.103.0. Never contacts the cluster. One hold per host: a second is refused with dev-host-held. A hold ends by itself at --for. With -- CMD the hold ends when CMD exits and the exit code is CMD's; without, it stays until --for or --release. Ctrl-C or SIGTERM before it returns removes the hold. --json prints piceli.dev-hold.v1 (host, reason, by, at, until, drained, still_running; exit_code and released with CMD).
+- **Notes:** 0.103.0. Contacts the cluster only to hold the builder node (0.104.0); a docker or native host is held through its own queue. One hold per host: a second is refused with dev-host-held. A hold ends by itself at --for. With -- CMD the hold ends when CMD exits and the exit code is CMD's; without, it stays until --for or --release. Ctrl-C or SIGTERM before it returns removes the hold. --json prints piceli.dev-hold.v1 (host, reason, by, at, until, drained, still_running; exit_code and released with CMD).
 
 (cli-dev-hosts)=
 ### `piceli dev hosts`

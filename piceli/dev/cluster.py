@@ -20,6 +20,7 @@ from urllib.parse import quote
 from piceli.dev.jobs import RUN_LABEL
 from piceli.dev.model import (
     CONFIG_MAP,
+    HOLD_CONFIG_MAP,
     NAMESPACE,
     STATUS_CONFIG_MAP,
     DevBuilds,
@@ -234,6 +235,74 @@ class DevCluster:
             self.api.call(path, "POST", body, missing_ok=False)
         else:
             self.api.call(f"{path}/{STATUS_CONFIG_MAP}", "PUT", body, missing_ok=False)
+
+    # ------------------------------------------------------------ hold (0.104.0)
+    def _hold_path(self) -> str:
+        from piceli.infra.cluster_init import NAMESPACE as SYSTEM
+
+        return f"/api/v1/namespaces/{SYSTEM}/configmaps"
+
+    def _hold_failed(self, error: Exception) -> DevError:
+        return DevError(
+            "dev-host-unavailable",
+            f"the cluster's hold of its builder node could not be read or written "
+            f"({type(error).__name__})",
+        )
+
+    def hold(self) -> dict[str, Any] | None:
+        """0.104.0: the live hold of the builder node (``piceli dev hold``),
+        or ``None``. An expired one is removed; a hold nobody can parse is
+        no hold."""
+        from piceli.dev.hosts import live_hold
+
+        try:
+            found = self.api.call(f"{self._hold_path()}/{HOLD_CONFIG_MAP}", "GET")
+        except Exception as error:
+            raise self._hold_failed(error) from None
+        data = (found or {}).get("data") if isinstance(found, dict) else None
+        if not isinstance(data, dict):
+            return None
+        try:
+            value = json.loads(data.get("hold.json") or "null")
+        except ValueError:
+            value = None
+        live = live_hold(value if isinstance(value, dict) else None)
+        if live is None:
+            self.release_hold()
+        return live
+
+    def take_hold(self, record: dict[str, Any]) -> bool:
+        """0.104.0: hold the builder node with ``record``; ``False`` when a
+        live hold is already there (the API refuses a second ConfigMap of the
+        name, so taking it is atomic)."""
+        from piceli.infra.cluster_init import NAMESPACE as SYSTEM
+
+        if self.hold() is not None:
+            return False
+        body = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": HOLD_CONFIG_MAP,
+                "namespace": SYSTEM,
+                "labels": {"app.kubernetes.io/managed-by": "piceli"},
+            },
+            "data": {"hold.json": json.dumps(record, sort_keys=True)},
+        }
+        try:
+            self.api.call(self._hold_path(), "POST", body, missing_ok=False)
+        except Exception as error:
+            if self.hold() is not None:  # someone took it first
+                return False
+            raise self._hold_failed(error) from None
+        return True
+
+    def release_hold(self) -> None:
+        """0.104.0: remove the builder node's hold (none: nothing)."""
+        try:
+            self.api.call(f"{self._hold_path()}/{HOLD_CONFIG_MAP}", "DELETE")
+        except Exception as error:
+            raise self._hold_failed(error) from None
 
     def put_git_secret(self, username: str, password: str, allowed: list[str]) -> bool:
         """Create or update ``piceli-dev-git``; ``True`` when it changed.

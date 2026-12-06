@@ -182,9 +182,15 @@ def _epoch(text: Any) -> float | None:
 
 
 def hold_record(
-    host: str, reason: str, by: str, seconds: float, now: float | None = None
+    host: str,
+    reason: str,
+    by: str,
+    seconds: float,
+    now: float | None = None,
+    machine: str | None = None,
 ) -> dict[str, Any]:
-    """0.103.0: a hold of ``host`` for ``seconds`` from ``now``."""
+    """0.103.0: a hold of ``host`` for ``seconds`` from ``now`` (0.104.0:
+    ``machine``, the machine a hold of the builder node covers)."""
     now = time.time() if now is None else now
     return {
         "host": host,
@@ -192,6 +198,7 @@ def hold_record(
         "by": str(by)[:63],
         "at": _iso(now),
         "until": _iso(now + seconds),
+        **({"machine": machine} if machine else {}),
     }
 
 
@@ -205,7 +212,14 @@ def live_hold(
     until = _epoch(value.get("until"))
     if until is None or until <= (time.time() if now is None else now):
         return None
-    return {key: str(value.get(key) or "") for key in ("host", *HOLD_LABELS)}
+    return {
+        key: str(value.get(key) or "")
+        for key in (
+            "host",
+            *HOLD_LABELS,
+            *(("machine",) if value.get("machine") else ()),
+        )
+    }
 
 
 def hold_text(hold: Mapping[str, Any]) -> str:
@@ -456,6 +470,170 @@ def drain(
             shown = line
             on_wait(line)
         sleep(min(poll, max(deadline - clock(), 0.0)))
+
+
+#: 0.104.0: how a hold of the builder node says it also holds a machine-mate.
+MATE_NOTE = "machine {machine}, held with {host}"
+
+
+def machine_mates(dev: DevBuilds, host: BuildHost) -> list[BuildHost]:
+    """0.104.0: the docker and native hosts that declare the same ``machine``
+    as ``host`` (none when it declares none), in declaration order."""
+    if not host.machine:
+        return []
+    return [
+        item
+        for item in dev.hosts
+        if item.name != host.name
+        and item.kind != "cluster"
+        and item.machine == host.machine
+    ]
+
+
+def host_queue(host: BuildHost) -> HostQueue:
+    """0.103.0: a docker or native host's queue (the cluster's builder node
+    has none of its own: see :class:`ClusterQueue`)."""
+    if host.kind == "docker":
+        return DockerQueue(ContainerCli(host))
+    root = Path(
+        host.state_dir or Path.home() / ".cache" / "piceli" / "dev" / host.name
+    ).expanduser()
+    return FileQueue(root / "queue")
+
+
+class ClusterQueue(HostQueue):
+    """0.104.0: the cluster's builder node as a queue that can be held: its
+    runs are the Jobs running, its hold the ``piceli-dev-hold`` ConfigMap
+    that the dev scheduler reads (:meth:`piceli.dev.cluster.DevCluster.hold`)."""
+
+    def __init__(self, port: Any) -> None:
+        self.port = port
+
+    def running(self) -> list[Entry]:
+        from piceli.dev.scheduler import run_of, state_of
+
+        found = []
+        for job in self.port.jobs():
+            if state_of(job) != "running":
+                continue
+            labels = (job.get("metadata") or {}).get("labels") or {}
+            found.append(
+                Entry(
+                    run_of(job),
+                    str(labels.get(REQUESTER_LABEL) or ""),
+                    str(labels.get(PRIORITY_LABEL) or "agent"),
+                    str((job.get("metadata") or {}).get("creationTimestamp") or ""),
+                )
+            )
+        return found
+
+    def waiting(self) -> list[Entry]:
+        return []
+
+    def hold(self) -> dict[str, Any] | None:
+        return live_hold(self.port.hold())
+
+    def take_hold(self, record: Mapping[str, Any], image: str = "") -> bool:
+        return bool(self.port.take_hold(dict(record)))
+
+    def release_hold(self, only: Mapping[str, Any] | None = None) -> bool:
+        found = self.port.hold()
+        if found is None or (only is not None and not _same_hold(found, only)):
+            return False
+        self.port.release_hold()
+        return True
+
+
+class MachineQueue(HostQueue):
+    """0.104.0: a hold of the builder node, which also holds every docker and
+    native host that declares the same machine.
+
+    The node's hold (``primary``, a :class:`ClusterQueue`) is the one that
+    counts: it is what ``hold()`` says and what a second hold meets. Each mate
+    gets a hold of its own in its own queue, saying which hold it follows, so
+    its admission, its ``builder serve`` and ``piceli dev hosts`` need nothing
+    new. :meth:`drain` (through ``running`` and ``builds``) waits for the node
+    and for every mate. A mate that cannot be held undoes the whole hold."""
+
+    def __init__(
+        self,
+        primary: HostQueue,
+        host: BuildHost,
+        mates: Sequence[tuple[BuildHost, HostQueue]],
+    ) -> None:
+        self.primary = primary
+        self.host = host
+        self.mates = list(mates)
+        self._taken: list[tuple[BuildHost, HostQueue, dict[str, Any]]] = []
+
+    def running(self) -> list[Entry]:
+        return [
+            *self.primary.running(),
+            *(entry for _host, queue in self.mates for entry in queue.running()),
+        ]
+
+    def waiting(self) -> list[Entry]:
+        return []
+
+    def builds(self) -> list[str]:
+        return [
+            *self.primary.builds(),
+            *(build for _host, queue in self.mates for build in queue.builds()),
+        ]
+
+    def hold(self) -> dict[str, Any] | None:
+        return self.primary.hold()
+
+    def _mate_record(
+        self, record: Mapping[str, Any], mate: BuildHost
+    ) -> dict[str, Any]:
+        note = MATE_NOTE.format(machine=self.host.machine, host=self.host.name)
+        return {
+            **{k: v for k, v in record.items() if k != "machine"},
+            "host": mate.name,
+            "reason": f"{record.get('reason')} ({note})"[:200],
+        }
+
+    def _follows(self, hold: Mapping[str, Any] | None) -> bool:
+        note = MATE_NOTE.format(machine=self.host.machine, host=self.host.name)
+        return hold is not None and str(hold.get("reason") or "").endswith(f"({note})")
+
+    def take_hold(self, record: Mapping[str, Any], image: str = "") -> bool:
+        if not self.primary.take_hold(record, image):
+            return False
+        self._taken = []
+        try:
+            for mate, queue in self.mates:
+                own = self._mate_record(record, mate)
+                if not queue.take_hold(own, mate.image or image):
+                    current = queue.hold()
+                    raise DevError(
+                        HELD,
+                        f"build host {mate.name} (machine {self.host.machine}) is "
+                        + (hold_text(current) if current else "held by someone else"),
+                    )
+                self._taken.append((mate, queue, own))
+        except Exception:
+            self.release_hold(only=record)
+            raise
+        return True
+
+    def release_hold(self, only: Mapping[str, Any] | None = None) -> bool:
+        released = self.primary.release_hold(only)
+        for _mate, queue, own in list(self._taken):
+            try:
+                queue.release_hold(only=own)
+            except DevError:  # it ends at its own ``until``
+                pass
+        if only is None:  # --release: every mate that follows the node's hold
+            for _mate, queue in self.mates:
+                try:
+                    if self._follows(queue.hold()):
+                        queue.release_hold()
+                except DevError:
+                    pass
+        self._taken = []
+        return released
 
 
 class FileQueue(HostQueue):
@@ -1735,6 +1913,7 @@ class HostState:
         return {
             "name": self.host.name,
             "kind": self.host.kind,
+            **({"machine": self.host.machine} if self.host.machine else {}),
             "up": self.up,
             "detail": self.detail,
             "platforms": list(self.platforms),

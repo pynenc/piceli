@@ -757,7 +757,8 @@ controller's version), `STALE` (taken for gone) or `never seen`
 (`liveness` in `--json`).
 
 **A held host** (0.103.0). A docker host held with `piceli dev hold` (see
-{doc}`dev_builds`) claims no new build until its hold ends; a build it
+{doc}`dev_builds`) claims no new build until its hold ends (0.104.0: a native
+host too, and every host that declares the machine of a held builder node); a build it
 already runs goes on. Its `builder serve` tells the controller at once: its
 lease carries the hold (who, why, until), kept as
 `controller.build_hosts[HOST].hold`. `piceli gitops hosts` prints `HELD
