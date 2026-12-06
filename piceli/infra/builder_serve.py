@@ -63,6 +63,9 @@ host claims no image build while it is backed off or blocked.
 0.76.0: both answers carry the build's ``steps`` (each command's seconds,
 from its container's receipt; a failed build's last line lists those that
 ran), so ``piceli gitops builds`` shows a host build's step times.
+0.103.0: a docker host's build container also mounts the host's development
+cache read-only, so a step that declares ``reuse`` takes the output a
+development run on this host published (the step's ``reuse`` says which).
 
 0.33.0: the host claims only while it runs the controller's Piceli version
 (``controller.version`` in its status). On a mismatch it claims nothing
@@ -2156,7 +2159,14 @@ def docker_container(
     ``move_symbols`` (0.101.1): the builder keeps symbol files, so a build
     may remove the ones it copied from its declared folder
     (:data:`piceli.artifacts.host_execution.MOVE_SYMBOLS_ENV`). Without it a
-    build leaves the folder as it is."""
+    build leaves the folder as it is.
+
+    0.103.0: the host's development cache (the ``piceli-dev-cache`` volume)
+    is mounted read-only at ``/dev-cache`` and ``PICELI_DEV_OUTPUTS`` names
+    its ``outputs``, so a step that declares ``reuse`` copies what a
+    development run published instead of running (:mod:`piceli.dev.outputs`)."""
+    from piceli.dev.hosts import CACHE_VOLUME as DEV_CACHE_VOLUME
+    from piceli.dev.outputs import OUTPUTS, OUTPUTS_ENV
 
     def run(
         argv: list[str],
@@ -2175,6 +2185,8 @@ def docker_container(
             "--security-opt", "no-new-privileges",
             *mounts, "-v", f"{out}:/work/out",
             "-v", f"{cache_volume}:/cache", "-e", "HOME=/work/out/.home",
+            "-v", f"{DEV_CACHE_VOLUME}:/dev-cache:ro",
+            "-e", f"{OUTPUTS_ENV}=/dev-cache/{OUTPUTS}",
             *(("-e", f"{MOVE_SYMBOLS_ENV}=1") if move_symbols else ()),
             "--entrypoint", "sh", image, "-c", _COPY_AND_RUN, "sh", *argv,
         )  # fmt: skip

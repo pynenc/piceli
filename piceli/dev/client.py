@@ -6,6 +6,11 @@ and remove the Job (also when interrupted). The result is
 ``piceli.dev-run.v1``: the wrapper's result with the client's phases
 (``pack``, ``queue``, ``transfer``) added.
 
+0.103.0: ``publish`` (``--publish NAME=PATH --reads PATH``) is computed
+here, before anything ships (:func:`publishing`): each output's key over the
+tracked files under the reads paths, or why nothing may be published; the
+wrapper stores the outputs of a run that passed (:mod:`piceli.dev.outputs`).
+
 Importing this module is side-effect free.
 """
 
@@ -86,6 +91,12 @@ class RunRequest:
     #: 0.64.0: variables over the profile's ``env`` for this run only
     #: (``--env``), such as ``CARGO_INCREMENTAL=0``.
     env: dict[str, str] = field(default_factory=dict)
+    #: 0.103.0: ``--publish NAME=PATH``: the outputs a passing run stores on
+    #: its build host (PATH relative to the root source, or ``target/...``).
+    publish: dict[str, str] = field(default_factory=dict)
+    #: 0.103.0: ``--reads PATH``: what those outputs are made from, relative
+    #: to the root source's repository.
+    reads: list[str] = field(default_factory=list)
 
 
 def queue_lines(status: dict[str, Any] | None) -> list[str]:
@@ -117,6 +128,66 @@ def queue_lines(status: dict[str, Any] | None) -> list[str]:
     if held and held.get("cause") != "node-disk-pressure":
         lines.append(f"runs held: {held.get('message')}")  # 0.38.1
     return lines
+
+
+def publishing(request: RunRequest, profile: str, host: Any) -> list[dict[str, Any]]:
+    """0.103.0: what the run publishes, for the wrapper's spec: per
+    ``--publish`` its ``name``, ``path`` (in the run's tree), ``key``,
+    ``reads_digest``, ``command``, ``profile`` and, when nothing may be
+    published, ``refused`` (untracked files under the reads paths, a reads
+    path without a tracked file). See :mod:`piceli.dev.outputs`.
+
+    :raises DevError: ``dev-run-invalid`` (``--publish`` without ``--reads``
+        or the other way round, an invalid name or path, the cluster's
+        builder node), ``dev-source-invalid``, ``dev-ref-unknown``.
+    """
+    if not request.publish and not request.reads:
+        return []
+    if not request.publish or not request.reads:
+        raise DevError(
+            "dev-run-invalid", "--publish NAME=PATH and --reads PATH go together"
+        )
+    if host is None or host.kind == "cluster":
+        raise DevError(
+            "dev-run-invalid",
+            "--publish: outputs live on build hosts (docker or native), "
+            "not on the cluster's builder node",
+        )
+    from piceli.dev import outputs
+    from piceli.dev.pack import resolve, toplevel
+
+    try:
+        reads = sorted({outputs.check_path(item, "--reads") for item in request.reads})
+        named = {
+            outputs.check_name(name): outputs.check_path(path, "--publish")
+            for name, path in request.publish.items()
+        }
+    except ValueError as error:
+        raise DevError("dev-run-invalid", str(error)) from None
+    repo = toplevel(request.root.path)
+    commit = None if request.root.ref is None else resolve(repo, request.root.ref)
+    try:
+        entries, refused = outputs.tree_entries(repo, reads, commit)
+    except ValueError as error:
+        raise DevError("dev-source-invalid", str(error)) from None
+    digest = outputs.reads_digest(entries)
+    found: list[dict[str, Any]] = []
+    for name, path in named.items():
+        if not (path == "target" or path.startswith("target/")):
+            path = f"{request.root.name}/{path}".rstrip("/")
+        found.append(
+            {
+                "name": name,
+                "path": path,
+                "key": outputs.key(name, digest, request.command, profile),
+                "reads_digest": digest,
+                "reads": reads,
+                "command": list(request.command),
+                "profile": profile,
+                **({"refused": refused} if refused else {}),
+            }
+        )
+    return found
 
 
 def _iso_now() -> str:
@@ -189,6 +260,8 @@ def run(
     cwd = Path(request.cwd)
     if cwd.is_absolute() or ".." in cwd.parts:
         raise DevError("dev-run-invalid", "--cwd is a path inside the root source")
+    # 0.103.0: the outputs' keys, over what is about to ship.
+    publish = publishing(request, profile.name, host)
     run_id = run_id or new_run_id()
     status = None
     if suspend is None:
@@ -232,6 +305,25 @@ def run(
         body["notes"] = notes
         for note in notes:
             say(f"run {run_id}: {note}")
+    if publish:
+        body["publish"] = [
+            {
+                key: item[key]
+                for key in ("name", "key", "reads_digest", "refused")
+                if key in item
+            }
+            for item in publish
+        ]
+        for item in publish:
+            say(
+                f"run {run_id}: "
+                + (
+                    f"will publish nothing ({item['name']}): {item['refused']}"
+                    if item.get("refused")
+                    else f"publishes {item['name']} if it passes "
+                    f"(key {item['key'][:16]})"
+                )
+            )
     # Removed on every exit, SIGTERM and SIGHUP included (piceli.tempfiles).
     with temporary_directory("dev") as scratch:
         hint = request.root.ref or f"worktree:{request.root.path.resolve()}"
@@ -250,6 +342,7 @@ def run(
             # 0.19: the fetch init container reports which of these commits
             # the builder's mirrors have; the upload is only the rest.
             "sources": [plan.describe() for plan in plans],
+            **({"publish": publish} if publish else {}),
         }
         job = run_job(
             dev,

@@ -48,6 +48,17 @@ directory (placeholders allowed; ``$CARGO_TARGET_DIR/`` in front is accepted)
 whose ELF files with a GNU build id the build copies to ``symbols/<id>.debug``
 for the build host to keep (:mod:`piceli.artifacts.symbol_store`).
 
+Build once, promote (0.103.0): a command table may declare ``reuse =
+"<name>"`` with ``reads``, ``reuse_command``, ``reuse_profile``,
+``reuse_into`` and (when the build has more than one context)
+``reads_context`` (:class:`CommandReuse`). At run time the step computes the
+key of the named output over the staged context's files under ``reads``
+(:mod:`piceli.dev.outputs`, the formula of ``piceli dev run --publish``) and,
+when a development run on the build host stored it, copies it into
+``reuse_into`` instead of running the command
+(:mod:`piceli.artifacts.host_execution`). ``reuse`` without the other keys is
+refused (``invalid-spec``); the spec digest and the plan hash cover them.
+
 * `HostBuildSpec.from_toml` parses and validates; nothing runs.
 * `HostBuildSpec.plan` scans the contexts and pins the tools (hashes them). It
   starts no process and contacts nothing.
@@ -316,6 +327,94 @@ class HostFileOutput:
         }
 
 
+#: 0.103.0: the keys of a command table that reuses a stored output.
+REUSE_KEYS = frozenset(
+    {"reuse", "reads", "reads_context", "reuse_command", "reuse_profile", "reuse_into"}
+)
+_PROFILE = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
+_TARGET_PREFIX = "$CARGO_TARGET_DIR"
+
+
+@dataclass(frozen=True)
+class CommandReuse:
+    """0.103.0: a command whose output a development run may have stored
+    (``piceli dev run --publish NAME=PATH --reads ...``): ``name``, the
+    ``reads`` paths of ``context`` (``None``: the build's only context)
+    that make its key with ``command`` (the run's argv) and ``profile``,
+    and ``into``, where the stored output is copied (relative to the
+    build's working directory, or under ``$CARGO_TARGET_DIR``)."""
+
+    name: str
+    reads: tuple[str, ...]
+    command: tuple[str, ...]
+    profile: str
+    into: str
+    context: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "reuse": self.name,
+            "reads": list(self.reads),
+            **({"reads_context": self.context} if self.context is not None else {}),
+            "reuse_command": list(self.command),
+            "reuse_profile": self.profile,
+            "reuse_into": self.into,
+        }
+
+
+def _reuse_into(value: str, what: str) -> None:
+    """``reuse_into``: a relative path, or ``$CARGO_TARGET_DIR[/path]``."""
+    if value == _TARGET_PREFIX:
+        return
+    if value.startswith(_TARGET_PREFIX + "/"):
+        value = value[len(_TARGET_PREFIX) + 1 :]
+    _rel_path(value, what)
+
+
+def _reuse(item: Mapping[str, Any], what: str) -> CommandReuse | None:
+    """0.103.0: a command table's reuse keys (``None`` without ``reuse``)."""
+    from piceli.dev import outputs
+
+    given = REUSE_KEYS & set(item)
+    if not given:
+        return None
+    if "reuse" not in given:
+        raise _fail(f"{what}: {sorted(given)[0]} needs reuse")
+    missing = sorted({"reads", "reuse_command", "reuse_profile", "reuse_into"} - given)
+    if missing:
+        raise _fail(
+            f"{what}: reuse needs reads, reuse_command, reuse_profile and "
+            f"reuse_into ({', '.join(missing)} missing)"
+        )
+    name = _match(_NAME, item["reuse"], f"{what} reuse name")
+    reads = item["reads"]
+    if not isinstance(reads, list) or not 0 < len(reads) <= 64:
+        raise _fail(f"{what}: reads must list 1-64 paths")
+    if not all(isinstance(value, str) for value in reads):
+        raise _fail(f"{what}: reads must list paths")
+    try:
+        normal = tuple(outputs.check_path(value, "reads entry") for value in reads)
+    except ValueError as error:
+        raise _fail(f"{what}: {error}") from None
+    if len(set(normal)) != len(normal):
+        raise _fail(f"{what}: reads lists a path twice")
+    context = item.get("reads_context")
+    if context is not None:
+        _match(_NAME, context, f"{what} reads_context")
+    into = item["reuse_into"]
+    if not isinstance(into, str):
+        raise _fail(f"invalid {what} reuse_into")
+    _template(into, f"{what} reuse_into", _reuse_into)
+    return CommandReuse(
+        name=name,
+        reads=tuple(sorted(normal)),
+        command=_argv(item["reuse_command"], f"{what} reuse_command"),
+        profile=_match(_PROFILE, item["reuse_profile"], f"{what} reuse_profile"),
+        into=into,
+        context=context,
+    )
+
+
 @dataclass(frozen=True)
 class HostBuildGrant:
     """Authority to run exactly one host build plan on this machine."""
@@ -381,6 +480,11 @@ class HostBuildSpec:
     """0.100.0: ``[output] symbols``, a directory under the target directory
     (may use placeholders) whose ELF files the builder keeps by GNU build id
     (:mod:`piceli.artifacts.symbol_store`)."""
+    command_reuse: tuple[CommandReuse | None, ...] = ()
+    """0.103.0: per ``build.commands`` entry, the stored output it may reuse;
+    empty when no command declares one."""
+    shared_command_reuse: tuple[CommandReuse | None, ...] = ()
+    """0.103.0: the same for ``build.shared_commands``."""
 
     builder_kind: ClassVar[str] = "host"
     network: ClassVar[str] = "host"
@@ -470,6 +574,7 @@ class HostBuildSpec:
                         f"{what}: images names {unknown[0]!r}, which is not an "
                         "[[output.image]] of this spec"
                     )
+        self._check_reuse([item.name for item in self.contexts])
         if self.selected is not None:
             unknown = sorted(set(self.selected) - declared)
             if unknown:
@@ -528,6 +633,36 @@ class HostBuildSpec:
             0 < self.timeout_seconds <= 3600
         ):
             raise _fail("timeout_seconds must be in (0, 3600]")
+
+    def _check_reuse(self, contexts: list[str]) -> None:
+        """0.103.0: one reuse entry per command, each reading a declared
+        context (named when there are several); a shared command's
+        ``reuse_into`` uses no node fact."""
+        for what, listed, reuse in (
+            ("build.commands", self.commands, self.command_reuse),
+            ("build.shared_commands", self.shared_commands, self.shared_command_reuse),
+        ):
+            if reuse and len(reuse) != len(listed):
+                raise _fail(f"{what}: one reuse entry per command")
+            for item in reuse:
+                if item is None:
+                    continue
+                if item.context is None and len(contexts) > 1:
+                    raise _fail(
+                        f"{what}: reuse {item.name!r} needs reads_context: the "
+                        "build has more than one context"
+                    )
+                if item.context is not None and item.context not in contexts:
+                    raise _fail(
+                        f"{what}: reuse {item.name!r} reads unknown context "
+                        f"{item.context!r}"
+                    )
+                found = uses_placeholder(item.into)
+                if what == "build.shared_commands" and found is not None:
+                    raise _fail(
+                        f"build.shared_commands: {found} in reuse_into: a shared "
+                        "command cannot use the node's facts"
+                    )
 
     def _check_derived(self) -> None:
         """0.89.0: a derived image names a built image of this spec, and its
@@ -635,13 +770,13 @@ class HostBuildSpec:
             raise _fail("build.commands must be a list of argv lists")
         # Other braces in a command stay literal (shell ``${VAR}``): only the
         # known placeholders are substituted.
-        commands, command_images = _commands(items, "build.commands")
+        commands, command_images, command_reuse = _commands(items, "build.commands")
         shared = build.get("shared_commands", [])
         if not isinstance(shared, list) or (
             "shared_commands" in build and not 0 < len(shared) <= 64
         ):
             raise _fail("build.shared_commands must be a list of argv lists")
-        shared_commands, shared_command_images = _commands(
+        shared_commands, shared_command_images, shared_command_reuse = _commands(
             shared, "build.shared_commands"
         )
         env = build.get("env", {})
@@ -693,6 +828,8 @@ class HostBuildSpec:
             shared_commands=shared_commands,
             command_images=command_images,
             shared_command_images=shared_command_images,
+            command_reuse=command_reuse,
+            shared_command_reuse=shared_command_reuse,
             shared_commands_alongside=build.get("shared_commands_alongside", False),
             tools=tuple(tools),
             platform=build.get("platform"),
@@ -720,7 +857,7 @@ class HostBuildSpec:
             "platform": self.platform,
             "contexts": [item.to_dict() for item in self.contexts],
             "images": [item.to_dict() for item in self.images],
-            "commands": _listed(self.commands, self.command_images),
+            "commands": _listed(self.commands, self.command_images, self.command_reuse),
             "tools": list(self.tools),
             "workdir": self.workdir,
             "env": dict(self.env),
@@ -737,7 +874,9 @@ class HostBuildSpec:
             **(
                 {
                     "shared_commands": _listed(
-                        self.shared_commands, self.shared_command_images
+                        self.shared_commands,
+                        self.shared_command_images,
+                        self.shared_command_reuse,
                     )
                 }
                 if self.shared_commands
@@ -822,6 +961,30 @@ class HostBuildSpec:
         if not tags:
             return tuple(() for _ in commands)
         return tuple(images for images in tags if self._runs(images))
+
+    def _kept_reuse(
+        self,
+        reuse: tuple[CommandReuse | None, ...],
+        tags: tuple[tuple[str, ...], ...],
+        facts: NodeFacts | None,
+    ) -> tuple[CommandReuse | None, ...]:
+        """0.103.0: the reuse entry of each command `_kept` keeps, its
+        ``reuse_into`` with the node's facts (``()``: none declares one)."""
+        if not reuse:
+            return ()
+        kept = [
+            item
+            for index, item in enumerate(reuse)
+            if not tags or self._runs(tags[index])
+        ]
+        if not any(item is not None for item in kept):
+            return ()
+        return tuple(
+            item
+            if item is None or facts is None
+            else dataclasses.replace(item, into=substitute(item.into, facts))
+            for item in kept
+        )
 
     def with_cache_dir(self, path: Path) -> HostBuildSpec:
         return dataclasses.replace(self, cache_dir=path)
@@ -968,6 +1131,10 @@ class HostBuildSpec:
             symbols=_rel_path(substitute(self.symbols, facts), "output.symbols")
             if self.symbols is not None
             else None,
+            reuse=self._kept_reuse(self.command_reuse, self.command_images, facts),
+            shared_reuse=self._kept_reuse(
+                self.shared_command_reuse, self.shared_command_images, None
+            ),
         )
 
     # --- execution -------------------------------------------------------
@@ -1182,22 +1349,34 @@ def _scan_policy(value: Any) -> Any:
 
 def _commands(
     items: list[Any], what: str
-) -> tuple[tuple[tuple[str, ...], ...], tuple[tuple[str, ...], ...]]:
-    """The argv of each command and (0.68.0) the images it is for.
+) -> tuple[
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[str, ...], ...],
+    tuple[CommandReuse | None, ...],
+]:
+    """The argv of each command, (0.68.0) the images it is for and (0.103.0)
+    the stored output it may reuse.
 
     An entry is an argv list (every build runs it) or ``{ run = [...],
-    images = [...] }``. The images lists are empty when no entry names one.
+    images = [...] }``; 0.103.0: a table may declare ``reuse`` and its keys
+    (:data:`REUSE_KEYS`) with or without ``images``. The images lists are
+    empty when no entry names one, the reuse entries when none declares one.
     """
     commands: list[tuple[str, ...]] = []
     tags: list[tuple[str, ...]] = []
+    reuses: list[CommandReuse | None] = []
     for item in items:
         if not isinstance(item, dict):
             commands.append(_argv(item, what))
             tags.append(())
+            reuses.append(None)
             continue
-        _keys(item, {"run", "images"}, set(), f"{what} entry")
-        images = item["images"]
-        if (
+        _keys(item, {"run"}, {"images", *REUSE_KEYS}, f"{what} entry")
+        if "images" not in item and not REUSE_KEYS & set(item):
+            allowed = sorted({"run", "images", *REUSE_KEYS})
+            raise _fail(f"{what} entry: expected fields {allowed}")
+        images = item.get("images", [])
+        if "images" in item and (
             not isinstance(images, list)
             or not 0 < len(images) <= 32
             or len(set(map(str, images))) != len(images)
@@ -1207,20 +1386,39 @@ def _commands(
             _match(_NAME, name, f"{what} image name")
         commands.append(_argv(item["run"], what))
         tags.append(tuple(images))
-    return tuple(commands), (tuple(tags) if any(tags) else ())
+        reuses.append(_reuse(item, what))
+    return (
+        tuple(commands),
+        (tuple(tags) if any(tags) else ()),
+        (tuple(reuses) if any(item is not None for item in reuses) else ()),
+    )
 
 
 def _listed(
-    commands: tuple[tuple[str, ...], ...], tags: tuple[tuple[str, ...], ...]
+    commands: tuple[tuple[str, ...], ...],
+    tags: tuple[tuple[str, ...], ...],
+    reuse: tuple[CommandReuse | None, ...] = (),
 ) -> list[Any]:
     """Commands as the spec declares them: an argv list, or (0.68.0) a
-    ``{"run", "images"}`` table for a command that names images."""
-    if not tags:
+    ``{"run", "images"}`` table for a command that names images, (0.103.0)
+    with the reuse keys of a command that declares them."""
+    if not tags and not reuse:
         return [list(item) for item in commands]
-    return [
-        {"run": list(command), "images": list(images)} if images else list(command)
-        for command, images in zip(commands, tags, strict=True)
-    ]
+    found: list[Any] = []
+    for index, command in enumerate(commands):
+        images = tags[index] if tags else ()
+        item = reuse[index] if reuse else None
+        if not images and item is None:
+            found.append(list(command))
+            continue
+        found.append(
+            {
+                "run": list(command),
+                **({"images": list(images)} if images else {}),
+                **(item.to_dict() if item is not None else {}),
+            }
+        )
+    return found
 
 
 def _context(name: Any, item: Any) -> ContextSpec:
@@ -1519,6 +1717,11 @@ class HostBuildPlan:
     collectors: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     #: 0.100.0: ``[output] symbols`` with the node's facts substituted.
     symbols: str | None = None
+    #: 0.103.0: per command (``commands``), the stored output it may reuse,
+    #: ``reuse_into`` with the node's facts (``()``: none declares one).
+    reuse: tuple[CommandReuse | None, ...] = ()
+    #: 0.103.0: the same per shared command.
+    shared_reuse: tuple[CommandReuse | None, ...] = ()
 
     @property
     def platform(self) -> str:
@@ -1567,9 +1770,24 @@ class HostBuildPlan:
                     ),
                     # 0.100.0: only when declared.
                     **({"symbols": self.symbols} if self.symbols is not None else {}),
+                    # 0.103.0: only when declared.
+                    **self._reuse(),
                 }
             )
         )
+
+    def _reuse(self) -> dict[str, Any]:
+        """0.103.0: the reuse entries of the commands, only when declared."""
+        found: dict[str, Any] = {}
+        for name, reuse in (
+            ("reuse", self.reuse),
+            ("shared_reuse", self.shared_reuse),
+        ):
+            if reuse:
+                found[name] = [
+                    None if item is None else item.to_dict() for item in reuse
+                ]
+        return found
 
     def _shared(self) -> dict[str, Any]:
         """The shared commands and their env, only when declared."""
@@ -1638,6 +1856,7 @@ class HostBuildPlan:
                 else {}
             ),
             **({"symbols": self.symbols} if self.symbols is not None else {}),
+            **self._reuse(),  # 0.103.0
             "executes_code": True,
             "uses_container_engine": False,
             "push": False,

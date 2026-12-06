@@ -63,7 +63,8 @@ def wrapper_source() -> str:
     (``MAX_ARG_STRLEN``) however the wrapper grows, and the Job is small.
 
     0.22: :mod:`piceli.dev.toolchains` travels with it, registered as the
-    module ``piceli_dev_toolchains`` before the wrapper runs."""
+    module ``piceli_dev_toolchains`` before the wrapper runs; 0.103.0:
+    :mod:`piceli.dev.outputs` too, as ``piceli_dev_outputs``."""
     import base64
     import zlib
 
@@ -71,15 +72,21 @@ def wrapper_source() -> str:
         raw = (Path(__file__).with_name(name)).read_bytes()
         return base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
 
+    def module(name: str, file: str) -> str:
+        return (
+            f"_m=types.ModuleType('{name}')\n"
+            f"sys.modules['{name}']=_m\n"
+            f"exec(compile(_unpack('{packed(file)}'),"
+            f"'{name.replace('_', '-')}','exec'),_m.__dict__)\n"
+        )
+
     return (
         "import base64,sys,types,zlib\n"
         "def _unpack(blob):\n"
         " return zlib.decompress(base64.b64decode(blob))\n"
-        "_m=types.ModuleType('piceli_dev_toolchains')\n"
-        "sys.modules['piceli_dev_toolchains']=_m\n"
-        f"exec(compile(_unpack('{packed('toolchains.py')}'),"
-        "'piceli-dev-toolchains','exec'),_m.__dict__)\n"
-        f"exec(compile(_unpack('{packed('pod.py')}'),'piceli-dev-wrapper','exec'))"
+        + module("piceli_dev_toolchains", "toolchains.py")
+        + module("piceli_dev_outputs", "outputs.py")
+        + f"exec(compile(_unpack('{packed('pod.py')}'),'piceli-dev-wrapper','exec'))"
     )
 
 

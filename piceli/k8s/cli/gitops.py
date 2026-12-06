@@ -1807,7 +1807,8 @@ def builds(
 
 
 def _commands_line(steps: Any) -> str:
-    """0.75.0: a build's command steps and their seconds, for ``gitops builds``."""
+    """0.75.0: a build's command steps and their seconds, for ``gitops builds``.
+    0.103.0: then each reuse step's outcome (``reused site``, ``built site``)."""
     ran = [
         step
         for step in steps
@@ -1816,6 +1817,16 @@ def _commands_line(steps: Any) -> str:
     ]
     if not ran:
         return ""
+    reuse = [
+        f"{step['reuse'].get('outcome')} {step['reuse'].get('name')}"
+        for step in ran
+        if isinstance(step.get("reuse"), dict)
+    ]
+    return _ran_line(ran) + (f"; {', '.join(reuse)}" if reuse else "")
+
+
+def _ran_line(ran: list[Any]) -> str:
+    """The command steps' count and seconds (0.75.0)."""
     total = sum(float(step["seconds"]) for step in ran)
     starts = [step.get("start_seconds") for step in ran]
     if all(isinstance(item, int | float) for item in starts):
