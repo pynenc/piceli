@@ -629,3 +629,212 @@ def test_a_native_hosts_cache_shows_its_lineages(tmp_path: Path) -> None:
     found = host_cache(host, dev)
     assert found is not None and found["at"] == 1000.0
     assert [item["name"] for item in found["lineages"]] == ["shop-rust/0"]
+
+
+# ------------------------------------------------------------------ hold
+
+
+def test_a_hold_stops_new_runs_until_it_ends_and_says_why(tmp_path: Path) -> None:
+    """0.103.0: while a host is held nothing starts there (a free slot
+    too); the waiting run says who holds it, until when and why; once the
+    hold is released it starts."""
+    from piceli.dev.hosts import hold_record, queue_view
+
+    queue = FileQueue(tmp_path / "q")
+    record = hold_record("mini", "benchmark", "coordinator", 600)
+    assert queue.take_hold(record)
+    late = _entry("r-002", "agent-1", "round")
+    queue.register(late)
+    view = queue_view(queue, 2)
+    assert view["hold"]["reason"] == "benchmark"
+    assert view["hold"]["by"] == "coordinator"
+    (waiting,) = view["waiting"]
+    assert waiting["waiting_for"].startswith("held by coordinator until ")
+    assert waiting["waiting_for"].endswith(": benchmark")
+    clock = {"now": 0.0}
+    seen: list[str] = []
+
+    def tick(seconds: float) -> None:
+        clock["now"] += seconds
+
+    with pytest.raises(DevError) as raised:
+        acquire(
+            queue, late, 2, lambda n: queue.claim(n, late),
+            timeout=2, on_wait=seen.append, clock=lambda: clock["now"], sleep=tick,
+        )  # fmt: skip
+    assert raised.value.code == "dev-queue-timeout"
+    assert seen and "held by coordinator until " in seen[0]
+    assert queue.release_hold(only=record)
+    slot = acquire(
+        queue, late, 2, lambda n: queue.claim(n, late),
+        timeout=2, on_wait=seen.append, clock=lambda: clock["now"], sleep=tick,
+    )  # fmt: skip
+    assert slot == 0
+    assert queue_view(queue, 2)["hold"] is None
+    queue.release(0)
+
+
+def test_an_expired_hold_is_no_hold_and_is_removed(tmp_path: Path) -> None:
+    from piceli.dev.hosts import hold_record
+
+    queue = FileQueue(tmp_path / "q")
+    old = hold_record("mini", "crashed client", "agent-1", 60, now=1_000_000.0)
+    queue.hold_path.write_text(json.dumps(old))
+    assert queue.hold() is None
+    assert not queue.hold_path.exists()
+    # Taken over at once, also when the reader that removes it is the taker.
+    queue.hold_path.write_text(json.dumps(old))
+    fresh = hold_record("mini", "benchmark", "agent-2", 60)
+    assert queue.take_hold(fresh)
+    assert (queue.hold() or {})["by"] == "agent-2"
+    assert [p.name for p in (tmp_path / "q").iterdir() if p.name.startswith(".")] == []
+
+
+def test_a_second_hold_is_refused_and_only_its_owner_ends_it_on_exit(
+    tmp_path: Path,
+) -> None:
+    from piceli.dev.hosts import hold_record
+
+    first = hold_record("mini", "benchmark", "agent-1", 600)
+    second = hold_record("mini", "profiling", "agent-2", 600)
+    assert FileQueue(tmp_path / "q").take_hold(first)
+    other = FileQueue(tmp_path / "q")
+    assert not other.take_hold(second)
+    assert (other.hold() or {})["by"] == "agent-1"
+    assert not other.release_hold(only=second)  # not its hold: it stays
+    assert other.hold() is not None
+    assert other.release_hold()  # --release ends whoever's hold
+    assert other.hold() is None and not other.release_hold()
+
+
+class _Draining(FileQueue):
+    """A queue whose runs and builds end after ``polls`` looks (or never)."""
+
+    def __init__(self, directory: Path, polls: int | None) -> None:
+        super().__init__(directory)
+        self.polls = polls
+        self.looks = 0
+
+    def running(self) -> list[Entry]:
+        self.looks += 1
+        if self.polls is not None and self.looks > self.polls:
+            return []
+        return [Entry("r-001", "agent-1", "round", "", 0)]
+
+    def builds(self) -> list[str]:
+        if self.polls is not None and self.looks > self.polls:
+            return []
+        return ["b" * 20]
+
+
+def test_drain_waits_for_runs_and_builds_and_reports_what_still_runs(
+    tmp_path: Path,
+) -> None:
+    from piceli.dev.hosts import drain
+
+    clock = {"now": 0.0}
+    said: list[str] = []
+
+    def tick(seconds: float) -> None:
+        clock["now"] += max(seconds, 0.5)
+
+    ends = _Draining(tmp_path / "a", polls=3)
+    found = drain(
+        ends, timeout=60, on_wait=said.append, clock=lambda: clock["now"], sleep=tick
+    )
+    assert found == [] and ends.looks == 4
+    assert said == [f"waiting for run r-001 (agent-1, round), build {'b' * 20} to end"]
+    stays = _Draining(tmp_path / "b", polls=None)
+    found = drain(stays, timeout=5, clock=lambda: clock["now"], sleep=tick)
+    assert found == [
+        {"run": "r-001", "requester": "agent-1", "priority": "round"},
+        {"build": "b" * 20},
+    ]
+    assert drain(stays, timeout=0, clock=lambda: clock["now"], sleep=tick) == found
+
+
+class HoldEngine:
+    """A container CLI with one hold container (or none) and build
+    containers; records every argv."""
+
+    def __init__(self, labels: dict[str, str] | None = None) -> None:
+        self.labels = labels
+        self.calls: list[list[str]] = []
+        self.listed = ""
+
+    def __call__(
+        self, argv: list[str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        self.calls.append(argv)
+        args = argv[1:]
+        if args[0] == "inspect" and args[-1] == "piceli-dev-mini-hold":
+            if self.labels is None:
+                return subprocess.CompletedProcess(argv, 1, b"", b"No such object")
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps(self.labels).encode(), b""
+            )
+        if args[0] == "create":
+            if self.labels is not None:
+                message = b"Conflict. The container name is already in use"
+                return subprocess.CompletedProcess(argv, 1, b"", message)
+            self.labels = dict(
+                item.split("=", 1) for item in args[1:] if item.startswith("piceli.io/")
+            )
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        if args[0] == "rm":
+            self.labels = None
+        if args[0] == "ps":
+            return subprocess.CompletedProcess(argv, 0, self.listed.encode(), b"")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+
+def test_a_docker_hold_is_a_created_container_and_builder_builds_are_work() -> None:
+    from piceli.dev.hosts import ContainerCli, DockerQueue, hold_record
+
+    host = BuildHost.docker("mini")
+    engine = HoldEngine()
+    queue = DockerQueue(ContainerCli(host, runner=engine))
+    assert queue.hold() is None
+    record = hold_record("mini", "benchmark", "agent-1", 600)
+    assert queue.take_hold(record, IMAGE)
+    (create,) = [argv for argv in engine.calls if argv[1] == "create"]
+    assert create[1:4] == ["create", "--name", "piceli-dev-mini-hold"]
+    joined = " ".join(create)
+    for label in (
+        "piceli.io/dev-host=mini",
+        "piceli.io/dev-hold=1",
+        "piceli.io/dev-hold-reason=benchmark",
+        "piceli.io/dev-hold-by=agent-1",
+        f"piceli.io/dev-hold-until={record['until']}",
+    ):
+        assert label in joined, label
+    assert create[-1] == IMAGE and "start" not in [argv[1] for argv in engine.calls]
+    assert (queue.hold() or {})["reason"] == "benchmark"
+    # The engine refuses a second container of the name: a second hold.
+    assert not queue.take_hold(hold_record("mini", "other", "agent-2", 600), IMAGE)
+    # Expired: no hold, and the marker is removed.
+    engine.labels = {
+        **(engine.labels or {}),
+        "piceli.io/dev-hold-until": "2026-01-01T00:00:00Z",
+    }
+    assert queue.hold() is None
+    assert ["docker", "rm", "-f", "piceli-dev-mini-hold"] in engine.calls
+    # Build containers of builder serve on this host are running work.
+    engine.listed = (
+        "piceli-build-1\trunning\tpiceli.io/dev-host=mini,"
+        f"piceli.io/builder-build={'c' * 20}\tUp 2 minutes\n"
+    )
+    assert queue.builds() == ["c" * 20]
+
+
+def test_a_held_host_is_not_preferred_for_a_new_run() -> None:
+    from piceli.dev.hosts import hold_record
+
+    laptop, mini = BuildHost.docker("laptop"), BuildHost.docker("mini")
+    held = _state(laptop)
+    held.queue = {"hold": hold_record("laptop", "benchmark", "agent-1", 600)}
+    found = candidates(
+        _dev(laptop, mini),
+        probe=lambda h: held if h.name == "laptop" else _state(mini),
+    )
+    assert [state.host.name for state in found] == ["mini", "laptop"]

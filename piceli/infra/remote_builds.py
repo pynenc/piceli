@@ -123,6 +123,11 @@ digest is still in its registry, then records the image as its own build,
 with the train's provenance. A build is never asked for then: no host wait,
 no Job. An offer under any other key is never used.
 
+0.103.0: a build host held with ``piceli dev hold`` says so in its lease
+(``hold``: who, why, until; kept as ``controller.build_hosts[host].hold``).
+Until the hold ends it is not live, so the fallback does not wait
+``host_wait`` for it; a lease without ``hold``, or a claim, ends the record.
+
 Importing this module is side-effect free.
 """
 
@@ -876,8 +881,12 @@ class HostBuilds:
     def _live(self, host: str, now: float) -> bool:
         """0.71.0: whether the controller heard from ``host`` (a claim, a
         report, a standby; 0.89.0: the lease an idle host renews) within
-        :data:`CLAIM_STALE_SECONDS`, or it stands by now."""
+        :data:`CLAIM_STALE_SECONDS`, or it stands by now. 0.103.0: a host
+        held by ``piceli dev hold`` (its lease says so) claims nothing until
+        its hold ends: not live."""
         seen = (self.state.get(HOSTS_KEY) or {}).get(host) or {}
+        if held_until(seen, now) is not None:
+            return False
         if now - float(seen.get("seen_epoch") or 0) < CLAIM_STALE_SECONDS:
             return True
         return host in live_standby(self.state, now)
@@ -907,6 +916,13 @@ class HostBuilds:
         if eligible and not any(
             self._live(h, now) or self._upgrading(h, now) is not None for h in eligible
         ):
+            seen = self.state.get(HOSTS_KEY) or {}
+            held = [h for h in eligible if held_until(seen.get(h) or {}, now)]
+            if held:  # 0.103.0
+                return (
+                    f"no live host may take it ({', '.join(held)} held: "
+                    "piceli dev hold)"
+                )
             return (
                 f"no live host may take it (none reported in the last "
                 f"{int(CLAIM_STALE_SECONDS // 60)} min)"
@@ -1460,7 +1476,9 @@ def seen(
     controller took it) also the build it names and the outcome. A refused
     claim is a sighting, never a build of its own. 0.89.0: so is the lease
     an idle host renews (``build-host-lease``); a request on another
-    version than the one it was upgrading from ends ``upgrading``."""
+    version than the one it was upgrading from ends ``upgrading``.
+    0.103.0: a lease's ``hold`` is kept as the host's ``hold`` (a lease
+    without one, or a claim, ends it)."""
     host = str(body.get("host") or "")[:64]
     if not host or kind not in (
         *_OUTCOMES, "build-progress", "build-standby", "build-host-version",
@@ -1478,6 +1496,17 @@ def seen(
         ):
             entry.pop("upgrading")  # 0.89.0: it restarted on another version
     entry.update(seen_at=_iso(now), seen_epoch=now, seen=kind)
+    if kind == "build-host-lease":
+        # 0.103.0: the host's hold (piceli dev hold) while it is held.
+        hold = body.get("hold")
+        if isinstance(hold, Mapping) and _epoch(hold.get("until")) is not None:
+            entry["hold"] = {
+                key: str(hold.get(key) or "")[:size] for key, size in _HOLD_FIELDS
+            }
+        else:
+            entry.pop("hold", None)
+    elif kind == "build-claim" and ok:
+        entry.pop("hold", None)  # 0.103.0: it claims, so it is not held
     outcome = _OUTCOMES.get(kind)
     if ok and outcome is not None:
         build = str(body.get("id") or "")[:20]
@@ -1527,6 +1556,18 @@ def host_version(
         }
     hosts[host] = entry
     return other
+
+
+#: 0.103.0: the fields of a host's hold a lease carries, and their limits.
+_HOLD_FIELDS = (("by", 64), ("reason", 200), ("at", 40), ("until", 40))
+
+
+def held_until(seen: Mapping[str, Any], now: float) -> float | None:
+    """0.103.0: when the hold a host's last lease carried ends (``piceli dev
+    hold``), or ``None`` when it carried none or it has passed."""
+    hold = seen.get("hold")
+    until = _epoch(hold.get("until")) if isinstance(hold, Mapping) else None
+    return until if until is not None and until > now else None
 
 
 def public_hosts(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:

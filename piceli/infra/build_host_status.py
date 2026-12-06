@@ -13,8 +13,13 @@ Read from the GitOps controller's published status only:
 
 The declared hosts (``DevBuilds(hosts=[...])``) that never showed up are
 listed too. :func:`liveness` (0.89.0, ``piceli gitops hosts``) says, per
-host, whether the in-cluster fallback waits for it, and why not. Importing
-this module is side-effect free.
+host, whether the in-cluster fallback waits for it, and why not.
+
+0.103.0: :func:`liveness` carries a host's ``hold`` (``piceli dev hold``,
+from its last lease) until it ends; a held host that builds nothing is
+``held`` and the fallback does not wait for it.
+
+Importing this module is side-effect free.
 """
 
 from __future__ import annotations
@@ -137,13 +142,17 @@ def liveness(
       controller's (within
       :data:`~piceli.infra.remote_builds.UPGRADE_GRACE_SECONDS` of its report);
     - ``stale``: not heard from for ``CLAIM_STALE_SECONDS``: taken for gone;
-    - ``never-seen``: declared, never heard from.
+    - ``never-seen``: declared, never heard from;
+    - ``held`` (0.103.0): its last lease carried a hold (``piceli dev
+      hold``) that has not ended: it claims nothing, the fallback does not
+      wait for it (``hold``: who, why, until).
 
     ``now`` defaults to the controller's last poll (its own clock)."""
     from piceli.infra.remote_builds import (
         CLAIM_STALE_SECONDS,
         UPGRADE_GRACE_SECONDS,
         _epoch,
+        held_until,
     )
 
     if now is None:
@@ -173,6 +182,8 @@ def liveness(
         }
         if name in busy:
             item.update(state="busy", waits=True, builds=busy[name])
+        elif held_until(sighting, now) is not None:  # 0.103.0
+            item.update(state="held", waits=False)
         elif seen is not None and now - seen < CLAIM_STALE_SECONDS:
             item.update(state="live", waits=True)
         elif upgrading and since is not None and now - since < UPGRADE_GRACE_SECONDS:
@@ -186,6 +197,8 @@ def liveness(
             item.update(state="never-seen", waits=False)
         else:
             item.update(state="stale", waits=False)
+        if held_until(sighting, now) is not None:  # 0.103.0: also when busy
+            item["hold"] = _dict(sighting.get("hold"))
         found[name] = item
     return found
 

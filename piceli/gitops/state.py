@@ -621,18 +621,29 @@ def build_host_version_request(
 
 
 def build_host_lease_request(
-    host: str, version: str | None = None
+    host: str, version: str | None = None, *, hold: Mapping[str, Any] | None = None
 ) -> tuple[str, dict[str, Any]]:
     """An idle ``host`` renews its lease (0.89.0, ``piceli builder serve``,
     every ``LEASE_SECONDS`` while it has nothing to claim): a sighting, so
     the controller counts it live and its in-cluster fallback waits
-    ``host_wait`` for it. ``version``: the running one by default."""
+    ``host_wait`` for it. ``version``: the running one by default.
+
+    0.103.0: ``hold``, the host's hold (``piceli dev hold``: ``by``,
+    ``reason``, ``at``, ``until``) while it is held; a lease without it ends
+    the controller's record of one."""
     return request(
         "build-host-lease",
         host=str(host)[:64],
         version=str(version)[:40] if version else _piceli_version(),
         at=_now(),
+        **({"hold": _hold_fields(hold)} if hold else {}),
     )
+
+
+def _hold_fields(hold: Mapping[str, Any]) -> dict[str, str]:
+    """0.103.0: a hold as a lease carries it (bounded plain text)."""
+    limits = {"by": 64, "reason": 200, "at": 40, "until": 40}
+    return {key: str(hold.get(key) or "")[:size] for key, size in limits.items()}
 
 
 def _host_name(value: str) -> str:
