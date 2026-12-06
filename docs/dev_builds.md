@@ -283,6 +283,50 @@ your repository does not have is `dev-ref-unknown`: `git fetch` it first.
 A sibling `--source NAME=PATH` without `@REF` ships that working tree too;
 a `--source` that is the tree being run is skipped with a note (`notes`).
 
+(dev-builds-publish)=
+### Publish an output for host builds (0.103.0)
+
+A slow step, such as a browser bundle compiled for `wasm32`, often runs
+twice: once in your development run, then again in the host build that
+makes the image. A run can keep its output on the build host so that host
+build copies it instead of building it again:
+
+```sh
+piceli dev run --host builder-1 --profile wasm \
+  --publish site=target/wasm32-unknown-unknown/release/web.wasm \
+  --reads crates --reads Cargo.toml --reads Cargo.lock \
+  -- cargo build --release --target wasm32-unknown-unknown -p web
+```
+
+- `--publish NAME=PATH` (repeat for several outputs): PATH is a file or a
+  directory of the repository, or `target/...` for the run's target
+  directory (`$CARGO_TARGET_DIR`). `--reads PATH` (repeat) names what the
+  output is made from, relative to the repository root. One needs the
+  other (`dev-run-invalid`).
+- Before anything ships, the client computes the output's key: a SHA-256
+  (Secure Hash Algorithm) digest of the name, the command, the profile
+  and the content of every tracked file under the `--reads` paths. The
+  run prints the first 16 characters.
+- Only a run that **passed** keeps its output, under
+  `outputs/<name>/<key>/` in the build host's development cache. The log
+  says `published <name> (key <k>)`, or `published nothing` and why: the
+  run failed, PATH does not exist, a `--reads` path holds untracked files
+  (Git does not ignore them, but a commit would not have them) or no
+  tracked file. The result lists each one in `publish` (`name`, `key`,
+  `reads_digest`, `refused`) and `published` (`state` `published` or
+  `skipped`, `reason`).
+- The newest 3 keys of a name stay. The cache's budget evicts outputs with
+  the lineages, oldest first; the trim lists them as
+  `outputs/<name>/<key>`.
+- Outputs live on docker and native build hosts only: a run with
+  `--publish` never goes to the cluster's builder node
+  (`dev-run-invalid` when no other host can take it).
+
+A host build step declares which output it may take and how its key is
+made: see {ref}`host-builds-reuse`. Both sides compute the key the same way,
+so the step reuses the output only when the run read exactly the files the
+build stages, with the same command and profile.
+
 ## What travels: Git deltas
 
 A run ships only what the builder lacks (0.19.0), so it works over a slow
@@ -845,6 +889,9 @@ span per phase (`queue`, `sync`, `fetch`, `build`, `test`), an event
   packages in `Cargo.lock` (`hit_ratio`).
 - `log_tail`: the last 80 lines, when the command did not pass.
 - `artifacts`: the local paths of copied files.
+- `publish` and `published` (0.103.0): the outputs the run was asked to
+  keep, their keys, and which were kept; see
+  {ref}`dev-builds-publish`.
 
 Exit codes: `0` the command passed; `1` it failed, timed out, ran out of
 memory, was cancelled or the run broke; `2` refused before anything ran.

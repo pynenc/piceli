@@ -499,6 +499,63 @@ commands = [
 - `$PICELI_SHARED_TARGET_DIR` stays set when the build runs none of the
   shared commands: a command can read their outputs of an earlier build.
 
+(host-builds-reuse)=
+## Reuse a development run's output (0.103.0)
+
+A step that a development run already did, with the same inputs, need not
+run again. When a run published its output on the build host
+(`piceli dev run --publish site=... --reads ...`, see
+{ref}`dev-builds-publish`), a command table may take it. A long table is
+easier to read as an array of tables (every entry of the list is then a
+table):
+
+```toml
+[build]
+tools = ["cargo", "sh"]
+
+[[build.shared_commands]]
+run = ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown", "-p", "web"]
+reuse = "site"
+reads = ["crates", "Cargo.toml", "Cargo.lock"]
+reuse_command = ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown", "-p", "web"]
+reuse_profile = "wasm"
+reuse_into = "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release"
+```
+
+- `reuse`: the output's name (`--publish NAME=...`).
+- `reads`: the paths its key is made from, relative to the context root.
+  Use the same paths as the run's `--reads` (relative to the repository
+  root): the keys match when the context stages the repository root and
+  every tracked file under those paths.
+- `reads_context`: the context `reads` are in; needed when the build has
+  more than one context.
+- `reuse_command` and `reuse_profile`: the run's command (its argv, word
+  for word) and profile name.
+- `reuse_into`: where the output goes: a path relative to the build's
+  working directory, or `$CARGO_TARGET_DIR[/...]` (the command's target
+  directory). A directory's contents land there; a file lands there by its
+  name. It may use the node's placeholders, except in a shared command.
+- `reuse` without `reads`, `reuse_command`, `reuse_profile` and
+  `reuse_into` (or one of them without `reuse`) is refused when the spec is
+  loaded (`invalid-spec`). `images` may be given too. The spec digest and
+  the plan hash cover every field.
+
+At run time the step computes the key over the staged files under
+`reads`, the same way the run did, and looks in `$PICELI_DEV_OUTPUTS` (set
+by `piceli builder serve`, which mounts the docker host's development cache
+read-only into its build container):
+
+- a stored output: copied into `reuse_into`, the command does not run; the
+  log says `reused site (key <k>)`;
+- none: the command runs as before; the log says
+  `built site (no stored output for key <k>)`. A miss never fails the
+  build, and a build without `$PICELI_DEV_OUTPUTS` (in the cluster, on
+  your laptop) always builds.
+
+The receipt's step carries `reuse` (`name`, `key`, `outcome`: `reused` or
+`built`); `builder serve` sends it with the steps and `piceli gitops
+builds` shows it after the command times (`; reused site`).
+
 (host-builds-derived)=
 ## Derived images (0.89.0)
 

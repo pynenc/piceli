@@ -267,16 +267,27 @@ def test_the_wrapper_imports_nothing_but_the_standard_library() -> None:
         "except ImportError:\n"
         "    from piceli.dev import toolchains\n"
     )
-    assert source.count(bundled) == 1
-    source = source.replace(bundled, "")
+    # 0.103.0: and the outputs module, the same way.
+    outputs = (
+        "try:  # 0.103.0: bundled the same way (jobs.wrapper_source)\n"
+        "    import piceli_dev_outputs as outputs  # type: ignore[import-not-found]\n"
+        "except ImportError:\n"
+        "    from piceli.dev import outputs\n"
+    )
+    assert source.count(bundled) == 1 and source.count(outputs) == 1
+    source = source.replace(bundled, "").replace(outputs, "")
     assert "import piceli" not in source and "from piceli" not in source
-    shared = Path(pod.__file__).with_name("toolchains.py").read_text()
-    assert "import piceli" not in shared and "from piceli" not in shared
+    for name in ("toolchains.py", "outputs.py"):
+        shared = Path(pod.__file__).with_name(name).read_text()
+        assert "import piceli" not in shared and "from piceli" not in shared
     # Shipped as one compressed `python3 -c` argument (Linux caps one
-    # argument at 128 KiB); the source itself may grow. 0.77.0: 63 KB.
+    # argument at 128 KiB); the source itself may grow. 0.77.0: 63 KB;
+    # 0.103.0: 73 KB with the outputs module.
     from piceli.dev.jobs import wrapper_source
 
-    assert len(wrapper_source()) < 72_000
+    source = wrapper_source()
+    assert len(source) < 80_000
+    assert "piceli_dev_outputs" in source
 
 
 def test_no_code_runs_while_the_api_server_is_reachable(
@@ -719,3 +730,94 @@ def test_a_path_outside_registry_src_in_the_error_is_never_removed(
     assert keep.is_dir()
     assert (home / "registry" / "cache" / _INDEX / "chrono-0.4.45.crate").is_file()
     assert (home / "registry" / "src" / _INDEX / "chrono-0.4.45").is_dir()
+
+
+def _publish(name: str = "site", path: str = "app/dist", **extra: Any) -> Any:
+    """0.103.0: one ``publish`` entry as the client writes it."""
+    return {
+        "name": name,
+        "path": path,
+        "key": "a" * 64,
+        "reads_digest": "b" * 64,
+        "command": ["sh", "-c", "build"],
+        "profile": "wasm",
+        **extra,
+    }
+
+
+def test_a_passing_run_publishes_its_output(tmp_path: Path) -> None:
+    """0.103.0: stored under outputs/<name>/<key>, with its meta, logged."""
+    data = _archive({"app/a.txt": "x"})
+    command = [
+        "sh",
+        "-c",
+        "mkdir -p dist && echo page > dist/index.html && "
+        'mkdir -p "$CARGO_TARGET_DIR/wasm" && '
+        'echo bin > "$CARGO_TARGET_DIR/wasm/web.wasm"',
+    ]
+    spec = _spec(
+        data,
+        command,
+        publish=[_publish(), _publish("bin", "target/wasm/web.wasm", key="c" * 64)],
+    )
+    result, lines = _run(tmp_path, data, spec)
+    assert result["state"] == "passed"
+    assert [item["state"] for item in result["published"]] == ["published"] * 2
+    root = tmp_path / "cache" / "outputs"
+    entry = root / "site" / ("a" * 64)
+    assert (entry / "out" / "index.html").read_text() == "page\n"
+    meta = json.loads((entry / "meta.json").read_text())
+    assert meta["run"] == "r1" and meta["profile"] == "wasm"
+    assert meta["reads_digest"] == "b" * 64 and meta["bytes"] == 5
+    assert (root / "bin" / ("c" * 64) / "out" / "web.wasm").read_text() == "bin\n"
+    assert f"[piceli-dev] published site (key {'a' * 16})" in lines
+
+
+def test_a_failed_or_refused_run_publishes_nothing(tmp_path: Path) -> None:
+    data = _archive({"app/a.txt": "x"})
+    spec = _spec(data, ["sh", "-c", "mkdir -p dist && touch dist/x && exit 1"])
+    spec["publish"] = [_publish()]
+    result, lines = _run(tmp_path, data, spec)
+    assert result["state"] == "failed"
+    assert result["published"] == [
+        {
+            "name": "site",
+            "key": "a" * 64,
+            "state": "skipped",
+            "reason": "the run did not pass",
+        }
+    ]
+    assert "[piceli-dev] published nothing (site): the run did not pass" in lines
+    assert not (tmp_path / "cache" / "outputs" / "site" / ("a" * 64)).exists()
+    # The client's refusal (untracked files), and a path the run never wrote.
+    spec = _spec(
+        data,
+        ["true"],
+        publish=[_publish(refused="untracked files"), _publish("docs", "app/none")],
+    )
+    result, _ = _run(tmp_path, data, spec, "w2")
+    assert result["state"] == "passed"
+    assert [item.get("reason") for item in result["published"]] == [
+        "untracked files",
+        "none does not exist after the run",
+    ]
+    assert not (tmp_path / "cache" / "outputs" / "site").exists()
+
+
+def test_the_budget_evicts_stored_outputs_oldest_first(tmp_path: Path) -> None:
+    """0.103.0: outputs are budget units with the lineages."""
+    from piceli.dev import outputs
+
+    cache = tmp_path / "cache"
+    source = tmp_path / "out.bin"
+    source.write_bytes(b"x" * 4096)
+    outputs.store(cache / "outputs", "site", "1" * 64, source, {}, now=1)
+    outputs.store(cache / "outputs", "site", "2" * 64, source, {}, now=3)
+    lineage = cache / "lineages" / "key" / "0"
+    (lineage / "target").mkdir(parents=True)
+    (lineage / "target" / "blob").write_bytes(b"x" * 4096)
+    (lineage / "meta.json").write_text(json.dumps({"last_used": 2, "bytes": 4096}))
+    report = pod.evict(cache, 6000)
+    assert report["evicted"] == [f"outputs/site/{'1' * 64}", "key/0"]
+    assert (cache / "outputs" / "site" / ("2" * 64)).is_dir()
+    assert not report["over_budget"]

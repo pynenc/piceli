@@ -63,6 +63,9 @@ host claims no image build while it is backed off or blocked.
 0.76.0: both answers carry the build's ``steps`` (each command's seconds,
 from its container's receipt; a failed build's last line lists those that
 ran), so ``piceli gitops builds`` shows a host build's step times.
+0.103.0: a docker host's build container also mounts the host's development
+cache read-only, so a step that declares ``reuse`` takes the output a
+development run on this host published (the step's ``reuse`` says which).
 
 0.33.0: the host claims only while it runs the controller's Piceli version
 (``controller.version`` in its status). On a mismatch it claims nothing
@@ -2220,9 +2223,16 @@ def docker_container(
 
     ``dev_host`` (0.103.0): the build host's name; the container is
     labelled with it and with the build in hand (``build_id``), so
-    ``piceli dev hold`` sees it as running work."""
+    ``piceli dev hold`` sees it as running work.
+
+    0.103.0: the host's development cache (the ``piceli-dev-cache`` volume)
+    is mounted read-only at ``/dev-cache`` and ``PICELI_DEV_OUTPUTS`` names
+    its ``outputs``, so a step that declares ``reuse`` copies what a
+    development run published instead of running (:mod:`piceli.dev.outputs`)."""
 
     from piceli.dev.hosts import BUILD_LABEL, HOST_LABEL
+    from piceli.dev.hosts import CACHE_VOLUME as DEV_CACHE_VOLUME
+    from piceli.dev.outputs import OUTPUTS, OUTPUTS_ENV
 
     def run(
         argv: list[str],
@@ -2242,6 +2252,8 @@ def docker_container(
             "--security-opt", "no-new-privileges",
             *mounts, "-v", f"{out}:/work/out",
             "-v", f"{cache_volume}:/cache", "-e", "HOME=/work/out/.home",
+            "-v", f"{DEV_CACHE_VOLUME}:/dev-cache:ro",
+            "-e", f"{OUTPUTS_ENV}=/dev-cache/{OUTPUTS}",
             *(("-e", f"{MOVE_SYMBOLS_ENV}=1") if move_symbols else ()),
             *(("--label", f"{HOST_LABEL}={dev_host}") if dev_host else ()),
             *(("--label", f"{BUILD_LABEL}={build}") if dev_host else ()),

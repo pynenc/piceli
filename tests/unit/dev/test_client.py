@@ -228,3 +228,74 @@ def test_env_flag_takes_a_value_or_the_callers(monkeypatch: pytest.MonkeyPatch) 
     }
     with pytest.raises(DevError, match="not set here"):
         _run_env(["NOT_SET_HERE"])
+
+
+def test_publish_stores_a_passing_runs_output_under_its_key(tmp_path: Path) -> None:
+    """0.103.0: the client computes the key over the tracked files under
+    --reads before anything ships; the wrapper stores the output."""
+    from piceli.dev import outputs
+    from piceli.dev.model import BuildHost
+
+    app = repo(
+        tmp_path / "shop",
+        {
+            "web/lib.rs": "pub fn web() {}\n",
+            "t.sh": "mkdir -p dist && cp web/lib.rs dist/",
+        },
+    )
+    port = LocalPort(tmp_path / "cluster")
+    request = RunRequest(
+        SourceRequest("shop", app, None),
+        ["sh", "t.sh"],
+        publish={"site": "dist"},
+        reads=["web/"],
+    )
+    lines: list[str] = []
+    host = BuildHost("builder-1", "docker")
+    result = run(port, DEV, request, say=lines.append, host=host)
+    assert result["state"] == "passed"
+    entries, why = outputs.tree_entries(app, ["web"])
+    digest = outputs.reads_digest(entries)
+    key = outputs.key("site", digest, ["sh", "t.sh"], "sh")
+    assert why is None and len(entries) == 1
+    assert result["publish"] == [{"name": "site", "key": key, "reads_digest": digest}]
+    assert result["published"][0]["state"] == "published"
+    entry = outputs.lookup(tmp_path / "cluster" / "cache" / "outputs", "site", key)
+    assert entry is not None
+    assert (entry / "out" / "lib.rs").read_text() == "pub fn web() {}\n"
+    assert any("publishes site if it passes" in line for line in lines)
+    # An untracked file under the reads paths: the run runs, nothing is kept.
+    (app / "web" / "new.rs").write_text("// new\n")
+    lines.clear()
+    again = run(port, DEV, request, say=lines.append, host=host)
+    assert again["state"] == "passed"
+    assert "untracked" in again["publish"][0]["refused"]
+    assert again["published"][0]["state"] == "skipped"
+    assert any("will publish nothing (site)" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("change", "docker"),
+    [
+        ({"publish": {"site": "dist"}}, True),  # no --reads
+        ({"reads": ["web"]}, True),  # no --publish
+        ({"publish": {"site": "dist"}, "reads": ["web"]}, False),  # the node
+        ({"publish": {"Site!": "dist"}, "reads": ["web"]}, True),
+        ({"publish": {"site": "../dist"}, "reads": ["web"]}, True),
+        ({"publish": {"site": "dist"}, "reads": ["/etc"]}, True),
+    ],
+)
+def test_publish_refusals_create_nothing(
+    tmp_path: Path, change: dict[str, object], docker: bool
+) -> None:
+    from piceli.dev.model import BuildHost
+
+    app = repo(tmp_path / "shop", {"web/lib.rs": "x"})
+    port = LocalPort(tmp_path / "cluster")
+    request = RunRequest(SourceRequest("shop", app, "HEAD"), ["true"])
+    for key, value in change.items():
+        setattr(request, key, value)
+    host = BuildHost("builder-1", "docker") if docker else None
+    with pytest.raises(DevError) as raised:
+        run(port, DEV, request, host=host)
+    assert raised.value.code == "dev-run-invalid" and port.jobs == {}

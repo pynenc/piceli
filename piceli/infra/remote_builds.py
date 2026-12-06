@@ -58,7 +58,9 @@ each command's seconds as its build container's receipt lists them (a
 The controller keeps the valid ones (:func:`host_steps`) where an
 in-cluster build's go, so ``piceli gitops builds`` shows them for every
 build. A builder before 0.76.0 sends none: the build is recorded without
-steps. A controller before 0.76.0 ignores the field.
+steps. A controller before 0.76.0 ignores the field. 0.103.0: a step keeps
+its ``reuse`` (a stored development output that replaced the command, or
+``built`` when none was stored), so ``piceli gitops builds`` shows it.
 
 0.71.0: the fallback no longer waits ``host_wait`` for hosts that cannot
 build. At once when no declared host may take the build, also without a
@@ -231,7 +233,10 @@ def host_steps(value: Any) -> list[dict[str, Any]]:
     (a finite number from 0 to a week). A step with a field of another
     type, a text too long, no ``kind`` or no ``seconds`` is dropped;
     anything else of it is ignored. 0.78.0: ``start_seconds`` (when the
-    step started, from the build's start; same bounds) is kept when valid."""
+    step started, from the build's start; same bounds) is kept when valid.
+    0.103.0: so is ``reuse`` (``name``, a 64-hex ``key``, ``outcome``
+    ``reused`` or ``built``: whether a stored development output replaced
+    the command)."""
     import math
 
     if not isinstance(value, list):
@@ -274,10 +279,33 @@ def host_steps(value: Any) -> list[dict[str, Any]]:
                 and 0 <= start <= _MAX_STEP_SECONDS
             ):
                 step["start_seconds"] = round(float(start), 3)
+            reuse = _step_reuse(item.get("reuse"))
+            if reuse is not None:
+                step["reuse"] = reuse
             found.append(step)
             if len(found) == MAX_STEPS:
                 break
     return found
+
+
+_REUSE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+_REUSE_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def _step_reuse(value: Any) -> dict[str, str] | None:
+    """0.103.0: a step's valid ``reuse`` (``None``: none, or invalid)."""
+    if not isinstance(value, Mapping):
+        return None
+    name, key, outcome = value.get("name"), value.get("key"), value.get("outcome")
+    if (
+        isinstance(name, str)
+        and _REUSE_NAME.fullmatch(name)
+        and isinstance(key, str)
+        and _REUSE_KEY.fullmatch(key)
+        and outcome in ("reused", "built")
+    ):
+        return {"name": name, "key": key, "outcome": str(outcome)}
+    return None
 
 
 #: The registry domain of images imported into the nodes: ``.invalid``

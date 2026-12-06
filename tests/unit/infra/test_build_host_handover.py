@@ -675,7 +675,7 @@ def test_a_held_host_claims_nothing_and_tells_the_controller_at_once(
     """``piceli dev hold`` on builder-1: its builder serve claims nothing and
     says why; its next lease carries the hold at once (not after
     LEASE_SECONDS), the controller keeps it, gitops hosts prints it and the
-    fallback does not wait for the host. Released, it claims again."""
+    fallback still waits for the host. Released, it claims again."""
     import json
 
     from typer.testing import CliRunner

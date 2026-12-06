@@ -33,6 +33,14 @@ shared cache is ``/cache`` (the ``piceli-dev-cache`` claim).
    lineages), print one ``PICELI-DEV-RESULT {json}`` line, copy requested artifacts to ``/work/out/artifacts.tar.gz``
    and wait for the client to take them.
 
+0.103.0: a run that passed stores the outputs it publishes (``publish`` in
+its spec, ``piceli dev run --publish``) under ``/cache/outputs/<name>/<key>/``
+(:mod:`piceli.dev.outputs`) before it releases its lineage, and logs
+``published <name> (key <k>)`` or ``published nothing``, with why (a failed
+run, untracked files under the reads paths, a missing path). The cache's
+budget evicts stored outputs with the lineages, oldest first; the trim lists
+them as ``outputs/<name>/<key>``.
+
 Importing this module is side-effect free.
 """
 
@@ -62,6 +70,10 @@ try:  # in a pod: the wrapper bundles it under this name (jobs.wrapper_source)
     import piceli_dev_toolchains as toolchains  # type: ignore[import-not-found]
 except ImportError:
     from piceli.dev import toolchains
+try:  # 0.103.0: bundled the same way (jobs.wrapper_source)
+    import piceli_dev_outputs as outputs  # type: ignore[import-not-found]
+except ImportError:
+    from piceli.dev import outputs
 
 RESULT_MARKER = "PICELI-DEV-RESULT "
 SCHEMA = "piceli.dev-pod-result.v1"
@@ -1025,6 +1037,10 @@ def evict(
     0.71.0: it lists quarantined lineages too (``quarantined`` true,
     ``error``, ``path`` under the cache, ``bytes`` ``None``: unknown, never
     counted), until a person removes them.
+
+    0.103.0: the stored outputs (``outputs/<name>/<key>``,
+    :func:`piceli.dev.outputs.units`) are evicted with the free lineages,
+    oldest first; ``evicted`` names them so.
     """
     now = time.time() if now is None else now
     cache.mkdir(parents=True, exist_ok=True)
@@ -1082,7 +1098,11 @@ def evict(
                 )
             )
         # 0.71.0: a quarantined lineage is never read, so never measured.
-        other, other_at = other_bytes(cache, ("lineages", QUARANTINE), now)
+        # 0.103.0: the published outputs are units too, oldest first.
+        units.extend(outputs.units(cache))
+        other, other_at = other_bytes(
+            cache, ("lineages", QUARANTINE, outputs.OUTPUTS), now
+        )
         listed.extend(quarantined(cache))
         report = shrink(cache, units, held, other, limit, min_free_ratio, free_share)
     finally:
@@ -2663,6 +2683,67 @@ def collect(
     return names
 
 
+def publish(
+    entries: list[dict[str, Any]],
+    passed: bool,
+    lineage: Path | None,
+    cache: Path,
+    run: Any,
+    emit: Callable[[str], None],
+) -> list[dict[str, Any]]:
+    """0.103.0: store what a run publishes (its spec's ``publish``) under
+    ``cache/outputs`` (:func:`piceli.dev.outputs.store`) when it passed. A
+    path is relative to the run's tree (``<root>/...``) or, ``target/...``,
+    to its target directory. One log line each; the result's ``published``."""
+    done: list[dict[str, Any]] = []
+    for entry in entries:
+        name, key = str(entry.get("name")), str(entry.get("key") or "")
+        path = str(entry.get("path") or "")
+        why = entry.get("refused")
+        if why is None and not passed:
+            why = "the run did not pass"
+        if why is None and (
+            lineage is None or path.startswith("/") or ".." in path.split("/")
+        ):
+            why = "no path in the run's tree"
+        stored: dict[str, Any] = {}
+        if why is None and lineage is not None:
+            shown = path
+            if path == "target" or path.startswith("target/"):
+                source = lineage / "target" / path[len("target/") :]
+            else:
+                source = lineage / "tree" / path
+                shown = path.partition("/")[2] or path  # without the root's name
+            if source.is_symlink() or not (source.is_file() or source.is_dir()):
+                why = f"{shown} does not exist after the run"
+            else:
+                meta = {
+                    field: entry.get(field)
+                    for field in ("reads_digest", "command", "profile", "path")
+                }
+                meta["run"] = run
+                try:
+                    stored = outputs.store(
+                        cache / outputs.OUTPUTS, name, key, source, meta
+                    )
+                except (OSError, ValueError) as error:
+                    why = f"storing it failed ({type(error).__name__})"
+        if why is None:
+            emit(f"[piceli-dev] published {name} (key {key[:16]})")
+            done.append(
+                {
+                    "name": name,
+                    "key": key,
+                    "state": "published",
+                    "bytes": stored["bytes"],
+                }
+            )
+        else:
+            emit(f"[piceli-dev] published nothing ({name}): {why}")
+            done.append({"name": name, "key": key, "state": "skipped", "reason": why})
+    return done
+
+
 # ------------------------------------------------------------------ main
 
 
@@ -3486,6 +3567,19 @@ def main(
         shutil.rmtree(tree, ignore_errors=True)
         shutil.rmtree(work / "in", ignore_errors=True)
         (work / "upload" / "tree.tar.gz").unlink(missing_ok=True)
+        if spec.get("publish"):
+            # 0.103.0: before the lineage goes back (another run may take it).
+            try:
+                result["published"] = publish(
+                    list(spec["publish"]),
+                    result["state"] == "passed",
+                    None if lineage is None else lineage.path,
+                    cache,
+                    spec.get("run"),
+                    emit,
+                )
+            except Exception as error:  # a report, never the run's outcome
+                emit(f"[piceli-dev] published nothing: {type(error).__name__}")
         dropped = None
         if lineage is not None:
             try:

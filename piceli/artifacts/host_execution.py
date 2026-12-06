@@ -24,6 +24,17 @@ and the build fails with the failing command's error, its step last.
 Each step records ``start_seconds`` (0.78.0): when it started, in seconds
 from the start of the whole build, so a reader sees which steps overlapped.
 
+0.103.0: a command that declares ``reuse``
+(:class:`~piceli.artifacts.host_build.CommandReuse`) first computes its
+output's key over the staged context's files under ``reads``
+(:mod:`piceli.dev.outputs`) and looks in ``$PICELI_DEV_OUTPUTS/<name>/<key>/``
+(the build host's development cache, mounted read-only by ``builder
+serve``). A stored output is copied into ``reuse_into`` and the command is
+skipped (the log says ``reused <name> (key <k>)``); otherwise the command
+runs as before (``built <name> (no stored output for key <k>)``): a miss
+never fails the build. The step carries ``reuse``: ``name``, ``key`` and
+``outcome`` (``reused`` or ``built``).
+
 Importing this module runs nothing.
 """
 
@@ -56,7 +67,9 @@ from piceli.artifacts.build_spec import (
 )
 from piceli.artifacts.host_build import (
     _PASSTHROUGH,
+    _TARGET_PREFIX,
     SHARED_TARGET_ENV,
+    CommandReuse,
     HostBuildGrant,
     HostBuildPlan,
     HostBuildSpec,
@@ -809,6 +822,27 @@ class HostExecution:
             label = f"{self.plan.platform} command {index}/{self.total} ({command[0]})"
         target = self.shared_target if shared else self.target
         log = self.logs[shared]
+        reused: dict[str, Any] | None = None
+        if kind is None and not repaired:
+            # 0.103.0: a stored output of a development run, instead of the run.
+            listed = self.plan.shared_reuse if shared else self.plan.reuse
+            reuse = listed[index - 1] if listed else None
+            if reuse is not None:
+                start = self._offset()
+                began = time.monotonic()
+                reused = self._reuse(reuse, cwd, env, label, log)
+                if reused["outcome"] == "reused":
+                    self.steps.append(
+                        {
+                            **step,
+                            "state": "succeeded",
+                            "exit_code": None,
+                            "seconds": round(time.monotonic() - began, 3),
+                            "start_seconds": start,
+                            "reuse": reused,
+                        }
+                    )
+                    return
         log.line(f"### {label} started")
         log.say(f"[piceli] {label}: running")
         tail = OutputTail()
@@ -843,6 +877,7 @@ class HostExecution:
                 "exit_code": receipt["exit_code"],
                 "seconds": seconds,
                 "start_seconds": start,
+                **({"reuse": reused} if reused is not None else {}),
             }
         )
         log.end_step()
@@ -902,6 +937,54 @@ class HostExecution:
                 output_tail=tail.text(secrets),
                 first_error=tail.first_error(secrets),
             )
+
+    def _reuse(
+        self,
+        reuse: CommandReuse,
+        cwd: Path,
+        env: Mapping[str, str],
+        label: str,
+        log: Any,
+    ) -> dict[str, Any]:
+        """0.103.0: copy a stored output into ``reuse_into`` when the build
+        host has one for this step's key; the step's ``reuse``."""
+        from piceli.dev import outputs
+
+        context = reuse.context or self.spec.contexts[0].name
+        manifest = self.plan.contexts[context]
+        digest = outputs.reads_digest(
+            (item.path, item.sha256.removeprefix("sha256:"), item.executable)
+            for item in manifest.files
+            if outputs.under(item.path, reuse.reads)
+        )
+        key = outputs.key(reuse.name, digest, reuse.command, reuse.profile)
+        found: dict[str, Any] = {"name": reuse.name, "key": key, "outcome": "built"}
+        root = os.environ.get(outputs.OUTPUTS_ENV)
+        entry = outputs.lookup(Path(root), reuse.name, key) if root else None
+        why = f"no stored output for key {key[:16]}"
+        if entry is not None:
+            into = cwd.joinpath(*PurePosixPath(reuse.into).parts)
+            if reuse.into.partition("/")[0] == _TARGET_PREFIX:
+                rest = reuse.into.partition("/")[2]
+                into = Path(env["CARGO_TARGET_DIR"]).joinpath(
+                    *PurePosixPath(rest).parts
+                )
+            try:
+                outputs.copy_into(entry, into)
+                found["outcome"] = "reused"
+            except OSError as error:
+                why = (
+                    f"the stored output for key {key[:16]} could not be copied "
+                    f"({type(error).__name__})"
+                )
+        text = (
+            f"{label}: reused {reuse.name} (key {key[:16]})"
+            if found["outcome"] == "reused"
+            else f"{label}: built {reuse.name} ({why})"
+        )
+        log.line(f"### {text}")
+        log.say(f"[piceli] {text}")
+        return found
 
     def _verify_tools(self) -> None:
         for _, pin in self.plan.tools.values():

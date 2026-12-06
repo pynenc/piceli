@@ -11,6 +11,12 @@ end and says what still runs. With ``-- CMD`` it runs CMD while holding and
 ends the hold when CMD exits (its exit code is CMD's); without, the hold
 stays until ``--for`` passes or ``--release``. ``piceli dev hosts`` shows
 the hold.
+
+0.103.0: ``dev run --publish NAME=PATH --reads PATH`` keeps a passing run's
+output on its build host for host builds to reuse
+(:mod:`piceli.dev.outputs`); only docker and native build hosts keep them,
+so the cluster's builder node is never chosen for such a run
+(``dev-run-invalid`` when no other host can take it).
 """
 
 from __future__ import annotations
@@ -142,6 +148,21 @@ def run_summary(result: dict[str, Any]) -> str:
     return line
 
 
+def _publish(items: Sequence[str]) -> dict[str, str]:
+    """0.103.0: ``--publish NAME=PATH`` (repeat), each name once."""
+    from piceli.dev.model import DevError
+
+    found: dict[str, str] = {}
+    for item in items:
+        name, sep, path = item.partition("=")
+        if not sep or not name or not path:
+            raise DevError("dev-run-invalid", f"--publish {item!r}: use NAME=PATH")
+        if name in found:
+            raise DevError("dev-run-invalid", f"--publish {name}: given twice")
+        found[name] = path
+    return found
+
+
 def _run_env(items: Sequence[str]) -> dict[str, str]:
     """``--env NAME=VALUE`` or ``--env NAME`` (its value in this shell)."""
     from piceli.dev.model import DevError
@@ -259,6 +280,23 @@ def run(
             "for this run (repeat; not for secrets: the run's Job shows it)",
         ),
     ] = None,
+    publish: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--publish",
+            help="NAME=PATH: when the run passes, keep PATH (in the repository, "
+            "or target/... in the target dir) on the build host for host builds "
+            "to reuse (repeat; needs --reads; 0.103.0)",
+        ),
+    ] = None,
+    reads: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--reads",
+            help="A path of the repository the published outputs are made from "
+            "(repeat; their tracked files make the outputs' key; 0.103.0)",
+        ),
+    ] = None,
     queue_timeout: Annotated[
         int, typer.Option("--queue-timeout", help="Seconds to wait for a slot", min=1)
     ] = 3600,
@@ -322,10 +360,20 @@ def run(
             unschedulable_timeout=float(unschedulable_seconds),
             keep=keep,
             env=_run_env(env or ()),
+            publish=_publish(publish or ()),
+            reads=list(reads or ()),
         )
     except DevError as error:
         reject(error.code, str(error))
     dev = declared.dev
+    hosts_keep = dev is not None and any(h.kind != "cluster" for h in dev.hosts)
+    if request.publish and not hosts_keep:
+        # 0.103.0: outputs live on build hosts, never on the cluster's node.
+        reject(
+            "dev-run-invalid",
+            "--publish: outputs live on docker or native build hosts; "
+            "this cluster declares none",
+        )
     if dev is None:
         # No local declaration: the cluster's installed one, on its builder
         # node only (as before 0.20).
@@ -382,6 +430,15 @@ def run(
         )
     except DevError as error:
         reject(error.code, str(error))
+    if request.publish:
+        # 0.103.0: only build hosts keep published outputs.
+        states = [state for state in states if state.host.kind != "cluster"]
+        if not states:
+            reject(
+                "dev-run-invalid",
+                "--publish: outputs live on docker or native build hosts; "
+                "none of them can take this run",
+            )
     for skipped in probed:
         if skipped.up and skipped.quarantined is not None:
             say(
