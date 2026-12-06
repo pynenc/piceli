@@ -750,7 +750,8 @@ exporters = ["otlp_http"]
 
 - **Components.** Each entry is a short name (its module at `v<version>`)
   or a full pin `"<module path> v<semver>"`. Short names: receivers `otlp`,
-  `statsd`, `mongodb`, `rabbitmq`, `prometheus`, `hostmetrics`; processors
+  `statsd`, `mongodb`, `rabbitmq`, `prometheus`, `hostmetrics`, `datadog`
+  (0.106.0); processors
   `batch`, `memory_limiter`, `resource`, `attributes`, `filter`,
   `transform`; exporters `otlp`, `otlp_http`, `debug`; extensions
   `health_check`, `file_storage`, `zpages`. Renamed types take both

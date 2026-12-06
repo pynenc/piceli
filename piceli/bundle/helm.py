@@ -62,6 +62,16 @@ kustomize base and ``prepare.sh``:
   ``nodeAffinity``). Since 0.98.0 ``scheduling=["web"]`` gives them only to
   the named workloads (a DaemonSet that runs on every node keeps its own),
   and to the probe when its claim is one of theirs.
+- **Priority class** (0.106.0). ``HelmChart(priority_class=
+  HelmPriorityClass(...))`` adds the value ``priorityClassName`` (an
+  existing class such as ``system-node-critical``) that every named workload
+  (or all of them) carries as ``priorityClassName``; with ``create=`` (a
+  PriorityClass the app declares) it also adds ``priorityClass.create``,
+  which installs that class (its value is below 1,000,000,000) and has the
+  workloads use it. By default neither is rendered.
+- **A patch of an optional object** (0.106.0). A value may patch an object
+  another value makes optional: the object then renders only when the
+  first value holds, patched when the second holds too.
 - **Rolling** (0.99.2). A workload's ``configmaps-digest`` hashes only the
   values its own ConfigMaps read, and its ``secrets-digest`` only the
   values of the Secrets it reads, made once per render: a value change
@@ -249,8 +259,12 @@ class HelmOptional:
     a JSON Patch or merge patch, or a mapping keyed by ``"Kind/name"``)
     changes other objects when the value is true, so one value both adds
     objects and adjusts the ones that use them. A patched object is never
-    one of the optional objects, nor gated or patched by another value; the
-    patched render passes the safety gate too.
+    one of its own optional objects, nor patched by another value; the
+    patched render passes the safety gate too. 0.106.0: it may be an object
+    another value makes optional (``A``): then the object renders only when
+    ``A`` holds, and patched when this value holds too (``{{- if A }}{{-
+    if B }}patched{{- else }}plain{{- end }}{{- end }}``); with ``A`` off the
+    object and the patch are both absent.
 
     0.95.0: ``when`` lists other boolean values (toggles or optional values)
     that must also be true: the objects render, and the patches apply, only
@@ -345,6 +359,37 @@ class HelmValue:
 
 
 @dataclass(frozen=True)
+class HelmPriorityClass:
+    """0.106.0: the chart values for a workload's ``priorityClassName``, and
+    an optional PriorityClass object (``HelmChart(priority_class=...)``).
+
+    Neither is in the default render. The value ``priorityClassName`` names
+    an existing class (``system-node-critical``): the named workloads carry
+    it (it wins over the ``priority_class=`` of the workload). With
+    ``create``, the value ``priorityClass.create`` (default false) installs
+    that PriorityClass and the workloads use it, unless ``priorityClassName``
+    is set too (then that class is used and the new one stays unused).
+
+    :param workloads: ``True`` for every workload, or a list of workload
+        names (Deployments, StatefulSets, DaemonSets, Jobs, CronJobs). A name
+        that is not a workload of the bundle is refused.
+    :param create: A PriorityClass the app declares (``app.priority_class``
+        or ``app.resource``), or ``"PriorityClass/name"``. It is cluster
+        scoped, so ``helm uninstall`` removes it. Its value must be below
+        1,000,000,000 (the system classes are above) and it must not be the
+        cluster's default.
+
+    Example::
+
+        high = app.priority_class("shop-high", 1_000_000)
+        HelmChart(pipeline, priority_class=HelmPriorityClass(["agent"], create=high))
+    """
+
+    workloads: bool | Sequence[str] = True
+    create: Any = None
+
+
+@dataclass(frozen=True)
 class HelmChart:
     """How ``piceli bundle --helm`` names the values of a client chart.
 
@@ -407,6 +452,10 @@ class HelmChart:
         values only to those workloads, and to the storage probe when the
         workload whose claim it probes is one of them; a name that is not a
         workload of the bundle is refused.
+    :param priority_class: 0.106.0: a :class:`HelmPriorityClass`: the value
+        ``priorityClassName`` for the named workloads, and with ``create=``
+        the value ``priorityClass.create`` that installs a PriorityClass.
+        Not in the default render.
     """
 
     target: Any
@@ -423,6 +472,7 @@ class HelmChart:
     storage_probe: StorageProbe | None = None
     requires: Mapping[str, Sequence[str]] = field(default_factory=dict)
     scheduling: bool | Sequence[str] = False
+    priority_class: HelmPriorityClass | None = None
 
     def requirements(self) -> dict[str, tuple[str, ...]]:
         """0.95.0: value name → the values it needs (checked for shape).
@@ -788,11 +838,18 @@ class _Templater:
         value_defaults: Mapping[str, Any] | None = None,
         storage_env: Mapping[str, int] | None = None,
         scheduling: bool | frozenset[str] = False,
+        priority: bool | frozenset[str] = False,
+        priority_created: str | None = None,
     ) -> None:
         self.name = name
         #: 0.97.0: workloads read nodeSelector, tolerations and affinity;
         #: 0.98.0: ``True`` every workload, a set of names only those.
         self.scheduling = scheduling
+        #: 0.106.0: workloads read priorityClassName (``True`` every one, a
+        #: set of names only those); ``priority_created`` is the name of the
+        #: PriorityClass ``priorityClass.create`` installs, if any.
+        self.priority = priority
+        self.priority_created = priority_created
         #: 0.98.0: set while the storage probe's Job renders, when it is placed.
         self.place_probe = False
         self.namespace = namespace
@@ -987,6 +1044,8 @@ class _Templater:
                     container["image"] = self.scalar(self.image(image))
         if self.place_probe or self.schedules(manifest):
             self.schedule(pod)
+        if self.prioritizes(manifest):
+            self.prioritize(pod)
         if "imagePullSecrets" not in pod:
             self.optional(
                 pod,
@@ -1079,6 +1138,30 @@ class _Templater:
                 text = _literal(json.dumps(own, sort_keys=True, separators=(",", ":")))
                 expression = merged.format(value=ref, own=f"({read} {text})")
             self.optional(pod, key, expression)
+
+    def prioritizes(self, manifest: Mapping[str, Any]) -> bool:
+        """0.106.0: whether ``priorityClassName`` reaches this workload."""
+        if isinstance(self.priority, frozenset):
+            return (manifest.get("metadata") or {}).get("name") in self.priority
+        return bool(self.priority)
+
+    def prioritize(self, pod: dict[str, Any]) -> None:
+        """0.106.0: the pod's ``priorityClassName``: the value
+        ``priorityClassName`` when set, else the class ``priorityClass.create``
+        installs when true, else the pod's own (none: the key is left out)."""
+        own = pod.get("priorityClassName")
+        fallback = _literal(own if isinstance(own, str) else "")
+        if self.priority_created is not None:
+            created = _flag("priorityClass.create", False)
+            fallback = (
+                f"(ternary {_literal(self.priority_created)} {fallback} "
+                f"(default false {created}))"
+            )
+        self.optional(
+            pod,
+            "priorityClassName",
+            f"{_value('priorityClassName')} | default {fallback}",
+        )
 
     def image(self, image: str) -> str:
         """``image`` with ``image.registry`` in place of its registry, as JSON."""
@@ -1589,6 +1672,12 @@ class HelmBundle:
     scheduling: bool = False
     #: 0.98.0: the workloads that read them (empty: every workload).
     scheduled: tuple[str, ...] = ()
+    #: 0.106.0: the chart has the value priorityClassName.
+    priority: bool = False
+    #: 0.106.0: the workloads that read it (empty: every workload).
+    prioritized: tuple[str, ...] = ()
+    #: 0.106.0: the PriorityClass ``priorityClass.create`` installs ("Kind/name").
+    priority_created: str = ""
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -1646,6 +1735,11 @@ class HelmBundle:
             result["storage_probe"] = {
                 "timeout_seconds": self.storage_probe.timeout_seconds,
                 "size": self.storage_probe.size,
+            }
+        if self.priority:
+            result["priority_class"] = {
+                "workloads": list(self.prioritized),
+                "create": self.priority_created or None,
             }
         if self.existing_secret_values:
             result["existing_secrets"] = {
@@ -1831,6 +1925,27 @@ def build_helm(
         }
     except ValueError as error:
         raise BundleError("bundle-invalid", str(error)) from None
+    priority = _priority(bundle, declared.priority_class)
+    all_optional = dict(declared.optional)
+    if priority is not None and priority.created:
+        if "priorityClass.create" in optional:
+            raise BundleError(
+                "bundle-invalid",
+                "priority_class adds the value priorityClass.create, which the "
+                "chart already names",
+            )
+        made = HelmOptional(
+            f"Install the PriorityClass {priority.created_name} "
+            f"(value {priority.created_value}) and use it for "
+            f"{_pods_of(priority.workloads)}",
+            objects=[priority.created],
+        )
+        all_optional["priorityClass.create"] = made
+        optional["priorityClass.create"] = (
+            ("priorityClass", "create"),
+            made,
+            made.keys(),
+        )
     try:
         secret_values = {
             name: (_secret_value_path(name), secrets)
@@ -1884,6 +1999,15 @@ def build_helm(
                 "bundle-invalid",
                 f"scheduling adds the values {taken}, which the chart already names",
             )
+    if priority is not None and (
+        "priorityClassName" in names
+        or any(parts[0] == "priorityClassName" for parts in paths)
+    ):
+        raise BundleError(
+            "bundle-invalid",
+            "priority_class adds the value priorityClassName, which the chart "
+            "already names",
+        )
     probe = _storage_probe(bundle, declared.storage_probe, names, paths)
     # 0.31.0: an existing Secret holds every key of the app's Secrets; two
     # Secrets with one key name could not share it, so it is not offered.
@@ -1920,6 +2044,10 @@ def build_helm(
         secret_values={name: ".".join(path) for name, path in replaceable.items()},
         values_at=values_at, storage_env=storage_env,
         scheduling=True if scheduled is None else (scheduled or False),
+        priority=False
+        if priority is None
+        else (True if priority.workloads is None else priority.workloads),
+        priority_created=priority.created_name if priority and priority.created else None,
         value_defaults={
             name: _value_default(item, targets, by_key)
             for name, (_parts, item, targets) in placed_values.items()
@@ -1997,24 +2125,28 @@ def build_helm(
         raise BundleError(
             "bundle-invalid", f"two values patch the same object(s): {conflicts}"
         )
-    gated_and_patched = sorted(file for file in changed if file in gated)
-    if gated_and_patched:
+    # 0.106.0: another value may patch an optional object (it renders when
+    # both hold); the value that makes it optional may not patch it itself.
+    own_patch = sorted(
+        file for file, owners in changed.items() if gated.get(file) == owners[0]
+    )
+    if own_patch:
         raise BundleError(
             "bundle-invalid",
-            f"optional object(s) {gated_and_patched} are also patched; patch only "
-            "objects no value makes optional",
+            f"optional object(s) {own_patch} are also patched by the value that "
+            "makes them optional; declare them already patched",
         )
+    gates_of: dict[str, set[str]] = {}
+    for file, name in (
+        *gated.items(),
+        *((file, owners[0]) for file, owners in changed.items()),
+    ):
+        gates_of.setdefault(file, set()).update({name, *when.get(name, ())})
     templater.config_reads = _config_reads(
         [*bundle.objects, *(item for v in variants.values() for item in v.objects)],
         reverse,
         values_at,
-        {
-            file: {name, *when.get(name, ())}
-            for file, name in (
-                *gated.items(),
-                *((file, owners[0]) for file, owners in changed.items()),
-            )
-        },
+        gates_of,
     )
     templater.secret_outputs = {
         plan.name: tuple(output for _key, output in plan.keys)
@@ -2049,6 +2181,10 @@ def build_helm(
         else:
             negated = f"({flag})" if flag.startswith("and ") else flag
             body = f"{{{{- if not {negated} }}}}\n{off}{{{{- end }}}}\n"
+        if file in gated:
+            # 0.106.0: an object another value makes optional: the patch
+            # applies inside that value's gate, so with it off both are absent.
+            body = f"{{{{- if {gate(gated[file])} }}}}\n{body}{{{{- end }}}}\n"
         files[f"templates/{file}"] = (header + body).encode()
     missing = sorted(
         name
@@ -2277,6 +2413,18 @@ def build_helm(
             f"# affinity: the affinity of {pods} (merged; the storage probe "
             "takes only nodeAffinity)",
         ]
+    if priority is not None:
+        # 0.106.0: the class the named workloads carry; not in the default render.
+        pods = _pods_of(priority.workloads)
+        values["priorityClassName"] = ""
+        schema["priorityClassName"] = {
+            "type": "string",
+            "description": f"Name of an existing PriorityClass for {pods} "
+            "(for example system-node-critical); empty sets none",
+        }
+        comments.append(
+            f"# priorityClassName: an existing PriorityClass for {pods} (empty: none)"
+        )
     if templater.claims:
         values["deleteDataOnUninstall"] = False
         schema["deleteDataOnUninstall"] = {
@@ -2396,11 +2544,14 @@ def build_helm(
         notes=notes,
         scheduling=scheduled is None or bool(scheduled),
         scheduled=tuple(sorted(scheduled or ())),
+        priority=priority is not None,
+        prioritized=tuple(sorted(priority.workloads or ())) if priority else (),
+        priority_created=priority.created if priority else "",
     )
     files["Chart.yaml"] = yaml.safe_dump(chart.metadata(), sort_keys=True).encode()
     files["templates/NOTES.txt"] = _notes(chart).encode()
     files["README.md"] = _readme(
-        chart, descriptions, toggles, declared.optional, declared.values, depends
+        chart, descriptions, toggles, all_optional, declared.values, depends
     ).encode()
     return chart
 
@@ -2439,7 +2590,9 @@ def _storage_probe(
     return probe
 
 
-def _scheduled(bundle: Bundle, declared: Any) -> frozenset[str] | None:
+def _scheduled(
+    bundle: Bundle, declared: Any, what: str = "scheduling"
+) -> frozenset[str] | None:
     """0.98.0: the workloads ``HelmChart(scheduling=...)`` names: ``None``
     for every workload (``True``), empty for none (``False``).
 
@@ -2455,12 +2608,12 @@ def _scheduled(bundle: Bundle, declared: Any) -> frozenset[str] | None:
     ):
         raise BundleError(
             "bundle-invalid",
-            f"scheduling: True or a list of workload names, got {declared!r}",
+            f"{what}: True or a list of workload names, got {declared!r}",
         )
     if not declared:
         raise BundleError(
             "bundle-invalid",
-            "scheduling names no workload: list one, or pass False",
+            f"{what} names no workload: list one, or pass False",
         )
     workloads = sorted(
         {item.name for item in bundle.objects if item.kind in _POD_PATHS}
@@ -2469,10 +2622,70 @@ def _scheduled(bundle: Bundle, declared: Any) -> frozenset[str] | None:
     if unknown:
         raise BundleError(
             "bundle-invalid",
-            f"scheduling names {unknown}, which are not workloads of the bundle "
+            f"{what} names {unknown}, which are not workloads of the bundle "
             f"(its workloads: {workloads})",
         )
     return frozenset(declared)
+
+
+@dataclass(frozen=True)
+class _Priority:
+    """0.106.0: a checked :class:`HelmPriorityClass`."""
+
+    workloads: frozenset[str] | None  # None: every workload
+    created: str = ""  # "PriorityClass/name" the create value installs
+    created_name: str = ""
+    created_value: int = 0
+
+
+def _priority(bundle: Bundle, declared: Any) -> _Priority | None:
+    """0.106.0: the checked ``HelmChart(priority_class=...)``: the workloads
+    that read ``priorityClassName`` and the PriorityClass ``create`` names
+    (below 1,000,000,000, never the cluster's default).
+
+    :raises BundleError: ``bundle-invalid``.
+    """
+    from piceli.app.resource import priority_class_value
+
+    if declared is None:
+        return None
+    if not isinstance(declared, HelmPriorityClass):
+        raise BundleError(
+            "bundle-invalid", "priority_class must be a HelmPriorityClass"
+        )
+    workloads = _scheduled(bundle, declared.workloads, "priority_class workloads")
+    if workloads is not None and not workloads:
+        raise BundleError(
+            "bundle-invalid",
+            "priority_class names no workload: list one, or pass True",
+        )
+    if declared.create is None:
+        return _Priority(workloads)
+    try:
+        key = _object_key(declared.create)
+    except ValueError as error:
+        raise BundleError("bundle-invalid", f"priority_class create: {error}") from None
+    found = next(
+        (item for item in bundle.objects if f"{item.kind}/{item.name}" == key), None
+    )
+    if found is None or found.kind != "PriorityClass":
+        raise BundleError(
+            "bundle-invalid",
+            f"priority_class create names {key}, which is not a PriorityClass "
+            "of the render (declare it with app.priority_class)",
+        )
+    manifest = found.manifest
+    try:
+        value = priority_class_value(manifest.get("value"), key)
+    except ValueError as error:
+        raise BundleError("bundle-invalid", f"priority_class create: {error}") from None
+    if manifest.get("globalDefault"):
+        raise BundleError(
+            "bundle-invalid",
+            f"priority_class create: {key} is the cluster's default class; a chart "
+            "must not change every pod's priority",
+        )
+    return _Priority(workloads, key, found.name, value)
 
 
 def _pods_of(scheduled: Collection[str] | None) -> str:
@@ -2795,6 +3008,18 @@ def _readme(
                 else ""
             ),
         ]
+    if chart.priority:
+        pods = _pods_of(chart.prioritized or None)
+        lines.append(
+            f"- `priorityClassName`: the name of an existing PriorityClass for {pods}, "
+            "for example `--set priorityClassName=system-node-critical`; "
+            "empty sets none"
+            + (
+                "; it wins over `priorityClass.create`"
+                if chart.priority_created
+                else ""
+            )
+        )
     probe = chart.storage_probe
     if probe is not None:
         lines += [

@@ -245,6 +245,7 @@ CronJob) renders:
 | `node_selector` | `nodeSelector`, merged with a `node=` pin (`kubernetes.io/hostname`) |
 | `termination_grace_seconds` | `terminationGracePeriodSeconds` |
 | `automount_token` | `automountServiceAccountToken` of pods not bound to a declared service account |
+| `priority_class` (0.106.0) | `priorityClassName`: an existing class (`system-node-critical`) or one declared with `app.priority_class(...)` |
 
 `Security.restricted(...)` passes the Kubernetes `restricted` Pod Security
 Standard: non-root user and group, the runtime's default seccomp profile, no
@@ -254,11 +255,36 @@ Layering, from lowest to highest:
 
 1. `pod_defaults`;
 2. the workload's own `security=`, `node_selector=`,
-   `termination_grace_seconds=` and `automount_token=`. `security` wins field
+   `termination_grace_seconds=`, `automount_token=` and `priority_class=`.
+   `security` wins field
    by field (a workload's `Security(run_as_user=2000)` keeps the default
    `fs_group`), `node_selector` key by key, the others as a whole;
 3. `app.override(workload, patch)`, applied to the rendered manifest last (a
    `None` in the patch removes a default).
+
+### A priority class (0.106.0)
+
+`priority_class="name"` on any workload (or in `PodDefaults`) renders
+`priorityClassName`, so the scheduler places those pods first when the
+cluster is short of room. Name a class that exists (`system-node-critical`)
+or declare one with the app:
+
+```python
+high = app.priority_class("shop-high", 1_000_000, description="Shop workloads")
+api = app.deployment("api", image=ctx.image("api"), priority_class=high.name)
+agent = app.daemon_set(
+    "agent", image=ctx.image("agent"), priority_class="system-node-critical"
+)
+```
+
+`app.priority_class(name, value, preemption_policy=None, description=None)`
+declares a cluster-scoped `PriorityClass` (it follows the ownership rules of
+the app's ClusterRoles). The value must stay below 1,000,000,000: Kubernetes
+keeps that range for its own classes, so a class of the app never outranks
+them. A value at or above it is refused when the app is declared. The class
+is never the cluster's default (`globalDefault` stays false). To offer the
+class to a client's chart as a value, see
+{doc}`client_delivery`.
 
 Rules:
 

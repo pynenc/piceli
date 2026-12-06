@@ -915,17 +915,12 @@ def _refused(tmp_path: Path, name: str, change: str) -> str:
     return result.output
 
 
-def test_a_patched_object_is_never_optional_nor_patched_twice(tmp_path: Path) -> None:
+def test_a_value_never_patches_its_own_optional_object(tmp_path: Path) -> None:
     gated = (
         "optional={'intake.expose': HelmOptional('x', objects=[intake, intake_policy], "
         "patches=[(intake_policy, {'metadata': {'labels': {'a': 'b'}}})])}"
     )
     assert "also patched" in _refused(tmp_path, "gated", gated)
-    other = (
-        "optional={**base.optional, 'other.on': HelmOptional('y', "
-        "patches=[(intake, {'metadata': {'labels': {'a': 'b'}}})])}"
-    )
-    assert "also patched" in _refused(tmp_path, "other", other)
     twice = "toggles={'listen': HelmToggle('z', patches=[(agent, LISTEN_EVERYWHERE)])}"
     assert "two values patch the same" in _refused(tmp_path, "twice", twice)
     unknown = "optional_inputs=('nope',)"

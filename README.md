@@ -66,17 +66,17 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.105
+## What's new in 0.106
 
-- **One host, two transports.** `BuildHost.docker(..., machine="m",
-  ssh="ssh://user@host")` reaches the engine through its local socket on
-  machine `m` and over SSH from any other; holds, queues and `dev hosts` say
-  which.
-- **Reads across sources and contexts.** `dev run --reads SOURCE:PATH` and
-  `reads = ["CONTEXT:PATH"]` put the files of several sources in a reused
-  output's key.
-- **Reuse replaces the directory** instead of merging into it, and the run's
-  `--env` (and, with `--key-toolchain`, the toolchain version) is in the key.
+- **A typed priority class.** `priority_class="system-node-critical"` on any
+  workload renders `priorityClassName`; `app.priority_class(name, value)`
+  declares a class below 1,000,000,000, and `HelmChart(priority_class=
+  HelmPriorityClass(...))` offers both as chart values, off by default.
+- **A value may patch an optional object.** A Service another value makes
+  optional can gain a port when a second value holds too; with the first off,
+  both are absent.
+- **`datadog`** joins the short names of the OpenTelemetry Collector
+  receivers a host build can include.
 
 ## Web UI
 

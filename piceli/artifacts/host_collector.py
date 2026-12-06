@@ -92,6 +92,7 @@ COMPONENTS: Mapping[str, Mapping[str, str]] = {
         "rabbitmq": f"{CONTRIB}/receiver/rabbitmqreceiver",
         "prometheus": f"{CONTRIB}/receiver/prometheusreceiver",
         "hostmetrics": f"{CONTRIB}/receiver/hostmetricsreceiver",
+        "datadog": f"{CONTRIB}/receiver/datadogreceiver",
     },
     "processors": {
         "batch": f"{CORE}/processor/batchprocessor",

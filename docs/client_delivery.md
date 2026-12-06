@@ -432,8 +432,10 @@ chart = HelmChart(
 
 `patches` takes the same patches as a `HelmToggle` (a JSON Patch or a
 merge patch per object) and applies them only when the value is true; the
-patched render passes the safety gate. A patched object may not be one of
-the optional objects, nor be patched by another value or toggle.
+patched render passes the safety gate. A patched object may not be patched by
+another value or toggle, nor be an optional object of the same value. Since
+0.106.0 it may be an object another value makes optional: see
+"A patch of an optional object" below.
 
 A secret input the client may leave out (0.34.0), for example a private
 certificate authority, is named in `optional_inputs` by its value name:
@@ -503,7 +505,79 @@ chart = HelmChart(
   `requires`, and `requires` defaults that would fail the default install
   (the first `true`, the needed one `false`).
 - Only whole objects are gated. To change a container by a value, patch
-  its workload (`patches`); a patched object cannot also be optional.
+  its workload (`patches`).
+
+### A patch of an optional object (0.106.0)
+
+A value may patch an object that another value makes optional. Example: the
+collector makes the intake Service optional, and a preview option gives that
+Service one more port:
+
+```python
+chart = HelmChart(
+    pipeline,
+    optional={
+        "collector.enabled": HelmOptional(
+            "Run the collector", objects=[intake, intake_policy], default=True
+        ),
+        "preview.enabled": HelmOptional(
+            "Receive previews on 8126",
+            patches=[
+                (intake, [{"op": "replace", "path": "/spec/ports", "value": PORTS}])
+            ],
+        ),
+    },
+)
+```
+
+The Service renders only when `collector.enabled` is true, and with the extra
+port only when `preview.enabled` is true too:
+
+| `collector.enabled` | `preview.enabled` | Service |
+| --- | --- | --- |
+| false | any | absent (and the patch with it, no error) |
+| true | false | as without the option, byte for byte |
+| true | true | with the extra port |
+
+The template nests the two tests (`{{- if A }}{{- if B }}patched{{- else }}plain{{- end }}{{- end }}`).
+The patched render passes the safety gate like any other patch. Still
+refused (`bundle-invalid`): the value that makes an object optional patching
+that same object (declare it already patched), and two values patching one
+object.
+
+### A priority class (0.106.0)
+
+`HelmChart(priority_class=HelmPriorityClass(...))` gives the chart the value
+`priorityClassName` and, optionally, a PriorityClass the client may ask for.
+Nothing of it is in the default render:
+
+```python
+high = app.priority_class("shop-high", 1_000_000)  # in the App, see typed apps
+chart = HelmChart(
+    pipeline,
+    priority_class=HelmPriorityClass(workloads=["agent", "web"], create=high),
+)
+```
+
+```sh
+helm install shop ./chart --set priorityClassName=system-node-critical   # an existing class
+helm install shop ./chart --set priorityClass.create=true                # create shop-high
+```
+
+- `priorityClassName` (default empty): the named workloads (`workloads=True`,
+  the default, is every workload; Deployments and DaemonSets alike) carry
+  it as `priorityClassName`. It wins over the workload's own
+  `priority_class=`, which stays the fallback.
+- `priorityClass.create` (default false, only with `create=`): installs the
+  PriorityClass and the workloads use it. `priorityClassName`, when set too,
+  wins and the new class stays unused. The class is cluster scoped, so
+  `helm uninstall` removes it.
+- Refused (`bundle-invalid`): a class with a value at or above 1,000,000,000
+  (the system classes are above), a class that is the cluster's default
+  (`globalDefault: true`), a name that is not a PriorityClass of the app, a
+  workload name the bundle lacks, and a chart that already names these
+  values. A class the chart does not gate with `create=` is an ordinary
+  object of the app and always renders.
 
 ### An install note for an optional value (0.95.0)
 

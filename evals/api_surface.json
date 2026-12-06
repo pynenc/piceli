@@ -288,6 +288,7 @@
     "pod_defaults",
     "pre_rollout",
     "pre_rollouts",
+    "priority_class",
     "probe",
     "quiesce",
     "quiesce_hooks",
@@ -361,6 +362,7 @@
      "node_selector",
      "parallelism",
      "ports",
+     "priority_class",
      "pull_policy",
      "ready",
      "resources",
@@ -396,6 +398,7 @@
      "node",
      "node_selector",
      "ports",
+     "priority_class",
      "pull_policy",
      "ready",
      "resources",
@@ -431,6 +434,7 @@
      "node",
      "node_selector",
      "ports",
+     "priority_class",
      "pull_policy",
      "ready",
      "replicas",
@@ -507,6 +511,7 @@
      "node_selector",
      "parallelism",
      "ports",
+     "priority_class",
      "pull_policy",
      "ready",
      "resources",
@@ -543,6 +548,14 @@
      "timeout_seconds",
      "upgrade",
      "workload"
+    ],
+    "priority_class": [
+     "component",
+     "description",
+     "labels",
+     "name",
+     "preemption_policy",
+     "value"
     ],
     "quiesce": [
      "workload"
@@ -617,6 +630,7 @@
      "node_selector",
      "pod_management",
      "ports",
+     "priority_class",
      "pull_policy",
      "ready",
      "replicas",
@@ -652,6 +666,7 @@
     "job": "Job",
     "network_policy": "NetworkPolicy",
     "pre_rollout": "PreRollout",
+    "priority_class": "Resource",
     "render": "DeploymentComposition",
     "resource": "Resource",
     "secret": "Secret",
@@ -2687,6 +2702,7 @@
     "parallelism",
     "pod_labels",
     "pod_spec",
+    "priority_class",
     "references",
     "restart_policy",
     "roll_on_change",
@@ -2719,6 +2735,7 @@
     "node",
     "node_selector",
     "parallelism",
+    "priority_class",
     "restart_policy",
     "roll_on_change",
     "schedule",
@@ -2804,6 +2821,7 @@
     "node_selector",
     "pod_labels",
     "pod_spec",
+    "priority_class",
     "references",
     "roll_on_change",
     "security",
@@ -2825,6 +2843,7 @@
     "name",
     "node",
     "node_selector",
+    "priority_class",
     "roll_on_change",
     "security",
     "selector",
@@ -2953,6 +2972,7 @@
     "node_selector",
     "pod_labels",
     "pod_spec",
+    "priority_class",
     "references",
     "replicas",
     "roll_on_change",
@@ -2975,6 +2995,7 @@
     "name",
     "node",
     "node_selector",
+    "priority_class",
     "replicas",
     "roll_on_change",
     "security",
@@ -4852,6 +4873,7 @@
   "HelmChart": {
    "attr_types": {
     "optional": "HelmOptional",
+    "priority_class": "HelmPriorityClass",
     "storage_probe": "StorageProbe",
     "toggles": "HelmToggle",
     "values": "HelmValue"
@@ -4862,6 +4884,7 @@
     "optional",
     "optional_inputs",
     "patched_values",
+    "priority_class",
     "required",
     "requirements",
     "requires",
@@ -4881,6 +4904,7 @@
     "existing_secrets",
     "optional",
     "optional_inputs",
+    "priority_class",
     "required",
     "requires",
     "retired",
@@ -4931,6 +4955,17 @@
     "keys": [],
     "resolved": []
    }
+  },
+  "HelmPriorityClass": {
+   "attrs": [
+    "create",
+    "workloads"
+   ],
+   "init": [
+    "create",
+    "workloads"
+   ],
+   "methods": {}
   },
   "HelmRelease": {
    "attrs": [
@@ -6236,6 +6271,7 @@
     "parallelism",
     "pod_labels",
     "pod_spec",
+    "priority_class",
     "references",
     "restart_policy",
     "roll_on_change",
@@ -6261,6 +6297,7 @@
     "node",
     "node_selector",
     "parallelism",
+    "priority_class",
     "restart_policy",
     "roll_on_change",
     "security",
@@ -8435,12 +8472,14 @@
    "attrs": [
     "automount_token",
     "node_selector",
+    "priority_class",
     "security",
     "termination_grace_seconds"
    ],
    "init": [
     "automount_token",
     "node_selector",
+    "priority_class",
     "security",
     "termination_grace_seconds"
    ],
@@ -11238,6 +11277,7 @@
     "pod_labels",
     "pod_management",
     "pod_spec",
+    "priority_class",
     "references",
     "replicas",
     "roll_on_change",
@@ -11262,6 +11302,7 @@
     "node",
     "node_selector",
     "pod_management",
+    "priority_class",
     "replicas",
     "roll_on_change",
     "security",
@@ -12235,6 +12276,7 @@
     "node_selector",
     "pod_labels",
     "pod_spec",
+    "priority_class",
     "references",
     "roll_on_change",
     "security",
@@ -12254,6 +12296,7 @@
     "name",
     "node",
     "node_selector",
+    "priority_class",
     "roll_on_change",
     "security",
     "selector",
@@ -16300,6 +16343,9 @@
    "HelmOptional": {
     "class": "HelmOptional"
    },
+   "HelmPriorityClass": {
+    "class": "HelmPriorityClass"
+   },
    "HelmRelease": {
     "class": "HelmRelease"
    },
@@ -18514,5 +18560,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.105.0"
+ "version": "0.106.0"
 }
