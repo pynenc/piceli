@@ -1114,6 +1114,10 @@ class PodDefaults(_Model):
         ``app.service_account`` (those get a token; see
         :meth:`App.service_account <piceli.app.App.service_account>`).
         ``False`` keeps API credentials out of every other pod.
+    :param priority_class: 0.106.0: ``priorityClassName`` of every pod (an
+        existing class such as ``system-node-critical``, or one declared
+        with :meth:`App.priority_class <piceli.app.App.priority_class>`); a
+        workload's own ``priority_class=`` wins.
 
     Invariants: a ``node_selector`` that sets ``kubernetes.io/hostname`` is
     refused on a workload that also has a ``node=`` pin (the two would
@@ -1132,6 +1136,7 @@ class PodDefaults(_Model):
     node_selector: Labels | None = None
     termination_grace_seconds: NonNegativeInt | None = None
     automount_token: bool | None = None
+    priority_class: ObjectName | None = None
 
 
 # ------------------------------------------------------------------- workloads
@@ -1162,6 +1167,11 @@ class Workload(_Model):
     :param automount_token: ``automountServiceAccountToken`` of the pods. Unset,
         a pod bound to a service account declared on the app gets ``True``;
         any other pod gets the app's ``PodDefaults.automount_token``.
+    :param priority_class: 0.106.0: ``priorityClassName`` of the pods (an
+        existing class such as ``system-node-critical``, or one declared
+        with :meth:`App.priority_class <piceli.app.App.priority_class>`);
+        unset, the app's ``PodDefaults.priority_class``. It applies to
+        Deployments, StatefulSets, DaemonSets, Jobs and CronJobs alike.
     :param component: Deployment component; defaults to ``name``.
     :param roll_on_change: Roll the pods when a ConfigMap or Secret of the
         release that they read changes (default ``True``): the pod template
@@ -1197,6 +1207,7 @@ class Workload(_Model):
     node_selector: Labels | None = None
     termination_grace_seconds: NonNegativeInt | None = None
     automount_token: bool | None = None
+    priority_class: ObjectName | None = None
     component: Name | None = None
     roll_on_change: bool = True
 
@@ -1399,9 +1410,13 @@ class Workload(_Model):
             if self.automount_token is not None
             else automount_token
         )
+        priority = self.priority_class or (
+            defaults.priority_class if defaults else None
+        )
         return _compact(
             shareProcessNamespace=True if self.share_process_namespace else None,
             serviceAccountName=self.service_account,
+            priorityClassName=priority,
             automountServiceAccountToken=automount,
             securityContext=(security.pod_manifest() or None) if security else None,
             terminationGracePeriodSeconds=grace,

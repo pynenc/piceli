@@ -4,6 +4,38 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.106.0
+
+- **A typed priority class.** `priority_class="name"` on any workload (and
+  `PodDefaults(priority_class=...)`) renders `priorityClassName` on
+  Deployments, StatefulSets, DaemonSets, Jobs and CronJobs; the workload's
+  own wins over the defaults. `app.priority_class(name, value, ...)` declares
+  a cluster-scoped PriorityClass whose value must be below 1,000,000,000
+  (Kubernetes keeps that range for its system classes; a value at or above
+  it is refused). Nothing changes for an app that sets neither
+  ({doc}`typed_apps`).
+- **A priority class as chart values.** `HelmChart(priority_class=
+  HelmPriorityClass(workloads=..., create=...))` adds the value
+  `priorityClassName` (an existing class such as `system-node-critical`)
+  that the named workloads carry, and with `create=` the value
+  `priorityClass.create` that installs that PriorityClass and has the
+  workloads use it. Both are off by default, so the default render has no
+  `priorityClassName` and no PriorityClass. A class at or above
+  1,000,000,000, or the cluster's default class, is refused
+  ({doc}`client_delivery`).
+- **A value may patch an object another value makes optional.** Until now a
+  patched object could not also be optional (`optional object(s) ... are also
+  patched; patch only objects no value makes optional`). Now the object
+  renders only when the value that makes it optional holds, patched when the
+  patching value holds too (`{{- if A }}{{- if B }}...{{- else }}...{{- end
+  }}{{- end }}`, the `when` of 0.95.0 nested). With the first value off, the
+  object and its patch are both absent; with the second off, the object
+  renders byte for byte as before. A value patching its own optional object,
+  and two values patching one object, are still refused.
+- **`datadog` receiver** in the short names of a host build's OpenTelemetry
+  Collector table (`receivers = ["otlp", "datadog"]`), the contrib
+  `datadogreceiver` at the collector's version ({doc}`host_builds`).
+
 ## Version 0.105.0
 
 - **One docker host, two transports.** `BuildHost.docker(name,

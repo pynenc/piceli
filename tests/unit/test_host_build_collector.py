@@ -133,6 +133,17 @@ def test_a_collector_table_names_short_names_and_full_pins(tmp_path: Path) -> No
     assert other.spec_sha256 != spec.spec_sha256
 
 
+def test_the_datadog_receiver_short_name_resolves(tmp_path: Path) -> None:
+    """0.106.0: ``datadog`` is the contrib receiver at the collector's version."""
+    module = f"{CONTRIB}/receiver/datadogreceiver"
+    assert host_collector.COMPONENTS["receivers"]["datadog"] == module
+    table = COLLECTOR.replace('"statsd"', '"datadog"')
+    collector = load(tmp_path, collector=table).images[0].collector
+    assert collector is not None
+    assert f"{module} v0.166.0" in collector.gomods("receivers")
+    assert f'  - gomod: "{module} v0.166.0"\n' in collector.manifest
+
+
 def test_renamed_types_take_both_spellings(tmp_path: Path) -> None:
     old = COLLECTOR.replace('"memory_limiter"', '"memorylimiter"')
     old = old.replace('"file_storage", "health_check"', '"filestorage", "healthcheck"')

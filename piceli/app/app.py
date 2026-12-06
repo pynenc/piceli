@@ -53,7 +53,7 @@ from piceli.app.prerollout import (
     UpgradeCheck,
     retained_mounts,
 )
-from piceli.app.resource import Resource, Scope
+from piceli.app.resource import Resource, Scope, priority_class_value
 from piceli.bundle.rules import RULES as SAFETY_RULES
 from piceli.bundle.rules import SAFETY_ANNOTATION_PREFIX
 from piceli.k8s.ops.content_digest import ROLL_ON_CHANGE_ANNOTATION, content_digests
@@ -350,6 +350,7 @@ class App(BaseModel):
         security: Security | None,
         node_selector: Mapping[str, str] | None,
         termination_grace_seconds: int | None,
+        priority_class: str | None,
         automount_token: bool | None,
         labels: Mapping[str, str] | None,
         component: str | None,
@@ -391,6 +392,7 @@ class App(BaseModel):
                 dict(node_selector) if node_selector is not None else None
             ),
             "termination_grace_seconds": termination_grace_seconds,
+            "priority_class": priority_class,
             "automount_token": automount_token,
             "labels": dict(labels or {}),
             "component": component,
@@ -421,6 +423,7 @@ class App(BaseModel):
         security: Security | None = None,
         node_selector: Mapping[str, str] | None = None,
         termination_grace_seconds: int | None = None,
+        priority_class: str | None = None,
         automount_token: bool | None = None,
         replicas: int | None = None,
         strategy: str | None = None,
@@ -442,8 +445,10 @@ class App(BaseModel):
         ``service_account`` is a :class:`~piceli.app.model.ServiceAccount`
         from :meth:`service_account` (its pods get a token and its
         permissions) or the name of one the app does not manage.
-        ``security``, ``node_selector`` and ``termination_grace_seconds`` are
-        layered over the app's ``pod_defaults``.
+        ``security``, ``node_selector``, ``termination_grace_seconds`` and
+        ``priority_class`` (0.106.0: ``priorityClassName``, an existing class
+        or one from :meth:`priority_class`) are layered over the app's
+        ``pod_defaults``.
 
         ``replicas`` defaults to 1; leave it unset on a Deployment that an
         :meth:`autoscaler` targets.
@@ -479,6 +484,7 @@ class App(BaseModel):
             security=security,
             node_selector=node_selector,
             termination_grace_seconds=termination_grace_seconds,
+            priority_class=priority_class,
             automount_token=automount_token,
             labels=labels,
             component=component,
@@ -522,6 +528,7 @@ class App(BaseModel):
         security: Security | None = None,
         node_selector: Mapping[str, str] | None = None,
         termination_grace_seconds: int | None = None,
+        priority_class: str | None = None,
         automount_token: bool | None = None,
         replicas: int | None = None,
         headless: bool = True,
@@ -584,6 +591,7 @@ class App(BaseModel):
             security=security,
             node_selector=node_selector,
             termination_grace_seconds=termination_grace_seconds,
+            priority_class=priority_class,
             automount_token=automount_token,
             labels=labels,
             component=component,
@@ -663,6 +671,7 @@ class App(BaseModel):
         security: Security | None = None,
         node_selector: Mapping[str, str] | None = None,
         termination_grace_seconds: int | None = None,
+        priority_class: str | None = None,
         automount_token: bool | None = None,
         update_strategy: str | None = None,
         min_ready_seconds: int | None = None,
@@ -702,6 +711,7 @@ class App(BaseModel):
             security=security,
             node_selector=node_selector,
             termination_grace_seconds=termination_grace_seconds,
+            priority_class=priority_class,
             automount_token=automount_token,
             labels=labels,
             component=component,
@@ -743,6 +753,7 @@ class App(BaseModel):
         security: Security | None = None,
         node_selector: Mapping[str, str] | None = None,
         termination_grace_seconds: int | None = None,
+        priority_class: str | None = None,
         automount_token: bool | None = None,
         restart_policy: str = "Never",
         backoff_limit: int | None = None,
@@ -796,6 +807,7 @@ class App(BaseModel):
             security=security,
             node_selector=node_selector,
             termination_grace_seconds=termination_grace_seconds,
+            priority_class=priority_class,
             automount_token=automount_token,
             labels=labels,
             component=component,
@@ -840,6 +852,7 @@ class App(BaseModel):
         security: Security | None = None,
         node_selector: Mapping[str, str] | None = None,
         termination_grace_seconds: int | None = None,
+        priority_class: str | None = None,
         automount_token: bool | None = None,
         time_zone: str | None = None,
         concurrency: str | None = None,
@@ -890,6 +903,7 @@ class App(BaseModel):
             security=security,
             node_selector=node_selector,
             termination_grace_seconds=termination_grace_seconds,
+            priority_class=priority_class,
             automount_token=automount_token,
             labels=labels,
             component=component,
@@ -1474,6 +1488,50 @@ class App(BaseModel):
                     "component": component,
                 }
             )
+        )
+
+    def priority_class(
+        self,
+        name: str,
+        value: int,
+        *,
+        description: str | None = None,
+        preemption_policy: Literal["PreemptLowerPriority", "Never"] | None = None,
+        labels: Mapping[str, str] | None = None,
+        component: str | None = None,
+    ) -> Resource:
+        """Declare a PriorityClass (0.106.0), for pods to name in
+        ``priority_class=``.
+
+        It is a cluster-scoped :class:`~piceli.app.resource.Resource` (it
+        follows the ownership rules of the app's ClusterRoles). ``value``
+        must stay below 1,000,000,000: Kubernetes keeps that range for its
+        system classes, so a user class never outranks them. The class is
+        never the cluster's default (``globalDefault`` stays false).
+
+        :raises ValueError: a ``value`` that is not an integer from
+            -2147483648 up to 999999999.
+
+        Example::
+
+            high = app.priority_class("shop-high", 1_000_000)
+            app.deployment("api", image=IMAGE, priority_class=high.name)
+        """
+        fields: dict[str, Any] = {
+            "value": priority_class_value(value, f"priority class {name!r}")
+        }
+        if description is not None:
+            fields["description"] = description
+        if preemption_policy is not None:
+            fields["preemptionPolicy"] = preemption_policy
+        return self.resource(
+            "scheduling.k8s.io/v1",
+            "PriorityClass",
+            name,
+            fields=fields,
+            scope="cluster",
+            labels=labels,
+            component=component,
         )
 
     # ---------------------------------------------------------- environments

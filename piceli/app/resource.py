@@ -55,6 +55,34 @@ _CLUSTER_KINDS = frozenset(
 )
 
 
+#: 0.106.0: a PriorityClass of an app stays below this value; Kubernetes
+#: keeps one billion and above for its own classes (``system-node-critical``
+#: is 2000001000), and refuses a user class at or above it.
+PRIORITY_CLASS_LIMIT = 1_000_000_000
+#: The lowest value Kubernetes accepts for a PriorityClass.
+PRIORITY_CLASS_FLOOR = -2_147_483_648
+
+
+def priority_class_value(value: Any, what: str = "a PriorityClass") -> int:
+    """0.106.0: ``value`` checked as the value of a user PriorityClass.
+
+    :raises ValueError: not an integer, below ``-2147483648``, or at or
+        above 1,000,000,000 (reserved for the system classes).
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{what}: value must be an integer, got {value!r}")
+    if value >= PRIORITY_CLASS_LIMIT:
+        raise ValueError(
+            f"{what}: value {value} must be below {PRIORITY_CLASS_LIMIT:,}; "
+            "Kubernetes keeps that range for its system classes"
+        )
+    if value < PRIORITY_CLASS_FLOOR:
+        raise ValueError(
+            f"{what}: value {value} must be at least {PRIORITY_CLASS_FLOOR}"
+        )
+    return value
+
+
 def _json(value: Any, what: str) -> Any:
     """``value`` as plain JSON (a fresh copy); refuses anything else."""
     try:

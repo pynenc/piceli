@@ -98,7 +98,14 @@ _ENVS_EXPORTS = frozenset({"Branch", "EnvConfig", "Promote", "Stack", "Tag"})
 
 # Client charts for ``piceli bundle --helm``.
 _BUNDLE_EXPORTS = frozenset(
-    {"HelmChart", "HelmOptional", "HelmToggle", "HelmValue", "StorageProbe"}
+    {
+        "HelmChart",
+        "HelmOptional",
+        "HelmPriorityClass",
+        "HelmToggle",
+        "HelmValue",
+        "StorageProbe",
+    }
 )
 
 if TYPE_CHECKING:
@@ -157,6 +164,7 @@ if TYPE_CHECKING:
     from piceli.bundle.helm import (  # noqa: F401
         HelmChart,
         HelmOptional,
+        HelmPriorityClass,
         HelmToggle,
         HelmValue,
         StorageProbe,
