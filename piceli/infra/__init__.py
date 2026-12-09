@@ -294,6 +294,9 @@ class Cluster:
     #: 0.19.0: how people reach every environment of this cluster that
     #: declares no ``access`` of its own (``Access(tailnet=True)``).
     access: Any = None
+    #: 0.108.0: tailnet names resolve inside the cluster
+    #: (``TailnetDns("10.43.0.53")``; ``piceli cluster init`` installs it).
+    tailnet_dns: Any = None
 
     def __post_init__(self) -> None:
         from piceli.infra.cluster import as_tuple, check_cluster

@@ -13,6 +13,17 @@ tailnet, reachable only by the tailnet's devices its policy lets in. The
 app's own login stays as it is. ``piceli access`` prints the tailnet URLs;
 port-forward stays the fallback.
 
+**The same name from inside the cluster** (0.108.0). A pod of the cluster
+cannot resolve ``*.ts.net`` by default. ``Access(in_cluster=True)`` marks
+each HTTPS companion (an Ingress) so the operator's proxy also takes
+traffic from the cluster, on its pod IP
+(``tailscale.com/experimental-forward-cluster-traffic-via-ingress``);
+``Cluster(tailnet_dns=TailnetDns(...))`` makes ``piceli cluster init``
+install the operator's nameserver (a ``DNSConfig`` with a fixed ClusterIP)
+and a CoreDNS stub that sends ``ts.net`` to it. A pod in any namespace then
+reaches ``https://NAME.TAILNET.ts.net/`` with the tailnet certificate, the
+path a tailnet device takes.
+
 The operator's proxies reach the pods from its own namespace. Which ingress
 NetworkPolicies need to let them in is decided by the **pods**: the pod
 templates of the release's workloads whose labels match an exposed
@@ -42,6 +53,9 @@ ACCESS_LABEL = "piceli.io/access"
 #: The label naming the Service a companion exposes.
 SERVICE_LABEL = "piceli.io/access-service"
 SUFFIX = "-tailnet"
+#: 0.108.0: the Ingress annotation that has the operator's proxy take
+#: traffic from the cluster too (its nameserver then answers the name).
+FORWARD_CLUSTER = "tailscale.com/experimental-forward-cluster-traffic-via-ingress"
 #: Note codes (``access.notes`` in a plan, ``tailnet_notes`` in ``piceli access``).
 SKIPPED = "access-tailnet-skipped"
 UNCHANGED = "access-policy-unchanged"
@@ -75,6 +89,12 @@ class Access:
         certificate and no port in the URL. Needs MagicDNS and HTTPS
         certificates on in the tailnet. A Service with other ports too
         keeps the plain companion (reported).
+    :param in_cluster: (0.108.0) Pods of the same cluster reach each HTTPS
+        companion by its tailnet name too: the Ingress gets
+        ``tailscale.com/experimental-forward-cluster-traffic-via-ingress``.
+        Needs ``https=True`` and, for the name to resolve, the cluster's
+        :class:`TailnetDns`. A plain companion (not HTTPS) is not reachable
+        this way (reported).
     """
 
     tailnet: bool = False
@@ -84,9 +104,10 @@ class Access:
     proxy_class: str | None = None
     tags: Sequence[str] = ()
     https: bool = False
+    in_cluster: bool = False
 
     def __post_init__(self) -> None:
-        for name in ("tailnet", "https"):
+        for name in ("tailnet", "https", "in_cluster"):
             if not isinstance(getattr(self, name), bool):
                 raise EnvError(
                     "env-config-invalid", f"Access({name}=) is True or False"
@@ -118,6 +139,12 @@ class Access:
             raise EnvError(
                 "env-config-invalid", "Access(proxy_class=) is a ProxyClass name"
             )
+        if self.in_cluster and not self.https:
+            raise EnvError(
+                "env-config-invalid",
+                "Access(in_cluster=True) needs https=True: the operator forwards "
+                "cluster traffic through its Ingress proxies only",
+            )
 
     def host(self, env: str, service: str, namespace: str) -> str:
         """The tailnet machine name of ``service`` (at most 63 characters)."""
@@ -126,7 +153,7 @@ class Access:
         return name[:63].rstrip("-") or "service"
 
     def describe(self) -> dict[str, Any]:
-        return {
+        body: dict[str, Any] = {
             "tailnet": self.tailnet,
             "services": list(self.services),
             "hostname": self.hostname,
@@ -135,6 +162,102 @@ class Access:
             "tags": list(self.tags),
             "https": self.https,
         }
+        if self.in_cluster:  # 0.108.0; absent when off: same hashes
+            body["in_cluster"] = True
+        return body
+
+
+_DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?\.)*"
+                     r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")  # fmt: skip
+#: The key of the CoreDNS stub in ``TailnetDns.coredns_config``.
+COREDNS_KEY = "piceli-tailnet.server"
+
+
+@dataclass(frozen=True)
+class TailnetDns:
+    """Tailnet names resolve inside the cluster (0.108.0).
+
+    ``Cluster(tailnet_dns=TailnetDns("10.43.0.53"))``: ``piceli cluster
+    init`` installs the Tailscale operator's nameserver (a ``DNSConfig``
+    named ``piceli-tailnet``, its Service at ``nameserver_ip``) and adds a
+    CoreDNS server block that forwards ``domain`` to it, as the key
+    ``piceli-tailnet.server`` of the ConfigMap ``coredns_config`` (merged:
+    the ConfigMap's other keys stay). The nameserver answers the names of
+    the operator's egress Services and of the Ingresses marked
+    ``Access(in_cluster=True)``.
+
+    The cluster's CoreDNS must import that ConfigMap's ``*.server`` keys:
+    k3s does (``coredns-custom`` in ``kube-system``); another distribution
+    names its own ConfigMap or needs the import added by its owner. The
+    operator allows one ``DNSConfig`` per cluster.
+
+    :param nameserver_ip: A free ClusterIP of the cluster's Service range
+        (k3s: ``10.43.0.0/16``) for the nameserver; fixed, so the stub can
+        name it before the nameserver exists.
+    :param domain: The zone forwarded to it (``ts.net``, or your tailnet's
+        ``TAILNET.ts.net`` to keep other ``ts.net`` names on the default
+        resolver).
+    :param coredns_config: The ConfigMap CoreDNS imports server blocks from.
+    :param coredns_namespace: Its namespace.
+    """
+
+    nameserver_ip: str
+    domain: str = "ts.net"
+    coredns_config: str = "coredns-custom"
+    coredns_namespace: str = "kube-system"
+
+    def __post_init__(self) -> None:
+        if _address(str(self.nameserver_ip)) is None:
+            raise EnvError(
+                "env-config-invalid",
+                "TailnetDns(nameserver_ip=) is an IP address of the Service range",
+            )
+        if not isinstance(self.domain, str) or not _DOMAIN.fullmatch(self.domain):
+            raise EnvError("env-config-invalid", "TailnetDns(domain=) is a DNS name")
+        for name in ("coredns_config", "coredns_namespace"):
+            if not _LABEL.fullmatch(str(getattr(self, name))):
+                raise EnvError(
+                    "env-config-invalid", f"TailnetDns({name}=) is a Kubernetes name"
+                )
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "nameserver_ip": self.nameserver_ip,
+            "domain": self.domain,
+            "coredns_config": self.coredns_config,
+            "coredns_namespace": self.coredns_namespace,
+        }
+
+    def stub(self) -> str:
+        """The CoreDNS server block that forwards ``domain`` to the nameserver."""
+        return (
+            f"{self.domain}:53 {{\n"
+            "    errors\n"
+            "    cache 30\n"
+            f"    forward . {self.nameserver_ip}\n"
+            "}\n"
+        )
+
+    def objects(self) -> list[dict[str, Any]]:
+        """The ``DNSConfig`` and the CoreDNS stub ConfigMap, in apply order."""
+        labels = {"app.kubernetes.io/managed-by": "piceli"}
+        return [
+            {
+                "apiVersion": "tailscale.com/v1alpha1",
+                "kind": "DNSConfig",
+                "metadata": {"name": "piceli-tailnet", "labels": dict(labels)},
+                "spec": {"nameserver": {"service": {"clusterIP": self.nameserver_ip}}},
+            },
+            {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {
+                    "name": self.coredns_config,
+                    "namespace": self.coredns_namespace,
+                },
+                "data": {COREDNS_KEY: self.stub()},
+            },
+        ]
 
 
 # ------------------------------------------------------------ what is exposed
@@ -402,7 +525,7 @@ def tailnet_plan(
                         namespace,
                         name,
                         access,
-                        {},
+                        {FORWARD_CLUSTER: "true"} if access.in_cluster else {},
                     ),
                     "spec": {
                         "ingressClassName": "tailscale",
@@ -426,6 +549,15 @@ def tailnet_plan(
             )
         if served:
             continue
+        if access.in_cluster:  # 0.108.0
+            plan.notes.append(
+                _skipped(
+                    name,
+                    "in-cluster-https-only",
+                    "a plain companion is not reachable by its tailnet name "
+                    "from the cluster; only an HTTPS companion is",
+                )
+            )
         plan.objects.append(
             {
                 "apiVersion": "v1",

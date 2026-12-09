@@ -4,6 +4,22 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.108.0
+
+- **A tailnet name from inside the cluster.** A pod could not resolve
+  `*.ts.net`, so an app given its own tailnet URL failed with `Name or
+  service not known`. `Access(in_cluster=True)` (with `https=True`) marks
+  each HTTPS companion with the operator's
+  `tailscale.com/experimental-forward-cluster-traffic-via-ingress`
+  annotation, so its proxy takes cluster traffic too.
+  `Cluster(tailnet_dns=TailnetDns("10.43.0.53"))` makes `piceli cluster
+  init` install the operator's nameserver (a `DNSConfig` with that fixed
+  ClusterIP) and a CoreDNS stub that forwards `ts.net` to it (one key,
+  `piceli-tailnet.server`, merged into `kube-system/coredns-custom`, which
+  k3s's CoreDNS imports). A pod in any namespace then reaches
+  `https://NAME.TAILNET.ts.net/` with the tailnet certificate. Both are off
+  by default; nothing changes without them ({doc}`access`).
+
 ## Version 0.107.0
 
 - **Allowed values for a chart value.** A setting and a `HelmValue` may

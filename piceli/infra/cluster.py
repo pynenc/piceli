@@ -231,6 +231,11 @@ def check_cluster(cluster: Cluster) -> None:
 
         if not isinstance(cluster.access, Access):
             raise _invalid("Cluster(access=) must be Access(...)")
+    if cluster.tailnet_dns is not None:  # 0.108.0
+        from piceli.envs.access import TailnetDns
+
+        if not isinstance(cluster.tailnet_dns, TailnetDns):
+            raise _invalid("Cluster(tailnet_dns=) must be TailnetDns(...)")
     if cluster.dev is not None:
         from piceli.dev.model import DevBuilds
 
@@ -335,6 +340,8 @@ def describe(cluster: Cluster) -> dict[str, Any]:
         body["dev"] = cluster.dev.describe()
     if cluster.access is not None:  # 0.19.0; absent when off: same hashes
         body["access"] = cluster.access.describe()
+    if cluster.tailnet_dns is not None:  # 0.108.0; absent when off: same hashes
+        body["tailnet_dns"] = cluster.tailnet_dns.describe()
     if cluster.ui is not None:
         body["ui"] = {
             "access": cluster.ui.access,

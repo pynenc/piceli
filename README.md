@@ -66,17 +66,13 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.107
+## What's new in 0.108
 
-- **Allowed values for a chart value.** `HelmChart(allowed={"mode": ["every",
-  "labelled", "off"]})` for a setting and `HelmValue(allowed=[...])` for a
-  value put `"enum"` in `values.schema.json`: `helm install --set mode=labeled`
-  fails on the schema and names the value. `values.yaml` and the README list
-  the values; the default must be one of them.
-- **Objects that render when a value is set.** `HelmChart(setting_objects=
-  {"environment": [config]})` for a setting and `HelmValue(objects=[...])`
-  for a string or list value render those objects only when the value is
-  not empty (`{{- if .Values.environment }}`).
+- **A tailnet name from inside the cluster.** `Access(in_cluster=True)` and
+  `Cluster(tailnet_dns=TailnetDns("10.43.0.53"))`: pods of the cluster reach
+  a service by its tailnet URL (`https://NAME.TAILNET.ts.net/`), through the
+  Tailscale operator's nameserver and a CoreDNS stub that `piceli cluster
+  init` installs.
 
 ## Web UI
 

@@ -638,8 +638,11 @@ _PLURALS = {
     "RoleBinding": "rolebindings",
     "ClusterRole": "clusterroles",
     "ClusterRoleBinding": "clusterrolebindings",
+    "DNSConfig": "dnsconfigs",  # 0.108.0: Tailscale operator
 }
-CLUSTER_KINDS = frozenset({"Namespace", "ClusterRole", "ClusterRoleBinding"})
+CLUSTER_KINDS = frozenset(
+    {"Namespace", "ClusterRole", "ClusterRoleBinding", "DNSConfig"}
+)
 
 
 def object_path(manifest: Mapping[str, Any], *, collection: bool = False) -> str:
