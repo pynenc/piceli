@@ -4893,6 +4893,7 @@
     "scheduling",
     "secret_values",
     "setting_keys",
+    "setting_objects",
     "settings",
     "storage_env",
     "storage_probe",
@@ -4911,6 +4912,7 @@
     "requires",
     "retired",
     "scheduling",
+    "setting_objects",
     "settings",
     "storage_env",
     "storage_probe",
@@ -5000,6 +5002,8 @@
     "allowed",
     "default",
     "description",
+    "keys",
+    "objects",
     "resolved",
     "targets"
    ],
@@ -5007,9 +5011,11 @@
     "allowed",
     "default",
     "description",
+    "objects",
     "targets"
    ],
    "methods": {
+    "keys": [],
     "resolved": []
    }
   },

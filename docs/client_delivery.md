@@ -619,6 +619,44 @@ value's line. The default render is the same as without `allowed`.
   setting starts empty, so its default is not checked: Helm's schema error
   names it until the client sets one of the values.
 
+### Objects that render when a value is set (0.107.0)
+
+Some objects only make sense once the client sets a value: a ConfigMap
+that stamps an environment name, a policy for a list of namespaces. A
+`HelmOptional` would ask the client the same thing twice (a boolean and the
+value), so the value itself can gate them:
+
+```python
+chart = HelmChart(
+    pipeline,
+    settings={"environment": config.key("environment")},  # default ""
+    setting_objects={"environment": [environment_config]},  # a setting
+    values={
+        "audit.sinks": HelmValue(
+            "Where audit records go (empty: no audit)",
+            default=[],
+            objects=[audit_config],  # a value: its own keyword; no targets
+        ),
+    },
+)
+```
+
+Each object renders under `{{- if .Values.environment }}`: only when the
+value is not empty (Go's truth, so `false` and `0` are not set either, and
+a value the stored values of an older release lack is not set). The
+value's targets are written as always. `values.yaml` and the chart's README
+name the objects on the value's line.
+
+- The objects are part of the app: the safety gate checks them, as those of
+  a `HelmOptional`. Another value may patch them (0.106.0).
+- `HelmValue(objects=...)` is for a string or list value. With objects it
+  needs no targets; its default (when not given) is then `""`.
+- Refused when the chart is built (`bundle-invalid`): objects for another
+  type of value, a name in `setting_objects` that is not a setting, an empty
+  list, an object the render lacks or that is optional under two values,
+  and a `HelmValue` with neither targets nor objects. A `HelmOptional`'s
+  `when=` names boolean values only, not these.
+
 ### An install note for an optional value (0.95.0)
 
 `HelmOptional(note=...)` adds one line to the install notes (`NOTES.txt`),

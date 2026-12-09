@@ -73,6 +73,10 @@ objects).
   value put `"enum"` in `values.schema.json`: `helm install --set mode=labeled`
   fails on the schema and names the value. `values.yaml` and the README list
   the values; the default must be one of them.
+- **Objects that render when a value is set.** `HelmChart(setting_objects=
+  {"environment": [config]})` for a setting and `HelmValue(objects=[...])`
+  for a string or list value render those objects only when the value is
+  not empty (`{{- if .Values.environment }}`).
 
 ## Web UI
 

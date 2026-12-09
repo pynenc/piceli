@@ -77,6 +77,11 @@ kustomize base and ``prepare.sh``:
   client may set: the schema carries ``"enum"``, so ``helm install --set
   mode=typo`` fails naming the value, and ``values.yaml`` and the README list
   them. The default must be one of them.
+- **Objects of a set value** (0.107.0). ``HelmValue(objects=[...])`` for a
+  string or list value, and ``HelmChart(setting_objects={"environment":
+  [...]})`` for a setting, render those objects only when the value is set
+  (not empty: ``{{- if .Values.environment }}``); a ``HelmValue`` with
+  objects needs no targets.
 - **Rolling** (0.99.2). A workload's ``configmaps-digest`` hashes only the
   values its own ConfigMaps read, and its ``secrets-digest`` only the
   values of the Secrets it reads, made once per render: a value change
@@ -350,6 +355,15 @@ class HelmValue:
     repeats, holds only that type (strings for a string value) and includes
     the default, or the build is refused (``bundle-invalid``).
 
+    ``objects`` (0.107.0) names objects rendered only when the value is set:
+    a string or list value that is not empty (Go's truth, ``{{- if
+    .Values.environment }}``; a value the stored values lack is not set).
+    The objects are part of the app, so the safety gate checks them, as
+    those of a :class:`HelmOptional`. With ``objects``, ``targets`` may be
+    empty (then ``default``, when ``None``, is ``""``). An object is
+    optional under one value only, and the value cannot be named in another
+    value's ``when``. Another value may patch the objects (0.106.0).
+
     Example::
 
         HelmValue("Namespaces whose pods may send", targets=[(
@@ -358,16 +372,29 @@ class HelmValue:
     """
 
     description: str
-    targets: Sequence[tuple[Any, str]]
+    targets: Sequence[tuple[Any, str]] = ()
     default: Any = None
     allowed: Sequence[Any] | None = None
+    objects: Sequence[Any] = ()
 
     def resolved(self) -> list[tuple[str, list[str]]]:
         """``("Kind/name", pointer parts)`` of each target."""
         result = [(_object_key(item), _pointer(path)) for item, path in self.targets]
-        if not result or any(not parts for _key, parts in result):
-            raise ValueError("a value names at least one object and a non-empty path")
+        if (not result and not self.objects) or any(
+            not parts for _key, parts in result
+        ):
+            raise ValueError(
+                "a value names at least one target with a non-empty path, "
+                "or objects it renders when set"
+            )
         return result
+
+    def keys(self) -> list[str]:
+        """0.107.0: the objects rendered when set, as ``"Kind/name"``."""
+        keys = [_object_key(item) for item in self.objects]
+        if len(set(keys)) != len(keys):
+            raise ValueError("objects names an object twice")
+        return keys
 
 
 @dataclass(frozen=True)
@@ -475,6 +502,13 @@ class HelmChart:
         and the README list them. The ConfigMap's value (the default) must be
         one of them, unless the setting is required. For a
         :class:`HelmValue` use its own ``allowed=``.
+    :param setting_objects: 0.107.0: setting name → objects (declared
+        objects or ``"Kind/name"``) rendered only when the setting is set
+        (not empty; Go's truth, so ``false`` and ``0`` are not set either):
+        ``{"environment": [environment_config]}``. The safety gate checks
+        them as those of a :class:`HelmOptional`; an object is optional
+        under one value only. For a :class:`HelmValue` use its own
+        ``objects=``.
     """
 
     target: Any
@@ -493,6 +527,7 @@ class HelmChart:
     scheduling: bool | Sequence[str] = False
     priority_class: HelmPriorityClass | None = None
     allowed: Mapping[str, Sequence[Any]] = field(default_factory=dict)
+    setting_objects: Mapping[str, Sequence[Any]] = field(default_factory=dict)
 
     def requirements(self) -> dict[str, tuple[str, ...]]:
         """0.95.0: value name → the values it needs (checked for shape).
@@ -804,6 +839,8 @@ def _value_default(
 ) -> Any:
     """``item.default``, or the rendered value at its first target (as JSON)."""
     default = item.default
+    if default is None and not targets:
+        return ""  # 0.107.0: a value with objects only
     if default is None:
         key, pointer = targets[0]
         default = _walk(copy.deepcopy(dict(by_key[key].manifest)), pointer)
@@ -1737,6 +1774,8 @@ class HelmBundle:
     priority_created: str = ""
     #: 0.107.0: value name → the values it accepts (the schema's ``enum``).
     allowed: tuple[tuple[str, tuple[Any, ...]], ...] = ()
+    #: 0.107.0: value or setting name → the objects it renders when set.
+    set_objects: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -1802,6 +1841,10 @@ class HelmBundle:
             }
         if self.allowed:
             result["allowed"] = {name: list(items) for name, items in self.allowed}
+        if self.set_objects:
+            result["set_objects"] = {
+                name: list(keys) for name, keys in self.set_objects
+            }
         if self.existing_secret_values:
             result["existing_secrets"] = {
                 name: {"secrets": list(secrets), "keys": list(keys)}
@@ -2139,8 +2182,44 @@ def build_helm(
         raise BundleError("bundle-invalid", str(error)) from None
     _check_dependencies(when, requires, defaults)
 
+    # 0.107.0: values whose objects render when the value is set.
+    set_values: dict[str, list[str]] = {}
+    for name, (_parts, item, targets) in placed_values.items():
+        if not item.objects:
+            continue
+        default = _value_default(item, targets, by_key)
+        if not isinstance(default, (str, list)):
+            raise BundleError(
+                "bundle-invalid",
+                f"value {name}: objects is for a string or list value (rendered "
+                f"when not empty), got the default {default!r}",
+            )
+        try:
+            set_values[name] = item.keys()
+        except ValueError as error:
+            raise BundleError("bundle-invalid", f"value {name}: {error}") from None
+    for name, objects in sorted(declared.setting_objects.items()):
+        if name not in settings:
+            raise BundleError(
+                "bundle-invalid",
+                f"setting_objects names {name!r}, which is not a setting (a "
+                f"HelmValue lists its own objects); the settings: {sorted(settings)}",
+            )
+        try:
+            keys = HelmValue("", objects=objects).keys()
+        except ValueError as error:
+            raise BundleError("bundle-invalid", f"setting {name}: {error}") from None
+        if not keys:
+            raise BundleError(
+                "bundle-invalid", f"setting_objects {name!r} names no object"
+            )
+        set_values[name] = keys
+
     def gate(name: str) -> str:
-        """The test of ``name``: its own flag and, with ``when``, every other."""
+        """The test of ``name``: its own flag and, with ``when``, every other;
+        0.107.0: for a value with objects, the value itself (set: not empty)."""
+        if name in set_values:
+            return _value(name)
         flags = [
             _flag(value, defaults[value], on_reuse[value])
             for value in (name, *when.get(name, ()))
@@ -2162,13 +2241,16 @@ def build_helm(
         return f"{text}; {depends[name]}" if name in depends else text
 
     gated: dict[str, str] = {}
-    for name, (_parts, _item, keys) in optional.items():
+    for name, keys, what in (
+        *((name, keys, "optional") for name, (_p, _i, keys) in optional.items()),
+        *((name, keys, "value") for name, keys in set_values.items()),
+    ):
         for key in keys:
             found = by_key.get(key)
             if found is None:
                 raise BundleError(
                     "bundle-invalid",
-                    f"optional {name} names {key}, which the render lacks",
+                    f"{what} {name} names {key}, which the render lacks",
                 )
             if found.file in gated:
                 raise BundleError(
@@ -2348,6 +2430,8 @@ def build_helm(
             schema[name]["enum"] = list(items)
             allowed_of[name] = items
             listing = f" (one of: {_listed(items)})"
+        if name in set_values:  # 0.107.0
+            listing += f" (set installs {', '.join(set_values[name])})"
         comments.append(
             f"# {name}: {text}{listing}" + (" (required)" if name in required else "")
         )
@@ -2406,7 +2490,12 @@ def build_helm(
             allowed_of[name] = items
             listing = f" (one of: {_listed(items)})"
         put(parts, default, node)
-        comments.append(f"# {name}: {node['description']}{listing}")
+        installs = (
+            f" (set installs {', '.join(set_values[name])})"
+            if name in set_values
+            else ""
+        )
+        comments.append(f"# {name}: {node['description']}{listing}{installs}")
     for name, (parts, secrets) in sorted(secret_values.items()):
         text = descriptions.get(name) or _existing_text(
             secrets, secret_value_keys[name]
@@ -2635,6 +2724,9 @@ def build_helm(
         prioritized=tuple(sorted(priority.workloads or ())) if priority else (),
         priority_created=priority.created if priority else "",
         allowed=tuple(sorted(allowed_of.items())),
+        set_objects=tuple(
+            (name, tuple(keys)) for name, keys in sorted(set_values.items())
+        ),
     )
     files["Chart.yaml"] = yaml.safe_dump(chart.metadata(), sort_keys=True).encode()
     files["templates/NOTES.txt"] = _notes(chart).encode()
@@ -3000,6 +3092,12 @@ def _one_of(chart: HelmBundle, name: str) -> str:
     return "; one of " + ", ".join(f"`{_text(item)}`" for item in items)
 
 
+def _installs(chart: HelmBundle, name: str) -> str:
+    """0.107.0: the README's note of the objects a set value renders."""
+    keys = dict(chart.set_objects).get(name)
+    return f"; set (not empty) installs {', '.join(keys)}" if keys else ""
+
+
 def _readme(
     chart: HelmBundle,
     descriptions: Mapping[str, str],
@@ -3041,7 +3139,9 @@ def _readme(
         config, key = chart.settings[name]
         text = descriptions.get(name) or f"ConfigMap {config}, key {key}"
         flag = " (required)" if name in chart.required else ""
-        lines.append(f"- `{name}`{flag}: {text}{_one_of(chart, name)}")
+        lines.append(
+            f"- `{name}`{flag}: {text}{_one_of(chart, name)}{_installs(chart, name)}"
+        )
     for name in sorted(chart.inputs.values()):
         text = descriptions.get(name) or "a secret input"
         if name in chart.optional_inputs:
@@ -3072,7 +3172,9 @@ def _readme(
         lines.append(f"- `{name}` (true or false): {text}; {effect}{note}")
     for name, value in sorted((placed or {}).items()):
         text = descriptions.get(name) or value.description
-        lines.append(f"- `{name}`: {text}{_one_of(chart, name)}")
+        lines.append(
+            f"- `{name}`: {text}{_one_of(chart, name)}{_installs(chart, name)}"
+        )
     if chart.existing_secret_keys:
         keys = ", ".join(f"`{key}`" for key in chart.existing_secret_keys)
         lines.append(

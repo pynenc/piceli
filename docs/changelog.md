@@ -21,6 +21,19 @@ For detailed information on each version, please visit the [Piceli GitHub Releas
   a value of another type than the setting's (strings for a string value),
   an array or object value, and `allowed` for a name that is not a setting
   ({doc}`client_delivery`).
+- **Objects that render when a value is set.** A string setting or value
+  can now add objects of its own, like a `HelmOptional` but gated on the
+  value itself: `HelmChart(setting_objects={"environment": [config]})` for a
+  setting, `HelmValue(..., objects=[...])` for a string or list value. The
+  objects render under `{{- if .Values.environment }}`, so only when the
+  value is not empty; the safety gate checks them like any object of the
+  app, and another value may patch them. A `HelmValue` with objects needs
+  no targets (its default is then `""`). `values.yaml` and the README name
+  the objects on the value's line. Refused (`bundle-invalid`): objects for
+  an integer, number, boolean or object value, a name in `setting_objects`
+  that is not a setting, an object the render lacks or that is optional
+  under two values, and a `HelmValue` with neither targets nor objects
+  ({doc}`client_delivery`).
 
 ## Version 0.106.0
 
