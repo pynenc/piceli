@@ -66,13 +66,13 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.108
+## What's new in 0.109
 
-- **A tailnet name from inside the cluster.** `Access(in_cluster=True)` and
-  `Cluster(tailnet_dns=TailnetDns("10.43.0.53"))`: pods of the cluster reach
-  a service by its tailnet URL (`https://NAME.TAILNET.ts.net/`), through the
-  Tailscale operator's nameserver and a CoreDNS stub that `piceli cluster
-  init` installs.
+- **Secrets you provide.** `Provided(...)` declares a token only a person
+  has; `piceli secrets provide` writes it as a sops file from public keys,
+  `secrets status` shows it, and `secrets rewrap` adds a new host or
+  cluster without anyone typing the value again. The GitOps controller now
+  has `sops` and an age key of its own, so the file resolves in the cluster.
 
 ## Web UI
 

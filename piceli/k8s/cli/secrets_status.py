@@ -8,9 +8,13 @@
   module that does not load or declares nothing.
 - ``secrets setup MODULE[:ATTR] [--yes] [--json]`` walks the missing ones
   in order: provider credentials (asked for part by part), the keys Piceli
-  generates (printing only their public halves), the user data (offered,
+  generates (printing only their public halves), the secrets the owner
+  provides as sops files (0.109.0: ``provided``; written after a ``[y/N]``,
+  or re-wrapped for a new consumer without asking), the user data (offered,
   skipped by default), the S3 pairs (``infra apply`` makes them), and a
   backup. It never replaces a stored key without a typed confirmation.
+- ``secrets provide`` and ``secrets rewrap`` (0.109.0) live in
+  :mod:`piceli.k8s.cli.secrets_provided` and are registered here.
 
 Values are never printed. Machine output goes to stdout (one object, or
 JSON lines with ``setup --json``); human text to stderr. Importing this
@@ -36,8 +40,8 @@ RefArgument = Annotated[
     str,
     typer.Argument(
         help="MODULE (or file.py), or MODULE:ATTR for one declaration: an "
-        "Infrastructure, Bucket, NixCache, NixHost, NixRelease, DevBuilds, or a "
-        "composition",
+        "Infrastructure, Bucket, NixCache, NixHost, NixRelease, DevBuilds, "
+        "Provided, or a composition",
         show_default=False,
     ),
 ]
@@ -53,6 +57,7 @@ _TITLES = {
     "provider": "1. Provider credentials: only you have them",
     "profile": "1. Cluster profiles: kubeconfig files only you have",
     "generated": "2. Keys Piceli generates",
+    "provided": "2. Secrets you provide: sops files encrypted to their consumers",
     "user-data": "3. User data: needed only when infra apply creates the server",
     "s3": "4. S3 key pairs",
     "git": "4. Git credentials of private flake inputs (0.26.0)",
@@ -75,7 +80,7 @@ def _document(ref: str) -> dict[str, Any]:
         reject(
             "secrets-nothing-declared",
             f"{ref} declares no Infrastructure, Bucket, NixCache, NixHost, "
-            "NixRelease, DevBuilds or Cluster",
+            "NixRelease, DevBuilds, Provided or Cluster",
         )
 
 
@@ -85,10 +90,13 @@ def secrets_status(ref: RefArgument, as_json: JsonOption = False) -> None:
     For each secret: present, missing, incomplete (a credential that lacks a
     part) or damaged; who creates it (infra-apply: piceli infra apply;
     piceli: --generate; owner: --prompt, only you have it); the exact next
-    command; what it is for and where else it must live. Then the backup's
-    state and warnings. Never prints a value. Exit 0: every secret stored
-    and complete; 1: something missing, incomplete or damaged, or a signing
-    key whose public key still has to go into NixCache(public_key=) (copy).
+    command; what it is for and where else it must live. A Provided secret
+    (a sops file) is present, missing, incomplete (a key not in the file),
+    rewrap (a consumer not in the file: piceli secrets rewrap) or damaged.
+    Then the backup's state and warnings. Never prints a value. Exit 0:
+    every secret stored and complete; 1: something missing, incomplete,
+    damaged or to re-wrap, or a signing key whose public key still has to
+    go into NixCache(public_key=) (copy).
     """
     from piceli.infra.machines.secrets_status import table
 
@@ -133,10 +141,14 @@ def _piped_parts(shape: Any) -> dict[str, str] | None:
 class _Walk:
     """One run of ``setup``: the results, and whether prompts still read."""
 
-    def __init__(self, *, yes: bool, as_json: bool, interactive: bool) -> None:
+    def __init__(
+        self, *, yes: bool, as_json: bool, interactive: bool, ref: str = ""
+    ) -> None:
         self.yes = yes
         self.as_json = as_json
         self.interactive = interactive
+        #: The ``MODULE[:ATTR]`` walked (0.109.0: provided secrets load it).
+        self.ref = ref
         self.reading = True
         self.step = 0
         self.results: list[dict[str, Any]] = []
@@ -309,6 +321,13 @@ def _generate(walk: _Walk, item: Item, key_names: Mapping[str, list[str]]) -> No
     elif secret.kind == "nix-signing-key":
         say(f"  public key: {public}")
         say("  put it in NixCache(public_key=...) in your declaration")
+    elif secret.name.endswith("-gitops-age"):
+        # 0.109.0: a cluster controller's identity for provided secrets.
+        say(f"  public key: {public}")
+        say(
+            "  provided secrets get it with piceli secrets rewrap (setup does it "
+            "below); piceli gitops enable puts the identity in the cluster"
+        )
     else:
         say(f"  public key: {public}")
         say("  add it to .sops.yaml (the key your host's secrets are encrypted to)")
@@ -347,7 +366,93 @@ def _user_data(walk: _Walk, item: Item) -> None:
     walk.result(item, "stored", digest=digest, bytes=size)
 
 
+def _provided(walk: _Walk, item: Item) -> None:
+    """0.109.0: a provided secret, checked again (setup may have just
+    generated an identity it is encrypted to): re-wrapped for a new
+    consumer without asking (only public material is added), written after
+    a [y/N] on a terminal, or from piped values."""
+    import os
+
+    from piceli.infra.machines.model import InfraError
+    from piceli.infra.machines.provided import (
+        audience,
+        check,
+        rewrap_local,
+        waiting_note,
+        write,
+    )
+    from piceli.infra.machines.sops_files import SopsFileError
+    from piceli.k8s.cli.host import _is_ref
+    from piceli.k8s.cli.secrets_provided import (
+        find_provided,
+        read_values,
+        written_line,
+    )
+
+    module = walk.ref.rpartition(":")[0] if _is_ref(walk.ref) else walk.ref
+    provided = find_provided(walk.ref, item.secret.name)
+    name = provided.name
+    found = check(provided)
+    provide = f"piceli secrets provide {module} {name}"
+    if found.state == "present":
+        say(f"  present: {name} ({provided.file})")
+        walk.result(item, "present")
+        return
+    if found.state == "rewrap":
+        try:
+            added = rewrap_local(provided, os.environ)
+        except SopsFileError as error:
+            later = f"piceli secrets rewrap {module} {name} --via HOST"
+            say(f"  not re-wrapped {provided.file}: {error} [{error.code}]; "
+                f"next: {later}")  # fmt: skip
+            walk.result(item, "failed", reason=error.code, next=later)
+            return
+        say(f"  re-wrapped {provided.file}: added {audience(added)}; the values "
+            "did not change")  # fmt: skip
+        walk.result(item, "rewrapped", added=[c.label for c in added])
+        return
+    say(f"  {name}: {item.secret.purpose}; {item.secret.where}"
+        + (f" [{found.detail}]" if found.detail else ""))  # fmt: skip
+    if found.waiting:
+        say(f"  later: {waiting_note(found.waiting)}; then {provide}")
+        walk.result(item, "later", next=provide, why="recipient-unknown")
+        return
+    if not walk.reading:
+        say(f"  skipped {name}: an earlier answer was refused; run {provide}")
+        walk.result(item, "skipped", next=provide, why="earlier-refusal")
+        return
+    if walk.interactive and not walk.confirm(
+        f"  Write {provided.file} now? You type {', '.join(provided.keys)}, not echoed",
+        default=False,
+    ):
+        say(f"  later: {provide}")
+        walk.result(item, "skipped", next=provide, why="declined")
+        return
+    try:
+        values = read_values(provided, interactive=walk.interactive)
+        if values is None:
+            walk.reading = False
+            say(f"  skipped {name}: no input; run {provide}")
+            walk.result(item, "skipped", next=provide, why="no-input")
+            return
+        try:
+            done = write(provided, values)
+        finally:
+            del values
+    except (InfraError, SopsFileError) as error:
+        if not walk.interactive:
+            walk.reading = False
+        say(f"  not written: {error} [{error.code}]")
+        walk.result(item, "failed", reason=error.code, next=provide)
+        return
+    say(f"  {written_line(done)}")
+    walk.result(item, "stored", file=done["file"], keys=done["keys"])
+
+
 def _step(walk: _Walk, item: Item, key_names: Mapping[str, list[str]]) -> None:
+    if item.group == "provided":
+        _provided(walk, item)
+        return
     if item.group == "git" and item.state != "present":
         # A token needs its host (--host), a deploy key its file: the owner
         # runs the next command here or on the build host.
@@ -491,6 +596,10 @@ def secrets_setup(
        generated here, printing only the public halves to copy into the
        declaration or .sops.yaml; a damaged key is replaced only when you
        confirm it on a terminal;
+       then the secrets you provide (Provided, sops files): a new consumer
+       is added without asking (piceli secrets rewrap); a missing file is
+       offered [y/N] on a terminal, its values typed hidden (piped: one
+       value per line, after the provider parts);
     3. user data: offered on a terminal, skipped by default (store a
        short-lived key right before infra apply);
     4. S3 key pairs: infra apply makes them; a pair you made by hand
@@ -507,7 +616,7 @@ def secrets_setup(
 
     document = _document(ref)
     names = _key_names(ref)
-    walk = _Walk(yes=yes, as_json=as_json, interactive=_interactive())
+    walk = _Walk(yes=yes, as_json=as_json, interactive=_interactive(), ref=ref)
     group = None
     for item in ordered(items_of(document)):
         if item.group != group:
@@ -527,7 +636,7 @@ def secrets_setup(
     remaining = [
         {"name": r["name"], "kind": r["kind"], "state": r["state"], "next": r["next"]}
         for r in after["secrets"]
-        if r["state"] in ("missing", "incomplete", "damaged")
+        if r["state"] in ("missing", "incomplete", "damaged", "rewrap")
         and not _deferred(r)
         # Generated just now: the declaration names another key until the
         # owner copies the new public key into it.
@@ -558,5 +667,8 @@ def secrets_setup(
 
 
 def register(secrets_app: typer.Typer) -> None:
+    from piceli.k8s.cli.secrets_provided import register as register_provided
+
     secrets_app.command("status")(secrets_status)
     secrets_app.command("setup")(secrets_setup)
+    register_provided(secrets_app)

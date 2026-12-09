@@ -927,6 +927,14 @@ CASES: dict[str, tuple[Argv, str]] = {
         lambda p: ["secrets", "setup", "no_such_module"],
         "infra-not-found",
     ),
+    "secrets provide": (
+        lambda p: ["secrets", "provide", "no_such_module", "mail"],
+        "infra-not-found",
+    ),
+    "secrets rewrap": (
+        lambda p: ["secrets", "rewrap", "no_such_module"],
+        "infra-not-found",
+    ),
     "secrets restore": (
         lambda p: ["secrets", "restore", str(p / "missing.age")],
         "secrets-restore-archive-invalid",

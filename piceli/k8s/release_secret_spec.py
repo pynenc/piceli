@@ -308,9 +308,10 @@ class SopsSecretSpec(_Strict):
     (``"db.password"``, or ``["db", "password.v2"]`` when a segment has a
     dot); ``format = "binary"`` takes the whole decrypted file and needs no
     key. ``sops`` is a bare name looked up in ``PATH`` or an absolute path;
-    ``sops_sha256`` pins its content. The process gets ``PATH``, ``HOME`` and
-    only the variables named in ``pass_env`` (for example
-    ``SOPS_AGE_KEY_FILE``), no stdin, and ``timeout_seconds``.
+    ``sops_sha256`` pins its content. The process gets ``PATH``, ``HOME``,
+    ``SOPS_AGE_KEY_FILE`` (0.109.0, when set) and only the variables named in
+    ``pass_env`` (for example ``GNUPGHOME``), no stdin, and
+    ``timeout_seconds``.
     """
 
     type: Literal["sops"]

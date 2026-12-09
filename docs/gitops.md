@@ -268,7 +268,7 @@ wheel; the [release notes](https://github.com/pynenc/piceli/releases) list
 their digests:
 
 - `ghcr.io/pynenc/piceli-controller@sha256:…` for `--image` (Piceli with the
-  `ui` extra, `git`, `openssh-client`; the UI installed in the cluster runs
+  `ui` extra, `git`, `openssh-client`, a pinned `sops` since 0.109.0; the UI installed in the cluster runs
   it too: when a composition's `Cluster` declares a `Ui`, `gitops enable`
   plans the UI's objects with the new image in the same plan, so one
   approval upgrades both, see {doc}`cluster_init`);
@@ -335,6 +335,7 @@ env push`.
 | PersistentVolumeClaim `piceli-gitops-state` (`--storage`, `--storage-class`) | The Git mirror, the last-seen commits and tags, build receipts. |
 | ConfigMap `piceli-gitops-config` | The settings (pipeline, repository, globs, poll, build options); never a credential. |
 | Deployment `piceli-gitops` | One replica, `Recreate`, non-root, read-only root filesystem, no privilege escalation; the credentials Secret mounted read-only. Its pod template carries `piceli.io/config-hash`, so `gitops enable` with changed settings (a new `--builder-image`) restarts the controller. |
+| Secret `piceli-sops-age` (0.109.0, a composition only) | The cluster's age identity for `Sops(...)` sources, from the local credential `<cluster>-gitops-age`; only when that is stored. The Deployment mounts it optional and sets `SOPS_AGE_KEY_FILE`; the plan shows its name, never its value. `disable` removes it. See {ref}`provided-controller`. |
 
 **A new state volume** (0.23.0). The release state of every environment,
 generated secret values included, lives on the state volume. When it starts

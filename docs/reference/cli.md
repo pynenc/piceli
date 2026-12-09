@@ -178,8 +178,10 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli secrets git-ssh-key`](#cli-secrets-git-ssh-key) | Store a read-only deploy key a build host fetches private git+ssh flake inputs with. | none | no |
 | [`piceli secrets git-token`](#cli-secrets-git-token) | Store a Git token a build host fetches private flake inputs with (never printed). | none | no |
 | [`piceli secrets nix-cache`](#cli-secrets-nix-cache) | A Nix binary cache's signing key: generate or import it; print its public key. | none | no |
+| [`piceli secrets provide`](#cli-secrets-provide) | Type a provided secret's values and write its sops file, encrypted to its consumers. | none | no |
 | [`piceli secrets provider`](#cli-secrets-provider) | Store a provider's API credential, part by part (never printed). | none | no |
 | [`piceli secrets restore`](#cli-secrets-restore) | Restore the secret store from an encrypted backup (plans first when not empty). | none | yes |
+| [`piceli secrets rewrap`](#cli-secrets-rewrap) | Add a new consumer's recipient to provided secrets' sops files; nobody types a value. | none | no |
 | [`piceli secrets s3`](#cli-secrets-s3) | Store a bucket's S3 access keys, part by part (never printed). | none | no |
 | [`piceli secrets setup`](#cli-secrets-setup) | Walk through the missing secrets of a declaration, in order. | none | no |
 | [`piceli secrets signing-key`](#cli-secrets-signing-key) | A release signing key: generate or import it; print its public key. | none | no |
@@ -4329,6 +4331,29 @@ A Nix binary cache's signing key: generate or import it; print its public key.
 - **Output contract:** conforms
 - **Notes:** 0.24.0. Prints the public key (NAME:base64), never the secret key. Without --generate or --prompt it only reads. Refuses to replace a key without --replace (infra-credential-exists): hosts that trust the old key refuse what a new one signs.
 
+(cli-secrets-provide)=
+### `piceli secrets provide`
+
+Type a provided secret's values and write its sops file, encrypted to its consumers.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `REF` | text | required |  |
+| `NAME` | text | required |  |
+| `--yes` | boolean | `False` | Replace an existing file without asking |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** MODULE[:ATTR] (the Provided NAME), stdin (each value: a hidden prompt, or one line per key), $PICELI_CREDENTIALS_DIR (the consumers' age identities, to derive their public recipients in memory)
+- **Writes:** the Provided's sops file (secrets/NAME.yaml next to the module, written by the sops binary from public keys only)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.109.0. Never prints a value or takes it as an argument (infra-credential-refused) or from the environment. Refuses a Provided the module does not declare (provided-not-found) and a consumer whose age identity is not stored here (provided-recipient-unknown: piceli secrets setup REF generates it), before asking anything. An existing file is replaced after [y/N] on a terminal or with --yes; without a terminal and --yes it is refused (provided-exists). sops errors keep their codes (sops-*). --json prints one object: state written (name, file, keys, consumers, recipients) or kept.
+
 (cli-secrets-provider)=
 ### `piceli secrets provider`
 
@@ -4376,6 +4401,29 @@ Restore the secret store from an encrypted backup (plans first when not empty).
 - **Output contract:** conforms
 - **Notes:** 0.25.0. Decrypts in memory with age (identity file, plugin or passphrase) and refuses an unsafe archive (secrets-restore-archive-invalid). Into an empty store it restores directly; otherwise it prints what it would add, what is identical and what differs, with a digest (exit 3), and writes only with --approve DIGEST. Never prints a value. Exit 1 when age cannot decrypt (secrets-restore-decrypt-failed).
 
+(cli-secrets-rewrap)=
+### `piceli secrets rewrap`
+
+Add a new consumer's recipient to provided secrets' sops files; nobody types a value.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `REF` | text | required |  |
+| `NAME` | text |  |  |
+| `--via` | text |  | Open the file on this NixHost (declared in the module) with its own key, instead of an identity this machine holds |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** MODULE[:ATTR], the Provided sops files, SOPS_AGE_KEY, SOPS_AGE_KEY_FILE, sops' age key file and the age identities of $PICELI_CREDENTIALS_DIR (in memory, to open the data key), --via HOST: the host, over SSH (its agent opens the data key with the host's own key)
+- **Writes:** the sops files' sops.age list (one stanza per new recipient)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.109.0. The values and the sops MAC do not change: only the data key is wrapped for each new recipient. Exit 0: done, or nothing to add; 1: a file is missing, incomplete or damaged (next: piceli secrets provide), or a consumer's identity is not stored here; 2: refused: an unknown Provided (provided-not-found) or HOST (host-not-found), or no identity this machine holds opens a file (sops-rewrap-failed: use --via HOST of a consumer that has it, or SOPS_AGE_KEY_FILE with the owner's key). --json prints one object: state rewrapped or nothing-to-do, and each file's state and the consumers added.
+
 (cli-secrets-s3)=
 ### `piceli secrets s3`
 
@@ -4418,7 +4466,7 @@ Walk through the missing secrets of a declaration, in order.
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.25.0. Provider credentials are asked for part by part (piped: one part per line, in the order status lists them; stdin at its end skips them). Keys Piceli generates (state key, Nix signing key, age identity) are generated after a confirmation on a terminal or with --yes, printing only public halves; a damaged key is replaced only after a confirmation on a terminal, never with --yes. User data is offered on a terminal only (default: later, right before infra apply); S3 pairs are left to infra apply. --json prints one object per step, then a summary. Never prints a value. Exit 0: everything stored but what is left for later on purpose (user data, the pairs infra apply makes); 1: something still missing, incomplete or damaged (a declined generation, a refused part, a profile); 2: a module that does not load or declares nothing.
+- **Notes:** 0.25.0. Provider credentials are asked for part by part (piped: one part per line, in the order status lists them; stdin at its end skips them). Keys Piceli generates (state key, Nix signing key, age identity) are generated after a confirmation on a terminal or with --yes, printing only public halves; a damaged key is replaced only after a confirmation on a terminal, never with --yes. User data is offered on a terminal only (default: later, right before infra apply); S3 pairs are left to infra apply. --json prints one object per step, then a summary. Never prints a value. Exit 0: everything stored but what is left for later on purpose (user data, the pairs infra apply makes); 1: something still missing, incomplete or damaged (a declined generation, a refused part, a profile); 2: a module that does not load or declares nothing. 0.109.0: provided secrets (Provided, sops files) come after the generated keys: one whose file lacks a consumer is re-wrapped without asking (only public material is added); a missing or incomplete one is offered [y/N] on a terminal (values typed hidden) or read from piped stdin, one value per line in key order, after the provider parts.
 
 (cli-secrets-signing-key)=
 ### `piceli secrets signing-key`

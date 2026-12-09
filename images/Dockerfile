@@ -15,21 +15,46 @@
 #
 # Pass `--image REGISTRY/piceli-controller@sha256:…` and `--builder-image
 # REGISTRY/piceli-builder@sha256:…` to `piceli gitops enable`.
+#
+# The controller carries `sops` (0.109.0, pinned by version and sha256) so a
+# composition's `Sops(...)` secret sources decrypt in the cluster, with the
+# age identity `piceli gitops enable` puts in the Secret `piceli-sops-age`.
 
 ARG PYTHON_IMAGE=docker.io/library/python:3.13-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed
 ARG RUST_IMAGE=docker.io/library/rust:1.97.0-slim-bookworm@sha256:6d220bf85c74e842a79da63997af8d2e74455c0b8847d8bb3a5888572334991d
 
 FROM ${RUST_IMAGE} AS rust
 
-# --- controller: piceli (with the UI it serves in the cluster) and git -------
+# --- controller: piceli (with the UI it serves in the cluster), git, sops ---
 FROM ${PYTHON_IMAGE} AS controller
 # Links the GHCR package to the repository (its page, README and access).
 LABEL org.opencontainers.image.source="https://github.com/pynenc/piceli" \
       org.opencontainers.image.description="Piceli GitOps controller and in-cluster UI" \
       org.opencontainers.image.licenses="MIT"
+ARG TARGETARCH
+ARG SOPS_VERSION=3.13.3
+ARG SOPS_SHA256_AMD64=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+ARG SOPS_SHA256_ARM64=53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+# sops (0.109.0): fetched with Python's urllib (no curl in this image),
+# retried, checked against its pinned sha256, installed to /usr/local/bin.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) sum="$SOPS_SHA256_AMD64" ;; \
+      arm64) sum="$SOPS_SHA256_ARM64" ;; \
+      *) echo "no sops for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    url="https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.${TARGETARCH}"; \
+    for attempt in 1 2 3 4 5; do \
+      python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+        "$url" /tmp/sops && break; \
+      [ "$attempt" = 5 ] && exit 1; sleep 3; \
+    done; \
+    echo "$sum  /tmp/sops" | sha256sum -c -; \
+    install -m 0755 /tmp/sops /usr/local/bin/sops; \
+    rm /tmp/sops
 RUN --mount=type=bind,source=dist,target=/tmp/dist \
     set -eu; wheel="$(ls /tmp/dist/piceli-*.whl)"; \
     pip install --no-cache-dir "piceli[ui,telemetry] @ file://${wheel}"

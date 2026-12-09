@@ -227,6 +227,29 @@ def test_sops_reads_one_key_with_a_minimal_environment(tmp_path):
     assert argv[:3] == ["--decrypt", "--output-type", "json"]
 
 
+def test_sops_gets_the_age_key_file_without_pass_env(tmp_path):
+    """0.109.0: the controller's mounted identity reaches sops by default
+    (SOPS_AGE_KEY_FILE names a file); a key in the environment does not."""
+    spec = _sops_spec(tmp_path)
+    assert spec.pass_env == ()
+    sops_file(tmp_path / "app.enc.json", {"db": {"password": SECRET_VALUE}})
+    environ = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path / "home"),
+        "SOPS_AGE_KEY_FILE": str(tmp_path / "keys.txt"),
+        "SOPS_AGE_KEY": "AGE-SECRET-KEY-1NOTAREALKEY",
+    }
+    assert _read(spec, environ=environ) == SECRET_VALUE.encode()
+    seen = json.loads((tmp_path / "app.enc.json.env.json").read_text())
+    assert "SOPS_AGE_KEY_FILE" in seen
+    assert "SOPS_AGE_KEY" not in seen
+    # Unset, it is not invented.
+    del environ["SOPS_AGE_KEY_FILE"]
+    assert _read(spec, environ=environ) == SECRET_VALUE.encode()
+    seen = json.loads((tmp_path / "app.enc.json.env.json").read_text())
+    assert "SOPS_AGE_KEY_FILE" not in seen
+
+
 def test_sops_keys_with_dots_numbers_and_binary_files(tmp_path):
     sops_file(
         tmp_path / "app.enc.json",

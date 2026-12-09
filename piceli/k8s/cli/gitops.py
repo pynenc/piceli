@@ -784,6 +784,10 @@ def _enable_composition(
         ui_objects = [cluster_config(composition.cluster), *ui_objects]
     seen = {_object_key(item) for item in objects}
     objects += [item for item in ui_objects if _object_key(item) not in seen]
+    # 0.109.0: the cluster's age identity, before the Deployment that mounts it.
+    sops_secret, sops_age = sops_age_secret(composition, namespace)
+    if sops_secret is not None:
+        objects = _before_controller(objects, sops_secret)
     command = _command_line(
         "piceli gitops enable", entry, kubeconfig, context, namespace,
         poll=poll, image=image, credentials_secret=credentials_secret,
@@ -808,13 +812,89 @@ def _enable_composition(
             plan,
             approve,
             command,
-            {"controller": config.to_dict(), "ui": ui},
+            {"controller": config.to_dict(), "ui": ui, "sops_age": sops_age},
             wait,
             canary=None
             if canary is None
             else _canary_runner(objects, namespace, canary),
             force=force,
         )
+
+
+def sops_age_secret(
+    composition: Any, namespace: str
+) -> tuple[dict[str, Any] | None, str]:
+    """The Secret ``piceli-sops-age`` with the cluster's age identity (0.109.0).
+
+    The identity is the local credential ``<cluster>-gitops-age`` (``piceli
+    secrets setup`` or ``piceli secrets age NAME --generate``). Returns the
+    Secret (never to print) and ``present``; without the credential, no
+    Secret and ``absent``, with a note when a pipeline of the composition
+    reads a ``Sops(...)`` source.
+    """
+    from piceli.gitops.install import render_sops_age_secret
+    from piceli.infra.machines.credentials import credential_present, load_credential
+    from piceli.infra.machines.model import InfraError
+    from piceli.infra.machines.provided import gitops_age_identity
+
+    cluster = getattr(composition, "cluster", None)
+    if cluster is None:
+        return None, "absent"
+    name = gitops_age_identity(cluster.name)
+    try:
+        if credential_present(name):
+            identity = load_credential(name, "age-identity")
+            return render_sops_age_secret(namespace, identity), "present"
+    except InfraError as error:
+        reject(error.code, str(error))
+    if declares_sops(composition):
+        say(
+            f"note: no {name} identity stored; sops sources will not resolve in "
+            f"the controller (piceli secrets age {name} --generate)"
+        )
+    return None, "absent"
+
+
+def declares_sops(composition: Any) -> bool:
+    """Whether a pipeline of the composition reads a ``Sops(...)`` source.
+
+    Best effort, from the pipelines already imported; a component's own
+    secrets are read by the controller later and are not seen here.
+    """
+    pipelines: list[Any] = []
+    for env in getattr(composition, "environments", ()):
+        pipelines.append(getattr(env, "pipeline", None))
+        pipelines += [
+            getattr(placement, "pipeline", None)
+            for placement in composition.placements_of(env)
+        ]
+    for pipeline in pipelines:
+        for spec in (getattr(pipeline, "secrets", None) or {}).values():
+            kind = (
+                spec.get("type")
+                if isinstance(spec, Mapping)
+                else getattr(spec, "type", None)
+            )
+            if kind == "sops":
+                return True
+    return False
+
+
+def _before_controller(
+    objects: list[dict[str, Any]], item: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """``objects`` with ``item`` just before the controller's Deployment."""
+    from piceli.gitops.install import NAME
+
+    at = next(
+        (
+            index
+            for index, found in enumerate(objects)
+            if found["kind"] == "Deployment" and found["metadata"]["name"] == NAME
+        ),
+        len(objects),
+    )
+    return [*objects[:at], item, *objects[at:]]
 
 
 def _canary_runner(
@@ -1063,6 +1143,7 @@ def controller_refs(namespace: str) -> list[dict[str, Any]]:
         CONFIG_MAP,
         DEPLOYER,
         NAME,
+        SOPS_AGE_SECRET,
         STATE_CLAIM,
     )
 
@@ -1081,6 +1162,9 @@ def controller_refs(namespace: str) -> list[dict[str, Any]]:
         ("v1", "ConfigMap", "piceli-gitops-status", namespace),
         ("v1", "ConfigMap", "piceli-gitops-requests", namespace),
         ("apps/v1", "Deployment", NAME, namespace),
+        # 0.109.0: the cluster's age identity (enable wrote it; the local
+        # credential keeps it, so enable puts it back).
+        ("v1", "Secret", SOPS_AGE_SECRET, namespace),
     ]
     return [
         {

@@ -6,8 +6,10 @@ checking) runs ``cat`` of the status file, so ``piceli host status`` and
 agent once for ``piceli host pin|unpin|rollback``; :func:`age_key_state`,
 :func:`file_state` and :func:`write_age_key` serve ``piceli host secrets``
 (a secret goes on ssh's stdin, never in an argument, and is compared by its
-sha256, never read back). Importing this module is side-effect
-free.
+sha256, never read back). :func:`rewrap` (0.109.0) gives a sops file a new
+age recipient through a host whose key opens it: the stanzas go on the
+agent's stdin and the new ones come back; the data key never leaves the
+host. Importing this module is side-effect free.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,7 @@ __all__ = [
     "matches",
     "outcome",
     "read_status",
+    "rewrap",
     "ssh_argv",
     "ssh_message",
     "write_age_key",
@@ -183,6 +186,56 @@ def control(
             "module with this Piceli and switch once",
         )
     return value
+
+
+#: How long a rewrap on the host may take (pure Python X25519, a few stanzas).
+REWRAP_SECONDS = 120
+
+
+def rewrap(
+    target: SshTarget,
+    stanzas: Sequence[str],
+    recipients: Sequence[str],
+    *,
+    known_hosts: Path | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> list[dict[str, str]]:
+    """``[{"recipient", "enc"}]`` for ``recipients``: ``piceli-host-agent
+    rewrap`` opens the sops data key from one of ``stanzas`` with the host's
+    age key and wraps it for each recipient (``host-rewrap-failed``)."""
+    request = json.dumps({"stanzas": list(stanzas), "recipients": list(recipients)})
+    done = _ssh(
+        target, [AGENT, "rewrap"], known_hosts=known_hosts, runner=runner,
+        timeout=REWRAP_SECONDS, data=request.encode("utf-8"),
+    )  # fmt: skip
+    value: Any = None
+    try:
+        value = json.loads((done.stdout or b"")[:_LIMIT].decode("utf-8", "replace"))
+    except ValueError:
+        value = None
+    if done.returncode == 0 and isinstance(value, dict):
+        entries = value.get("entries")
+        if isinstance(entries, list) and all(
+            isinstance(e, dict)
+            and isinstance(e.get("recipient"), str)
+            and isinstance(e.get("enc"), str)
+            for e in entries
+        ):
+            return [{"recipient": e["recipient"], "enc": e["enc"]} for e in entries]
+    code = value.get("error") if isinstance(value, dict) else None
+    if isinstance(code, str) and re.fullmatch(r"[a-z0-9-]{1,60}", code):
+        reason = {
+            "host-rewrap-failed": "the host's age key opens none of the file's stanzas",
+            "host-age-key-missing": "the host has no readable age key file",
+            "host-rewrap-invalid": "the host refused the request (a stanza or recipient)",
+        }.get(code, code)
+    else:
+        said = ssh_message(done.stderr)
+        reason = (
+            "piceli-host-agent rewrap did not run: render the module with this "
+            "Piceli and switch once" + (f" ({said})" if said else "")
+        )
+    raise HostError("host-rewrap-failed", f"{target.address}: {reason}")
 
 
 def _key_line(identity: str) -> str:

@@ -31,18 +31,26 @@ What the controller is allowed to do (the least it needs):
 The Git credentials stay in the owner's Secret: the Deployment mounts it as
 files; nothing here reads it, and the ConfigMap never holds a credential.
 
+The controller's age identity (0.109.0) is the Secret
+:data:`SOPS_AGE_SECRET`, mounted optional at :data:`SOPS_AGE_DIR` with
+``SOPS_AGE_KEY_FILE`` pointing at it, so a composition's ``Sops(...)``
+secret sources decrypt in the cluster. ``gitops enable`` writes it from the
+local credential ``<cluster>-gitops-age`` (:func:`render_sops_age_secret`);
+a plan hashes and shows only a SHA-256 of its value (:func:`redacted`).
+
 Importing this module is side-effect free.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +69,15 @@ ENV_LABEL = "piceli.io/gitops-env"
 CONFIG_DIR = "/etc/piceli-gitops"
 STATE_DIR = "/var/lib/piceli-gitops"
 CREDENTIALS_DIR = "/var/run/piceli-gitops/git"
+#: 0.109.0: the Secret holding the controller's age identity (``keys.txt``,
+#: what ``age-keygen`` writes), mounted optional: without it the pod starts
+#: and only a ``Sops(...)`` source fails (it cannot decrypt).
+SOPS_AGE_SECRET = "piceli-sops-age"
+SOPS_AGE_KEY = "keys.txt"
+SOPS_AGE_DIR = "/var/run/piceli/sops-age"
+SOPS_AGE_KEY_FILE = f"{SOPS_AGE_DIR}/{SOPS_AGE_KEY}"
+#: The variable sops reads its age identities from (a file, never the key).
+SOPS_AGE_ENV = "SOPS_AGE_KEY_FILE"
 _IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}")
 _QUANTITY = re.compile(r"[0-9]+(?:Ki|Mi|Gi|Ti)")
 _NAME = re.compile(r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?")
@@ -465,6 +482,21 @@ def _render_workload(
             {"name": "git-credentials", "mountPath": CREDENTIALS_DIR, "readOnly": True}
         )
         args += ["--credentials-dir", CREDENTIALS_DIR]
+    # 0.109.0: the cluster's age identity for sops; optional, so a cluster
+    # without one runs as before. The kubelet updates the file in place when
+    # the Secret changes (also when it appears later) and sops reads it on
+    # each run, so a new identity needs no restart.
+    volumes.append(
+        {
+            "name": "sops-age",
+            "secret": {
+                "secretName": SOPS_AGE_SECRET,
+                "defaultMode": 0o400,
+                "optional": True,
+            },
+        }
+    )
+    mounts.append({"name": "sops-age", "mountPath": SOPS_AGE_DIR, "readOnly": True})
     # 0.16 Controller(telemetry=Otlp(...)): the headers and CA Secrets are
     # mounted as files (piceli.gitops.otel reads them); never their values.
     from piceli.gitops.otel import CA_DIR, HEADERS_DIR
@@ -577,6 +609,8 @@ def _render_workload(
                                 {"name": "TMPDIR", "value": "/tmp"},
                                 # 0.15.1: verify the image's files at start.
                                 {"name": SELF_CHECK_ENV, "value": SELF_CHECK_MANIFEST},
+                                # 0.109.0: sops finds the mounted identity.
+                                {"name": SOPS_AGE_ENV, "value": SOPS_AGE_KEY_FILE},
                                 *alarm_env,
                             ],
                             # A crash's last log lines become the container's
@@ -619,6 +653,42 @@ def _render_workload(
         },
         deployment,
     ]
+
+
+def render_sops_age_secret(namespace: str, identity: str) -> dict[str, Any]:
+    """The Secret :data:`SOPS_AGE_SECRET` holding ``identity`` (0.109.0).
+
+    ``identity`` is an age X25519 identity (``AGE-SECRET-KEY-1…``), the
+    local credential ``<cluster>-gitops-age``; ``keys.txt`` holds it on one
+    line. Never print the result: :func:`redacted` is what may be shown.
+    """
+    text = identity.strip() + "\n"
+    return {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": _meta(SOPS_AGE_SECRET, namespace),
+        "type": "Opaque",
+        "data": {SOPS_AGE_KEY: base64.b64encode(text.encode()).decode()},
+    }
+
+
+def redacted(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """``manifest`` with each value of a Secret replaced by its SHA-256 (0.109.0).
+
+    What a plan hashes: a changed value still changes the plan hash, and no
+    plan, hash input or message carries the value itself.
+    """
+    body = dict(manifest)
+    if body.get("kind") != "Secret":
+        return body
+    for field_name in ("data", "stringData"):
+        values = body.get(field_name)
+        if isinstance(values, Mapping):
+            body[field_name] = {
+                key: "sha256:" + hashlib.sha256(str(value).encode()).hexdigest()
+                for key, value in values.items()
+            }
+    return body
 
 
 # ---------------------------------------------------------------- the API
@@ -862,7 +932,8 @@ class ObjectPlan:
     """The plan of one controller object."""
 
     operation: str  # create | apply | replace | no-op | delete | absent
-    manifest: Mapping[str, Any]
+    #: Not in ``repr``: a Secret's manifest holds its value (0.109.0).
+    manifest: Mapping[str, Any] = field(repr=False)
     live_uid: str | None = None
     #: 0.92.0: why the operation is what it is (a ``replace`` says why the
     #: object cannot be changed in place, and what goes with it).
@@ -904,7 +975,8 @@ class InstallPlan:
                 {
                     **item.describe(),
                     "live_uid": item.live_uid,
-                    "manifest": item.manifest,
+                    # 0.109.0: a Secret's values only as their SHA-256.
+                    "manifest": redacted(item.manifest),
                 }
                 for item in self.objects
             ],
