@@ -18,9 +18,11 @@ printed. Errors carry a registered code (``secret-source-*``) and a category,
 never a value, a token, process output or a server message.
 
 * ``sops``: the ``sops`` binary (``sops --decrypt``) runs with an explicit
-  argv (no shell), no stdin, ``PATH`` and ``HOME`` plus the variables named in
-  ``pass_env``, a timeout and an output limit; its output is parsed here and
-  its stderr is discarded (it is never shown).
+  argv (no shell), no stdin, ``PATH``, ``HOME`` and ``SOPS_AGE_KEY_FILE``
+  (0.109.0: a path, never a key; the GitOps controller points it at its
+  mounted age identity) plus the variables named in ``pass_env``, a timeout
+  and an output limit; its output is parsed here and its stderr is
+  discarded (it is never shown).
 * ``vault``: one ``GET /v1/<mount>/data/<path>`` over verified TLS with the
   token in the ``X-Vault-Token`` header (read from a file or an environment
   variable, never argv); no redirects, no proxies.
@@ -73,6 +75,10 @@ _MAX_TOKEN = 64 * 1024
 #: sops exit code "could not retrieve the data key" (wrong or missing key).
 _SOPS_NO_KEY = 128
 _SOPS_UNREADABLE = 2
+#: Variables ``sops`` always gets when they are set (0.109.0:
+#: ``SOPS_AGE_KEY_FILE`` names a key file; ``SOPS_AGE_KEY`` holds a key, so
+#: it passes only when ``pass_env`` names it).
+_SOPS_ENV = ("PATH", "HOME", "SOPS_AGE_KEY_FILE")
 _AWS_AUTH = frozenset(
     {
         "AccessDeniedException",
@@ -275,7 +281,7 @@ class ExternalSources:
         argv.append(str(path))
         environment = {
             item: self.environ[item]
-            for item in ("PATH", "HOME", *spec.pass_env)
+            for item in (*_SOPS_ENV, *spec.pass_env)
             if item in self.environ and "\0" not in self.environ[item]
         }
         try:

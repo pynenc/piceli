@@ -3018,7 +3018,64 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "stored but what is left for later on purpose (user data, the pairs "
             "infra apply makes); 1: something still missing, incomplete or "
             "damaged (a declined generation, a refused part, a profile); 2: a "
-            "module that does not load or declares nothing.",
+            "module that does not load or declares nothing. 0.109.0: provided "
+            "secrets (Provided, sops files) come after the generated keys: one "
+            "whose file lacks a consumer is re-wrapped without asking (only "
+            "public material is added); a missing or incomplete one is offered "
+            "[y/N] on a terminal (values typed hidden) or read from piped stdin, "
+            "one value per line in key order, after the provider parts.",
+        ),
+        "secrets provide": _C(
+            "Type a provided secret's values (hidden) and write its sops file, "
+            "encrypted to every consumer and recipient.",
+            reads=(
+                "MODULE[:ATTR] (the Provided NAME)",
+                "stdin (each value: a hidden prompt, or one line per key)",
+                "$PICELI_CREDENTIALS_DIR (the consumers' age identities, to "
+                "derive their public recipients in memory)",
+            ),
+            writes=(
+                "the Provided's sops file (secrets/NAME.yaml next to the module, "
+                "written by the sops binary from public keys only)",
+            ),
+            contract="conforms",
+            exit_codes=(0, 2),
+            notes="0.109.0. Never prints a value or takes it as an argument "
+            "(infra-credential-refused) or from the environment. Refuses a "
+            "Provided the module does not declare (provided-not-found) and a "
+            "consumer whose age identity is not stored here "
+            "(provided-recipient-unknown: piceli secrets setup REF generates "
+            "it), before asking anything. An existing file is replaced after "
+            "[y/N] on a terminal or with --yes; without a terminal and --yes it "
+            "is refused (provided-exists). sops errors keep their codes (sops-*). "
+            "--json prints one object: state written (name, file, keys, "
+            "consumers, recipients) or kept.",
+        ),
+        "secrets rewrap": _C(
+            "Add a new consumer's age recipient to provided secrets' sops files, "
+            "opened by a local identity or on a host (--via); no value is typed.",
+            reads=(
+                "MODULE[:ATTR]",
+                "the Provided sops files",
+                "SOPS_AGE_KEY, SOPS_AGE_KEY_FILE, sops' age key file and the age "
+                "identities of $PICELI_CREDENTIALS_DIR (in memory, to open the "
+                "data key)",
+                "--via HOST: the host, over SSH (its agent opens the data key "
+                "with the host's own key)",
+            ),
+            writes=("the sops files' sops.age list (one stanza per new recipient)",),
+            contract="conforms",
+            exit_codes=(0, 1, 2),
+            notes="0.109.0. The values and the sops MAC do not change: only the "
+            "data key is wrapped for each new recipient. Exit 0: done, or "
+            "nothing to add; 1: a file is missing, incomplete or damaged (next: "
+            "piceli secrets provide), or a consumer's identity is not stored "
+            "here; 2: refused: an unknown Provided (provided-not-found) or HOST "
+            "(host-not-found), or no identity this machine holds opens a file "
+            "(sops-rewrap-failed: use --via HOST of a consumer that has it, or "
+            "SOPS_AGE_KEY_FILE with the owner's key). --json prints one object: "
+            "state rewrapped or nothing-to-do, and each file's state and the "
+            "consumers added.",
         ),
         "secrets backup-key": _C(
             "Create the offline age key for backups: write the private key to a "

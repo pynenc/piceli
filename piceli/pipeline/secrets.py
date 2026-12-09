@@ -127,8 +127,9 @@ def Sops(
     """One value of a SOPS-encrypted file (``key = "db.password"``).
 
     ``file`` is relative to the pipeline's base directory. ``sops`` runs with
-    ``PATH``, ``HOME`` and the variables in ``pass_env`` (for example
-    ``SOPS_AGE_KEY_FILE``) only. ``format="binary"`` takes the whole file.
+    ``PATH``, ``HOME``, ``SOPS_AGE_KEY_FILE`` (when set) and the variables in
+    ``pass_env`` (for example ``GNUPGHOME``) only. ``format="binary"`` takes
+    the whole file.
     """
     from piceli.k8s.release_secret_spec import SopsSecretSpec
 

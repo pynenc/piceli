@@ -8872,6 +8872,36 @@
     "from_dict": "Promotion"
    }
   },
+  "Provided": {
+   "attrs": [
+    "base",
+    "consumers",
+    "describe",
+    "file",
+    "keys",
+    "name",
+    "path",
+    "purpose",
+    "recipients",
+    "sops"
+   ],
+   "init": [
+    "base",
+    "consumers",
+    "file",
+    "keys",
+    "name",
+    "purpose",
+    "recipients"
+   ],
+   "methods": {
+    "describe": [],
+    "sops": null
+   },
+   "returns": {
+    "sops": "SopsSecretSpec"
+   }
+  },
   "PublishStep": {
    "attrs": [
     "argv",
@@ -14830,8 +14860,10 @@
      "git-ssh-key",
      "git-token",
      "nix-cache",
+     "provide",
      "provider",
      "restore",
+     "rewrap",
      "s3",
      "setup",
      "signing-key",
@@ -14945,6 +14977,17 @@
     ],
     "subcommands": []
    },
+   "secrets provide": {
+    "arguments": [
+     "ref",
+     "name"
+    ],
+    "flags": [
+     "--json",
+     "--yes"
+    ],
+    "subcommands": []
+   },
    "secrets provider": {
     "arguments": [
      "name"
@@ -14965,6 +15008,17 @@
      "--approve",
      "--identity",
      "--json"
+    ],
+    "subcommands": []
+   },
+   "secrets rewrap": {
+    "arguments": [
+     "ref",
+     "name"
+    ],
+    "flags": [
+     "--json",
+     "--via"
     ],
     "subcommands": []
    },
@@ -15782,6 +15836,7 @@
    "host-prune-failed",
    "host-realise-failed",
    "host-report-failed",
+   "host-rewrap-failed",
    "host-rollback-failed",
    "host-rollback-unavailable",
    "host-rolled-back",
@@ -16008,6 +16063,10 @@
    "promotion-history-unreachable",
    "promotion-input-missing",
    "promotion-not-verified",
+   "provided-exists",
+   "provided-invalid",
+   "provided-not-found",
+   "provided-recipient-unknown",
    "provider-error",
    "publish-failed",
    "publish-input-changed",
@@ -16151,6 +16210,11 @@
    "smoke-failed",
    "smoke-output-mismatch",
    "smoke-timed-out",
+   "sops-encrypt-failed",
+   "sops-file-invalid",
+   "sops-file-missing",
+   "sops-rewrap-failed",
+   "sops-tool-missing",
    "source-capture-failed",
    "source-changed",
    "source-dirty",
@@ -17327,6 +17391,9 @@
    "Promotion": {
     "class": "Promotion"
    },
+   "Provided": {
+    "class": "Provided"
+   },
    "Rule": {
     "class": "Rule"
    },
@@ -18305,11 +18372,13 @@
   "piceli.infra.machines.openstack",
   "piceli.infra.machines.plan",
   "piceli.infra.machines.porkbun",
+  "piceli.infra.machines.provided",
   "piceli.infra.machines.provider",
   "piceli.infra.machines.register",
   "piceli.infra.machines.render",
   "piceli.infra.machines.secrets_backup",
   "piceli.infra.machines.secrets_status",
+  "piceli.infra.machines.sops_files",
   "piceli.infra.machines.state",
   "piceli.infra.machines.status",
   "piceli.infra.machines.tofu",
@@ -18368,6 +18437,7 @@
   "piceli.k8s.cli.render",
   "piceli.k8s.cli.restore",
   "piceli.k8s.cli.secrets_backup",
+  "piceli.k8s.cli.secrets_provided",
   "piceli.k8s.cli.secrets_status",
   "piceli.k8s.cli.signing",
   "piceli.k8s.cli.state",
@@ -18597,5 +18667,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.108.0"
+ "version": "0.109.0"
 }

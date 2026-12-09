@@ -20,8 +20,18 @@ need (:func:`~piceli.infra.machines.keys.needed_secrets`), each with:
   (``--generate``) or ``owner`` (``--prompt``: only the owner has it);
 - the exact next command, what it is for and where else it must live;
 
+0.109.0: each ``Provided`` (:mod:`~piceli.infra.machines.provided`: a value
+only a person can make, kept in a sops file encrypted to its consumers)
+is one row of kind ``provided``, by ``owner``: ``present``, ``missing`` (no
+file; next ``piceli secrets provide``), ``incomplete`` (a declared key is
+not in the file), ``rewrap`` (a consumer's recipient is not in the file;
+next ``piceli secrets rewrap``) or ``damaged``. Its file is read, never
+decrypted. A cluster among its consumers adds the age identity of the
+cluster's GitOps controller (generated, like a host's).
+
 and the backup's state (:func:`~piceli.infra.machines.secrets_backup.staleness`)
-and one-line warnings. Names, kinds and states only: a value is read in
+and one-line warnings (0.109.0: a provided secret's file also encrypted to a
+recipient nothing declares). Names, kinds and states only: a value is read in
 memory to check it (a signing key's public key, an age identity's shape)
 and never returned or printed.
 
@@ -55,10 +65,15 @@ STATUS_SCHEMA = "piceli.secrets-status.v1"
 GENERATED = frozenset({"state-key", "nix-signing-key", "age-identity", "signing-key"})
 STATES = (
     "present", "pending", "missing", "incomplete", "damaged", "copy", "not-needed",
+    "rewrap",
 )  # fmt: skip
 #: The order ``setup`` walks them in: what the owner types, what Piceli
-#: generates, the user data (right before apply), the S3 pairs.
-GROUPS = ("provider", "profile", "generated", "user-data", "s3", "git")
+#: generates, the secrets the owner provides as sops files (0.109.0: after
+#: the identities they are encrypted to), the user data (right before
+#: apply), the S3 pairs.
+GROUPS = ("provider", "profile", "generated", "provided", "user-data", "s3", "git")
+#: 0.109.0: a ``Provided`` declaration's row (a sops file, not a credential).
+PROVIDED = "provided"
 #: 0.26.0: a build host's Git credential of private flake inputs (either kind
 #: serves), and the composition's Git Secret, which lives in the cluster.
 GIT_KINDS = ("git-token", "git-ssh-key")
@@ -95,6 +110,8 @@ class Item:
         kind = self.secret.kind
         if kind == "profile":
             return "profile"
+        if kind == PROVIDED:
+            return "provided"
         if kind in GENERATED:
             return "generated"
         if kind == "user-data":
@@ -107,7 +124,7 @@ class Item:
 
     @property
     def blocking(self) -> bool:
-        return self.state in ("missing", "incomplete", "damaged", "copy")
+        return self.state in ("missing", "incomplete", "damaged", "copy", "rewrap")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -146,11 +163,12 @@ def _kinds() -> tuple[type, ...]:
     from piceli.hosts.model import NixHost
     from piceli.infra import Cluster, Infrastructure
     from piceli.infra.machines.model import Bucket
+    from piceli.infra.machines.provided import Provided
     from piceli.infra.nix_releases import NixRelease
 
     return (
         Infrastructure, Bucket, NixCache, NixHost, NixRelease, DevBuilds, Cluster,
-        SigningKey,
+        SigningKey, Provided,
     )  # fmt: skip
 
 
@@ -522,6 +540,45 @@ def _items(secrets: list[NeededSecret], index: _Index) -> list[Item]:
     return items
 
 
+def _provided_items(
+    decls: list[Any], target: str
+) -> tuple[list[Item], list[dict[str, str]]]:
+    """0.109.0: one row per ``Provided`` (its file read, never decrypted),
+    and a warning for a file also encrypted to a recipient nothing declares."""
+    from piceli.infra.machines.provided import Provided, audience, check
+
+    items: list[Item] = []
+    warnings: list[dict[str, str]] = []
+    for value in decls:
+        if not isinstance(value, Provided):
+            continue
+        found = check(value)
+        provide = f"piceli secrets provide {target} {value.name}"
+        command: str | None = provide
+        if found.state == "present":
+            command = None
+        elif found.state == "rewrap":
+            command = f"piceli secrets rewrap {target} {value.name}"
+        secret = NeededSecret(
+            value.name, PROVIDED, "owner", provide,
+            value.purpose or f"provided secret {value.name}",
+            where=f"{value.file}, for {audience(found.consumers)}",
+        )  # fmt: skip
+        items.append(Item(secret, found.state, "owner", command, found.detail))
+        if found.extra:
+            count = len(found.extra)
+            warnings.append({
+                "kind": "provided-recipient-undeclared",
+                "name": value.name,
+                "message": f"{value.file} is also encrypted to {count} "
+                f"recipient{'s' if count > 1 else ''} no consumer or recipient "
+                "declares (a retired consumer?): it can still open the file",
+                "how": "write the file again to its declared consumers only: "
+                f"piceli secrets provide {target} {value.name}",
+            })  # fmt: skip
+    return items, warnings
+
+
 # ------------------------------------------------------------- backup
 
 
@@ -652,7 +709,8 @@ def report(
 
     secrets = needed_secrets([d for d in decls if not isinstance(d, Cluster)])
     secrets += _profiles(decls, index)
-    items = ordered(_items(secrets, index))
+    provided, provided_warnings = _provided_items(decls, module)
+    items = ordered([*_items(secrets, index), *provided])
     counts = {state: sum(i.state == state for i in items) for state in STATES}
     return {
         "schema": STATUS_SCHEMA,
@@ -663,7 +721,7 @@ def report(
         "counts": counts,
         "complete": not any(i.blocking for i in items),
         "backup": backup_state(),
-        "warnings": _warnings(decls, items),
+        "warnings": _warnings(decls, items) + provided_warnings,
         **({"nix_inputs": found} if (found := nix_inputs(decls)) else {}),
     }
 

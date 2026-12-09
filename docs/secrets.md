@@ -251,17 +251,43 @@ key = "db.password"              # or ["db", "password.v2"] when a key has a dot
 # format = "yaml"                # yaml, json, dotenv, ini; "binary" takes the whole file (no key)
 # sops = "sops"                  # a name looked up in PATH, or an absolute path
 # sops_sha256 = "sha256:…"       # pin the binary's content
-# pass_env = ["SOPS_AGE_KEY_FILE"]   # variables sops may see besides PATH and HOME
+# pass_env = ["GNUPGHOME"]        # variables sops may see besides PATH, HOME, SOPS_AGE_KEY_FILE
 # timeout_seconds = 30
 ```
 
 Piceli runs `sops --decrypt --output-type json [--input-type FORMAT] FILE`
 with an explicit argument list (no shell), no stdin, a timeout and an 8 MB
 output limit, in the file's directory. The process gets only `PATH`, `HOME`,
-`LANG=C` and the variables named in `pass_env`, so age, PGP and cloud KMS
-keys work as they do for `sops` itself (`~/.config/sops/age/keys.txt`,
-`SOPS_AGE_KEY_FILE`, `GNUPGHOME`, `AWS_PROFILE`…) while nothing else of the
-environment leaks in. A key must name a scalar (a string, number or boolean).
+`LANG=C`, `SOPS_AGE_KEY_FILE` when it is set (0.109.0: a file's path, never a
+key) and the variables named in `pass_env`, so age, PGP and cloud KMS keys
+work as they do for `sops` itself (`~/.config/sops/age/keys.txt`,
+`GNUPGHOME`, `AWS_PROFILE`…) while nothing else of the environment leaks in.
+`SOPS_AGE_KEY` holds a key itself, so it passes only when `pass_env` names
+it. A key must name a scalar (a string, number or boolean).
+
+(provided-controller)=
+### A cluster that reads provided secrets (0.109.0)
+
+Piceli's GitOps controller runs in the cluster, so a `Sops(...)` source
+there needs the cluster's own age identity, as a host has one:
+
+- The identity is the local credential `<cluster>-gitops-age` (for the
+  cluster `web-1`: `web-1-gitops-age`). `piceli secrets setup` makes it, or
+  `piceli secrets age web-1-gitops-age --generate`.
+- `piceli gitops enable infra.py` puts it in the Secret `piceli-sops-age`
+  (key `keys.txt`) in the controller's namespace, in the same plan as the
+  other objects. The plan shows the Secret by name only and its hash covers a
+  SHA-256 of the value, never the value; the JSON output says
+  `"sops_age": "present"` or `"absent"`. Without the credential there is no
+  Secret, and `enable` prints a note when a pipeline reads a `Sops(...)`
+  source.
+- The controller mounts that Secret (optional: a cluster without it starts as
+  before) at `/var/run/piceli/sops-age` and sets
+  `SOPS_AGE_KEY_FILE=/var/run/piceli/sops-age/keys.txt`, which `sops` gets
+  without `pass_env`. A changed Secret is picked up without a restart.
+- The controller image carries a pinned `sops`.
+- The cluster must be a consumer of each sops file it reads: the file is
+  encrypted to its public key (see {ref}`provided-secrets`).
 
 ### `vault`
 
@@ -317,9 +343,7 @@ credential chain already covers CI (OIDC) and in-cluster roles, and its
 from piceli.pipeline import AwsSecret, Secrets, Sops, Template, Vault
 
 secrets = Secrets(
-    db_password=Sops(
-        "secrets/prod.enc.yaml", "db.password", pass_env=["SOPS_AGE_KEY_FILE"]
-    ),
+    db_password=Sops("secrets/prod.enc.yaml", "db.password"),
     db_url=Template("postgres://shop:{db_password}@db/shop"),
     api_token=Vault(
         "https://vault.example:8200", "shop/api", "token", token_file="/run/vault/token"
@@ -700,8 +724,132 @@ reads provider parts piped one per line, in the order `status` lists them;
 stdin at its end skips them, and the user data and the backup are left for
 later. `--yes` never replaces a key. `--json` prints one object per step
 (`state`: `stored`, `generated`, `copy`, `present`, `later`, `skipped`,
-`needs-yes`, `kept`, `failed`), then a summary with `remaining`, `later` and
+`needs-yes`, `kept`, `failed`, and 0.109.0 `rewrapped` for a provided
+secret), then a summary with `remaining`, `later` and
 `copy`.
+
+(provided-secrets)=
+## Secrets you provide (0.109.0)
+
+Some secrets only a person can make: a mail provider's SMTP (Simple Mail
+Transfer Protocol) token, an API key from a dashboard. Piceli cannot
+generate them, so you declare them once and type them once. Each lives in
+a sops file in Git, encrypted with age to everything that reads it, and
+written from public keys only: no private key and no value leave your
+machine, and nobody types a value again when a new reader comes.
+
+### Declare it
+
+```python
+from piceli.infra import Provided
+
+mail = Provided(
+    "mail",
+    keys=["smtp_user", "smtp_token"],
+    purpose="login of the mail relay",
+    consumers=[host, cluster],          # a NixHost, a Cluster, or "age1..."
+    recipients=["age1..."],             # your own key, to open it yourself
+)
+```
+
+- `consumers`: what reads it. A `NixHost` is known by its `age_identity`
+  (the same key sops-nix uses on the host); a `Cluster` by its GitOps
+  controller's identity, `<cluster>-gitops-age`; a plain `age1...` string
+  is a recipient Piceli does not manage.
+- `recipients`: more `age1...` keys, such as yours.
+- The file is `secrets/mail.yaml` next to the module that declares it
+  (`file=` changes it; it stays inside that directory).
+
+### Write it
+
+```console
+$ piceli secrets provide shop.py mail
+mail: login of the mail relay; 2 value(s), not echoed
+  mail.smtp_user (not echoed):
+  mail.smtp_token (not echoed):
+wrote secrets/mail.yaml: 2 keys, encrypted to web-1, a-cluster and 1 recipient; no value was printed
+```
+
+Each key is asked with a hidden prompt; without a terminal, piped stdin
+gives one value per line, in key order. A value is never an argument, never
+read from the environment, never printed. The file is encrypted to every
+consumer at once, so `provide` refuses (`provided-recipient-unknown`) while
+a consumer's age identity is not stored on this machine: `piceli secrets
+setup shop.py` generates it. An existing file is replaced only after a
+`[y/N]`, or with `--yes`. Commit the file: it holds only ciphertext.
+
+### Status
+
+`piceli secrets status shop.py` shows one row per declaration, by `owner`:
+
+| State | Meaning | Next |
+| --- | --- | --- |
+| `present` | The file holds every key and is encrypted to every consumer and recipient. | - |
+| `missing` | No file yet. | `piceli secrets provide shop.py mail` |
+| `incomplete` | The file lacks a declared key. | `piceli secrets provide shop.py mail` |
+| `rewrap` | The file is not encrypted to a consumer yet ("encrypted to 1 of 2 consumers"). | `piceli secrets rewrap shop.py mail` |
+| `damaged` | Not a readable sops file. | `piceli secrets provide shop.py mail` |
+
+The file is read, never decrypted. The "what each is for" line gives the
+purpose, the file and its consumers. A file also encrypted to a key that
+nothing declares any more (a retired host) gets a warning: that key can
+still open it, until you write the file again with `provide`. A cluster
+consumer adds the row of its controller's identity (`a-cluster-gitops-age`,
+by `piceli`), which `setup` generates like a host's. `missing`,
+`incomplete`, `rewrap` and `damaged` make the status exit 1.
+
+`piceli secrets setup` takes provided secrets right after the keys it
+generates: a `rewrap` is done without asking (it adds only public
+material), a `missing` or `incomplete` one is offered with `[y/N]` and then
+asked like `provide`. Without a terminal it reads piped values, after the
+provider parts.
+
+### A new host or cluster: rewrap
+
+Add the new consumer to the declaration, then:
+
+```console
+$ piceli secrets rewrap shop.py
+secrets/mail.yaml: added a-cluster; the values did not change
+```
+
+A sops file keeps its values encrypted with one data key, and that data
+key once per recipient. `rewrap` opens the data key and wraps it for the
+new recipient; the values and the sops MAC (message authentication code)
+stay as they are. Something must open the data key:
+
+- **A local holder** (default): an age identity on this machine, from
+  `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE`, sops' own key file, or any age
+  identity in Piceli's store (a host's or a cluster's).
+- **A host** (`--via web-1`): the host's agent opens it with the host's own
+  key over SSH; only the wrapped keys and the public recipients travel.
+
+When nothing opens it, `rewrap` refuses (`sops-rewrap-failed`): use `--via`
+with a host that already reads the file, or point `SOPS_AGE_KEY_FILE` at
+your own key. Without a name it re-wraps every provided secret of the
+module; nothing to add exits 0.
+
+### Use it in a composition
+
+`.sops(key)` binds one value like a hand-written `Sops` source:
+
+```python
+from piceli.pipeline import Secrets, Template
+
+secrets = Secrets(
+    smtp_token=mail.sops("smtp_token"),
+    relay_url=Template("smtp://relay:{smtp_token}@mail.example.org:587"),
+)
+```
+
+The path is relative, as a pipeline's `Sops` paths are: declare the
+`Provided` in the module (or directory) of the pipeline, or give `file=`
+relative to the pipeline. A host reads the same file through sops-nix with
+its own identity.
+
+A cluster consumer reads it through Piceli's GitOps controller, which needs
+the cluster's age identity. The controller's side: see
+{ref}`provided-controller`.
 
 ## If it fails
 

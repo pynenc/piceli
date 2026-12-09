@@ -41,6 +41,13 @@ the store, and holds it too, so the next poll does not deploy again what was
 rolled away from; ``unpin`` drops the hold. A hold lives in ``state.json``
 and survives reboots and switches; while it holds, polls do not deploy.
 
+``piceli-host-agent rewrap`` (0.109.0) gives a sops file a new age
+recipient through the host: it reads ``{"stanzas", "recipients"}`` as JSON
+on stdin, opens the sops data key from a stanza with the host's age key
+(``age_key_file``, sops-nix's ``sops.age.keyFile``) and prints
+``{"entries": [{"recipient", "enc"}]}``; neither the key nor a value leaves
+the host. It needs no lock and no state.
+
 The status (``status.json`` in the state directory, readable by anyone,
 no secret) carries the current and previous builds, the last attempt with
 its stages, timings and check results, and a bounded history. Events go to
@@ -1624,16 +1631,376 @@ def _refusal(code: str) -> bool:
     )
 
 
+# ------------------------------------------------------------------ rewrap
+
+#: sops-nix's ``sops.age.keyFile`` default (``NixHost(age_key_file=)``); the
+#: configuration's ``age_key_file`` overrides it.
+AGE_KEY_FILE = "/var/lib/sops-nix/key.txt"
+#: The most a rewrap request may hold.
+REWRAP_LIMIT = 1 << 20
+_AGE_VERSION = b"age-encryption.org/v1"
+_AGE_LABEL = b"age-encryption.org/v1/X25519"
+_AGE_BEGIN = "-----BEGIN AGE ENCRYPTED FILE-----"
+_AGE_END = "-----END AGE ENCRYPTED FILE-----"
+_AGE_CHUNK = 64 * 1024
+_AGE_B64 = re.compile(rb"[A-Za-z0-9+/]*")
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_P25519 = 2**255 - 19
+_M32 = 0xFFFFFFFF
+#: ChaCha20's column then diagonal quarter rounds (RFC 8439, section 2.3).
+_CHACHA_ROUNDS = (
+    (0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
+    (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14),
+)  # fmt: skip
+
+
+class RewrapError(Exception):
+    """A rewrap that failed: its code only, never a secret."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _x25519(scalar: bytes, point: bytes) -> bytes:
+    """X25519 (RFC 7748, section 5). Python integers are not constant
+    time: it runs once per command, on the host, with its own key."""
+    k = bytearray(scalar)
+    k[0] &= 248
+    k[31] = (k[31] & 127) | 64
+    n = int.from_bytes(k, "little")
+    p = _P25519
+    x1 = int.from_bytes(point, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in range(254, -1, -1):
+        bit = (n >> t) & 1
+        if swap ^ bit:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = bit
+        a, b, c, d = x2 + z2, x2 - z2, x3 + z3, x3 - z3
+        aa, bb = a * a % p, b * b % p
+        e = aa - bb
+        da, cb = d * a % p, c * b % p
+        x3, z3 = (da + cb) ** 2 % p, x1 * (da - cb) ** 2 % p
+        x2, z2 = aa * bb % p, e * (aa + 121665 * e) % p
+    if swap:
+        x2, z2 = x3, z3
+    return (x2 * pow(z2, p - 2, p) % p).to_bytes(32, "little")
+
+
+def _chacha_block(key: bytes, counter: int, nonce: bytes) -> bytes:
+    import struct
+
+    state = [
+        0x61707865, 0x3320646E, 0x79622D32, 0x6B206574,
+        *struct.unpack("<8I", key), counter, *struct.unpack("<3I", nonce),
+    ]  # fmt: skip
+    w = list(state)
+
+    def quarter(a: int, b: int, c: int, d: int) -> None:
+        for x, y, z, r in ((a, b, d, 16), (c, d, b, 12), (a, b, d, 8), (c, d, b, 7)):
+            w[x] = (w[x] + w[y]) & _M32
+            v = w[z] ^ w[x]
+            w[z] = ((v << r) | (v >> (32 - r))) & _M32
+
+    for _ in range(10):
+        for a, b, c, d in _CHACHA_ROUNDS:
+            quarter(a, b, c, d)
+    return struct.pack("<16I", *((w[i] + state[i]) & _M32 for i in range(16)))
+
+
+def _chacha20(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray()
+    for i in range(0, len(data), 64):
+        piece = data[i : i + 64]
+        stream = _chacha_block(key, 1 + i // 64, nonce)[: len(piece)]
+        out += (
+            int.from_bytes(piece, "little") ^ int.from_bytes(stream, "little")
+        ).to_bytes(len(piece), "little")
+    return bytes(out)
+
+
+def _poly1305_tag(key: bytes, nonce: bytes, sealed: bytes) -> bytes:
+    """ChaCha20-Poly1305's tag (RFC 8439) of ``sealed``, without associated data."""
+    one = _chacha_block(key, 0, nonce)
+    r = int.from_bytes(one[:16], "little") & 0x0FFFFFFC0FFFFFFC0FFFFFFC0FFFFFFF
+    s = int.from_bytes(one[16:32], "little")
+    data = (
+        sealed
+        + b"\0" * (-len(sealed) % 16)
+        + bytes(8)
+        + len(sealed).to_bytes(8, "little")
+    )
+    acc, p = 0, (1 << 130) - 5
+    for i in range(0, len(data), 16):
+        acc = (acc + int.from_bytes(data[i : i + 16] + b"\1", "little")) * r % p
+    return ((acc + s) & ((1 << 128) - 1)).to_bytes(16, "little")
+
+
+def _seal(key: bytes, nonce: bytes, plain: bytes) -> bytes:
+    sealed = _chacha20(key, nonce, plain)
+    return sealed + _poly1305_tag(key, nonce, sealed)
+
+
+def _unseal(key: bytes, nonce: bytes, data: bytes) -> bytes | None:
+    import hmac
+
+    if len(data) < 16:
+        return None
+    sealed, tag = data[:-16], data[-16:]
+    if not hmac.compare_digest(_poly1305_tag(key, nonce, sealed), tag):
+        return None
+    return _chacha20(key, nonce, sealed)
+
+
+def _hkdf(ikm: bytes, salt: bytes, info: bytes) -> bytes:
+    import hashlib
+    import hmac
+
+    prk = hmac.new(salt or bytes(32), ikm, hashlib.sha256).digest()
+    return hmac.new(prk, info + b"\1", hashlib.sha256).digest()
+
+
+def _b64(raw: bytes) -> bytes:
+    import base64
+
+    return base64.b64encode(raw).rstrip(b"=")
+
+
+def _unb64(text: bytes) -> bytes:
+    import base64
+
+    if not _AGE_B64.fullmatch(text) or len(text) % 4 == 1:
+        raise RewrapError("host-rewrap-invalid")
+    raw = base64.b64decode(text + b"=" * (-len(text) % 4))
+    if _b64(raw) != text:
+        raise RewrapError("host-rewrap-invalid")
+    return raw
+
+
+def _bech32(text: str, hrp: str) -> bytes | None:
+    """The 32 bytes of a Bech32 string under ``hrp``; ``None`` otherwise."""
+    lowered = text.strip().lower()
+    if text.strip() not in (lowered, lowered.upper()):
+        return None
+    head, sep, rest = lowered.rpartition("1")
+    if head != hrp or not sep or len(rest) < 6 or any(c not in _BECH32 for c in rest):
+        return None
+    words = [_BECH32.index(c) for c in rest]
+    check = 1
+    for value in (
+        [ord(c) >> 5 for c in head] + [0] + [ord(c) & 31 for c in head] + words
+    ):
+        top = check >> 25
+        check = (check & 0x1FFFFFF) << 5 ^ value
+        for i, g in enumerate(
+            (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+        ):
+            if (top >> i) & 1:
+                check ^= g
+    if check != 1:
+        return None
+    acc = bits = 0
+    out = bytearray()
+    for w in words[:-6]:
+        acc, bits = (acc << 5) | w, bits + 5
+        if bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 255)
+    if bits >= 5 or acc & ((1 << bits) - 1):
+        return None
+    return bytes(out) if len(out) == 32 else None
+
+
+def _age_open(armored: str, scalars: list[bytes]) -> bytes | None:
+    """The payload of an armored age file one of ``scalars`` opens (X25519
+    stanzas only; others are skipped); ``None`` when none does."""
+    import base64
+    import hashlib
+    import hmac
+
+    lines = armored.strip().replace("\r\n", "\n").split("\n")
+    if len(lines) < 2 or lines[0] != _AGE_BEGIN or lines[-1] != _AGE_END:
+        raise RewrapError("host-rewrap-invalid")
+    try:
+        raw = base64.b64decode("".join(lines[1:-1]).encode("ascii"), validate=True)
+    except ValueError:
+        raise RewrapError("host-rewrap-invalid") from None
+    end = raw.find(b"\n--- ")
+    newline = raw.find(b"\n", end + 1) if end >= 0 else -1
+    if not raw.startswith(_AGE_VERSION + b"\n") or newline < 0:
+        raise RewrapError("host-rewrap-invalid")
+    header, mac, rest = (
+        raw[: end + 4],
+        _unb64(raw[end + 5 : newline]),
+        raw[newline + 1 :],
+    )
+    rows = raw[len(_AGE_VERSION) + 1 : end + 1].split(b"\n")[:-1]
+    stanzas: list[tuple[list[bytes], bytes]] = []
+    i = 0
+    while i < len(rows):
+        args, body, i = rows[i].split(b" "), b"", i + 1
+        if args[0] != b"->" or len(args) < 2:
+            raise RewrapError("host-rewrap-invalid")
+        while True:
+            if i >= len(rows):
+                raise RewrapError("host-rewrap-invalid")
+            body, i = body + rows[i], i + 1
+            if len(rows[i - 1]) < 64:
+                break
+        stanzas.append((args[1:], _unb64(body)))
+    file_key = None
+    for scalar in scalars:
+        own = _x25519(scalar, (9).to_bytes(32, "little"))
+        for args, body in stanzas:
+            if args[0] != b"X25519" or len(args) != 2 or len(body) != 32:
+                continue
+            share = _unb64(args[1])
+            shared = _x25519(scalar, share) if len(share) == 32 else bytes(32)
+            if shared == bytes(32):
+                continue
+            file_key = _unseal(_hkdf(shared, share + own, _AGE_LABEL), bytes(12), body)
+            if file_key is not None:
+                break
+        if file_key is not None:
+            break
+    if file_key is None:
+        return None
+    expected = hmac.new(
+        _hkdf(file_key, b"", b"header"), header, hashlib.sha256
+    ).digest()
+    if not hmac.compare_digest(expected, mac) or len(rest) <= 16:
+        raise RewrapError("host-rewrap-invalid")
+    key, body = _hkdf(file_key, rest[:16], b"payload"), rest[16:]
+    pieces = [
+        body[j : j + _AGE_CHUNK + 16] for j in range(0, len(body), _AGE_CHUNK + 16)
+    ]
+    out = []
+    for j, piece in enumerate(pieces):
+        last = j == len(pieces) - 1
+        chunk = _unseal(key, j.to_bytes(11, "big") + (b"\1" if last else b"\0"), piece)
+        if chunk is None or (last and not chunk and j > 0):
+            raise RewrapError("host-rewrap-invalid")
+        out.append(chunk)
+    return b"".join(out)
+
+
+def _age_seal(payload: bytes, recipient: bytes) -> str:
+    """``payload`` as an armored age file to one X25519 recipient."""
+    import base64
+    import hashlib
+    import hmac
+
+    file_key = secrets.token_bytes(16)
+    ephemeral = secrets.token_bytes(32)
+    share = _x25519(ephemeral, (9).to_bytes(32, "little"))
+    shared = _x25519(ephemeral, recipient)
+    wrap = _hkdf(shared, share + recipient, _AGE_LABEL)
+    stanza = (
+        b"-> X25519 " + _b64(share) + b"\n" + _b64(_seal(wrap, bytes(12), file_key))
+    )
+    header = _AGE_VERSION + b"\n" + stanza + b"\n---"
+    mac = hmac.new(_hkdf(file_key, b"", b"header"), header, hashlib.sha256).digest()
+    nonce = secrets.token_bytes(16)
+    key = _hkdf(file_key, nonce, b"payload")
+    chunks = [
+        payload[j : j + _AGE_CHUNK] for j in range(0, len(payload), _AGE_CHUNK)
+    ] or [b""]
+    body = b"".join(
+        _seal(
+            key, j.to_bytes(11, "big") + (b"\1" if j == len(chunks) - 1 else b"\0"), c
+        )
+        for j, c in enumerate(chunks)
+    )
+    text = base64.b64encode(header + b" " + _b64(mac) + b"\n" + nonce + body).decode()
+    rows = [text[j : j + 64] for j in range(0, len(text), 64)]
+    return "\n".join([_AGE_BEGIN, *rows, _AGE_END]) + "\n"
+
+
+def rewrap(request: Mapping[str, Any], key_text: str) -> dict[str, Any]:
+    """``{"entries": [{"recipient", "enc"}]}``: the sops data key of the
+    first stanza the host's key opens, encrypted again to each recipient.
+
+    ``request`` is ``{"stanzas": [...], "recipients": [...]}``; ``key_text``
+    is the host's age key file. Standard library only (the host has no
+    ``cryptography``); the data key never leaves this process."""
+    stanzas, recipients = request.get("stanzas"), request.get("recipients")
+    if (
+        not isinstance(stanzas, list)
+        or not isinstance(recipients, list)
+        or not all(isinstance(s, str) for s in stanzas)
+        or not all(isinstance(r, str) for r in recipients)
+    ):
+        raise RewrapError("host-rewrap-invalid")
+    keys = [_bech32(r, "age") for r in recipients]
+    if any(
+        k is None or r.strip() != r.strip().lower()
+        for k, r in zip(keys, recipients, strict=True)
+    ):
+        raise RewrapError("host-rewrap-invalid")
+    scalars = [
+        s
+        for line in key_text.splitlines()
+        if line.strip().startswith("AGE-SECRET-KEY-1")
+        and (s := _bech32(line.strip(), "age-secret-key-")) is not None
+    ]
+    if not scalars:
+        raise RewrapError("host-age-key-missing")
+    for stanza in stanzas:
+        data_key = _age_open(stanza, scalars)
+        if data_key is not None:
+            return {
+                "entries": [
+                    {"recipient": r.strip(), "enc": _age_seal(data_key, k)}
+                    for r, k in zip(recipients, keys, strict=True)
+                    if k is not None
+                ]
+            }
+    raise RewrapError("host-rewrap-failed")
+
+
+def _rewrap_main(config: Mapping[str, Any]) -> int:  # pragma: no cover - on the host
+    """``piceli-host-agent rewrap``: the request on stdin, the entries (or
+    ``{"error": code}``) on stdout."""
+    try:
+        raw = sys.stdin.buffer.read(REWRAP_LIMIT + 1)
+        if len(raw) > REWRAP_LIMIT:
+            raise RewrapError("host-rewrap-invalid")
+        try:
+            request = json.loads(raw)
+        except ValueError:
+            raise RewrapError("host-rewrap-invalid") from None
+        if not isinstance(request, dict):
+            raise RewrapError("host-rewrap-invalid")
+        try:
+            with open(
+                config.get("age_key_file") or AGE_KEY_FILE, encoding="utf-8"
+            ) as handle:
+                key_text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            raise RewrapError("host-age-key-missing") from None
+        result = rewrap(request, key_text)
+    except RewrapError as error:
+        print(json.dumps({"error": error.code}))
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover - on the host
     import fcntl
 
     parser = argparse.ArgumentParser(prog="piceli-host-agent")
     parser.add_argument("--config", required=True)
-    parser.add_argument("action", nargs="?", default="poll", choices=ACTIONS)
+    parser.add_argument(
+        "action", nargs="?", default="poll", choices=(*ACTIONS, "rewrap")
+    )
     parser.add_argument("tag", nargs="?")
     args = parser.parse_args(argv)
     with open(args.config, encoding="utf-8") as handle:
         config = json.load(handle)
+    if args.action == "rewrap":  # 0.109.0: no state, no lock
+        return _rewrap_main(config)
     os.makedirs(config.get("state_dir") or "/var/lib/piceli-host", exist_ok=True)
     lock = os.path.join(config.get("state_dir") or "/var/lib/piceli-host", "lock")
     with open(lock, "w") as held:

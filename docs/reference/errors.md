@@ -399,6 +399,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`host-prune-failed`](#error-host-prune-failed) | hosts | yes |
 | [`host-realise-failed`](#error-host-realise-failed) | hosts | yes |
 | [`host-report-failed`](#error-host-report-failed) | hosts | yes |
+| [`host-rewrap-failed`](#error-host-rewrap-failed) | infra | yes |
 | [`host-rollback-failed`](#error-host-rollback-failed) | hosts | no |
 | [`host-rollback-unavailable`](#error-host-rollback-unavailable) | hosts | no |
 | [`host-rolled-back`](#error-host-rolled-back) | hosts | no |
@@ -625,6 +626,10 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`promotion-history-unreachable`](#error-promotion-history-unreachable) | gitops | yes |
 | [`promotion-input-missing`](#error-promotion-input-missing) | gitops | no |
 | [`promotion-not-verified`](#error-promotion-not-verified) | gitops | yes |
+| [`provided-exists`](#error-provided-exists) | infra | no |
+| [`provided-invalid`](#error-provided-invalid) | infra | no |
+| [`provided-not-found`](#error-provided-not-found) | infra | no |
+| [`provided-recipient-unknown`](#error-provided-recipient-unknown) | infra | no |
 | [`provider-error`](#error-provider-error) | kubernetes | yes |
 | [`publish-failed`](#error-publish-failed) | publish | yes |
 | [`publish-input-changed`](#error-publish-input-changed) | publish | no |
@@ -768,6 +773,11 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`smoke-failed`](#error-smoke-failed) | build-spec | no |
 | [`smoke-output-mismatch`](#error-smoke-output-mismatch) | build-spec | no |
 | [`smoke-timed-out`](#error-smoke-timed-out) | build-spec | no |
+| [`sops-encrypt-failed`](#error-sops-encrypt-failed) | infra | yes |
+| [`sops-file-invalid`](#error-sops-file-invalid) | infra | no |
+| [`sops-file-missing`](#error-sops-file-missing) | infra | no |
+| [`sops-rewrap-failed`](#error-sops-rewrap-failed) | infra | no |
+| [`sops-tool-missing`](#error-sops-tool-missing) | infra | no |
 | [`source-capture-failed`](#error-source-capture-failed) | inputs | no |
 | [`source-changed`](#error-source-changed) | artifacts-delivery | yes |
 | [`source-dirty`](#error-source-dirty) | inputs | no |
@@ -6920,6 +6930,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 ## Machines provisioned with OpenTofu (`piceli.infra.Infrastructure`, `piceli infra …`, `piceli secrets provider|state-key|backup|restore`)
 
+(error-host-rewrap-failed)=
+### `host-rewrap-failed`
+
+**The host could not re-wrap the file.** `piceli secrets rewrap --via HOST`: ssh failed, the host's agent is older than 0.109.0, its age key file is missing, or its key opens none of the file's stanzas (the message says which). Nothing was written.
+
+- **Fix:** Fix the cause the message names (update the host's Piceli module for an old agent), or use another holder.
+- **Retry-safe:** yes
+
 (error-infra-apply-failed)=
 ### `infra-apply-failed`
 
@@ -7264,6 +7282,38 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Store it, then plan again: `piceli secrets user-data NAME --file PATH` (or `--prompt`). For a bootstrap key, mint a single-use key that expires within the hour just before.
 - **Retry-safe:** yes
 
+(error-provided-exists)=
+### `provided-exists`
+
+**Provided secret file exists.** `piceli secrets provide` without a terminal found the secret's sops file already written; it never replaces values without being told. Nothing was written.
+
+- **Fix:** Pass `--yes` to replace its values, or run it on a terminal to answer the question. To add a new consumer without new values, use `piceli secrets rewrap REF NAME`.
+- **Retry-safe:** no
+
+(error-provided-invalid)=
+### `provided-invalid`
+
+**Provided secret declaration refused.** A `Provided(...)` declaration is malformed: its name is not a credential name, its keys are empty, repeated or not identifiers (or `sops`), a consumer is not a `NixHost` with an `age_identity`, a `Cluster` or an `age1...` recipient, it has no consumer and no recipient, or its `file=` is absolute, leaves the module's directory or is not `.yaml`. Or `.sops(key)` named a key it does not declare. Nothing was read or written.
+
+- **Fix:** Fix the declaration as the message says: `Provided("mail", keys=["smtp_token"], consumers=[host], recipients=["age1..."])`.
+- **Retry-safe:** no
+
+(error-provided-not-found)=
+### `provided-not-found`
+
+**Provided secret not found.** `piceli secrets provide|rewrap REF NAME` named a `Provided` the module does not declare (or declares twice), or the module declares none. Nothing was written.
+
+- **Fix:** List the module's provided secrets with `piceli secrets status REF` and use one of their names.
+- **Retry-safe:** no
+
+(error-provided-recipient-unknown)=
+### `provided-recipient-unknown`
+
+**A consumer's age identity is not stored here.** `piceli secrets provide` writes the file to every consumer at once; the age identity of a host (`NixHost(age_identity=)`) or of a cluster's GitOps controller (`<cluster>-gitops-age`) is not in this machine's store (or is damaged), so its recipient is unknown. Nothing was asked or written.
+
+- **Fix:** Generate it with `piceli secrets setup REF` (or `piceli secrets age NAME --generate`; restore it from a backup if it exists elsewhere), then run `piceli secrets provide REF NAME` again.
+- **Retry-safe:** no
+
 (error-secrets-age-missing)=
 ### `secrets-age-missing`
 
@@ -7390,6 +7440,46 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Restore plan changed.** `--approve` does not match the restore plan of this archive and this store: the store or the archive changed since the plan was shown.
 
 - **Fix:** Run `piceli secrets restore PATH` without `--approve` and approve the digest it prints.
+- **Retry-safe:** no
+
+(error-sops-encrypt-failed)=
+### `sops-encrypt-failed`
+
+**sops could not encrypt the file.** `sops encrypt` failed, timed out or got no recipient (the message shows the end of its error output, never a value). Nothing was written.
+
+- **Fix:** Read the message and fix the cause (a recipient, the sops version); retrying is safe.
+- **Retry-safe:** yes
+
+(error-sops-file-invalid)=
+### `sops-file-invalid`
+
+**Not a sops file.** A provided secret's file is not YAML, has no `sops` section, or its `sops.age` list is malformed; or a re-wrap would have changed more than the recipient list. Nothing was written.
+
+- **Fix:** Check the file (`sops decrypt FILE` with a key that opens it); write it again with `piceli secrets provide REF NAME` if it is damaged.
+- **Retry-safe:** no
+
+(error-sops-file-missing)=
+### `sops-file-missing`
+
+**sops file not found.** A re-wrap named a provided secret whose sops file does not exist yet. Nothing was written.
+
+- **Fix:** Write it first: `piceli secrets provide REF NAME`.
+- **Retry-safe:** no
+
+(error-sops-rewrap-failed)=
+### `sops-rewrap-failed`
+
+**No key here opens the file.** A re-wrap needs the file's data key, and none of the identities on this machine (`SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE`, sops' key file, the age identities in Piceli's store) opens any of its stanzas. Nothing was written.
+
+- **Fix:** Re-wrap through a host that can open it (`piceli secrets rewrap REF NAME --via HOST`), or make your own sops key file available.
+- **Retry-safe:** no
+
+(error-sops-tool-missing)=
+### `sops-tool-missing`
+
+**sops not found.** `piceli secrets provide` encrypts with the `sops` binary, which is not on the PATH or not executable. Nothing was written.
+
+- **Fix:** Install sops (3.9 or later) and run the command again.
 - **Retry-safe:** no
 
 

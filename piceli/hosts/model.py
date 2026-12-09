@@ -574,4 +574,11 @@ def agent_config(host: NixHost) -> dict[str, Any]:
         **({"gate": host.gate.to_dict()} if host.gate is not None else {}),
         # 0.45.0, only when declared: release packages to a profile.
         **({"scope": host.scope.describe()} if host.scope is not None else {}),
+        # 0.109.0, only when not the default: the key `piceli-host-agent
+        # rewrap` opens a provided secret's data key with.
+        **(
+            {"age_key_file": host.age_key_file}
+            if host.age_key_file != AGE_KEY_FILE
+            else {}
+        ),
     }

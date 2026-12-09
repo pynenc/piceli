@@ -4,6 +4,30 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.109.0
+
+- **Secrets you provide.** A value only a person can make (a provider's
+  token) had no declaration, command or status line: it was a hand-run
+  `sops --encrypt`. `Provided("mail", keys=["password"],
+  consumers=[host, cluster], recipients=["age1..."])` declares it; its
+  file is `secrets/<name>.yaml` (sops, age) next to the module.
+  `piceli secrets provide REF NAME` asks each key without echo (or reads
+  stdin) and writes the file from public keys only. `piceli secrets status`
+  lists it (`present`, `missing`, `incomplete`, `rewrap`, `damaged`), and
+  `piceli secrets rewrap REF [NAME]` adds a new consumer's recipient
+  without new values: the data key is opened by your sops key, a key in
+  Piceli's store, or the host itself (`--via HOST`, `piceli-host-agent
+  rewrap`), so the value never reaches the laptop. `secrets setup` does both.
+  `mail.sops("password")` binds it into a pipeline ({ref}`provided-secrets`).
+- **Sops sources in the GitOps controller.** The controller image carries
+  `sops` (3.13.3, pinned), and a cluster gets an age identity of its own,
+  `<cluster>-gitops-age` (made by `secrets setup`). `piceli gitops enable`
+  puts it in the Secret `piceli-sops-age`, which the controller mounts as
+  `SOPS_AGE_KEY_FILE`, so `Sops(file=, key=)` resolves in the cluster. The
+  value never appears in the plan, its hash or the output
+  ({ref}`provided-controller`). The `sops` source now passes
+  `SOPS_AGE_KEY_FILE` without `pass_env`.
+
 ## Version 0.108.0
 
 - **A tailnet name from inside the cluster.** A pod could not resolve

@@ -70,6 +70,7 @@ FIRST_ARGUMENT = {
     "DevError",
     "RunError",
     "HostError",
+    "SopsFileError",
     "Failure",
 }
 # ``_Failure(result, reason)`` in the delivery modules; ``reject_error(error, default)``;

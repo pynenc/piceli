@@ -16,6 +16,7 @@ they are known and are never printed.
 
 :func:`needed_secrets` lists every secret a declaration needs (name, kind,
 who creates it, how): what ``piceli secrets status`` and ``setup`` read.
+A ``Provided`` (0.109.0) adds the age identities of its consumers.
 
 Importing this module is side-effect free.
 """
@@ -417,11 +418,38 @@ def _of_host(host: Any, builder: str | None = None) -> Iterable[NeededSecret]:
             "writes it to /var/lib/piceli-host/cache.env",
         )  # fmt: skip
     if host.age_identity is not None:
-        yield _operator(
-            host.age_identity, "age-identity", f"sops-nix on {host.name}",
-            where=f"on host {host.name} too: piceli host secrets {host.name} puts "
-            "it there; its age1 public key goes in .sops.yaml",
-        )  # fmt: skip
+        yield _host_age(host)
+
+
+def _host_age(host: Any) -> NeededSecret:
+    return _operator(
+        host.age_identity, "age-identity", f"sops-nix on {host.name}",
+        where=f"on host {host.name} too: piceli host secrets {host.name} puts "
+        "it there; its age1 public key goes in .sops.yaml",
+    )  # fmt: skip
+
+
+def _of_provided(provided: Any) -> Iterable[NeededSecret]:
+    """0.109.0: the age identity of each consumer of a provided secret (the
+    provided secret's own row is the status's: it is a file, not a
+    credential). A host's is its own row; a cluster's is its GitOps
+    controller's, generated here and put in the cluster by ``piceli gitops
+    enable``."""
+    from piceli.hosts.model import NixHost
+    from piceli.infra import Cluster
+    from piceli.infra.machines.provided import gitops_age_identity
+
+    for item in provided.consumers:
+        if isinstance(item, NixHost) and item.age_identity is not None:
+            yield _host_age(item)
+        elif isinstance(item, Cluster):
+            yield _operator(
+                gitops_age_identity(item.name), "age-identity",
+                f"sops files of provided secrets, read by the GitOps controller "
+                f"of cluster {item.name}",
+                where=f"in the controller of cluster {item.name} too: piceli "
+                "gitops enable puts it there (Secret piceli-sops-age)",
+            )  # fmt: skip
 
 
 #: The composition's Git Secret (``piceli secrets git``), in the cluster.
@@ -470,13 +498,16 @@ def needed_secrets(*declarations: Any) -> list[NeededSecret]:
     Takes :class:`~piceli.infra.Infrastructure`, ``Bucket``, ``NixCache``,
     ``NixHost``, ``NixRelease`` (its host's secrets; the cache's signing and
     write keys also on its build host), ``DevBuilds`` (none of its own),
-    ``SigningKey`` (0.32.0: a release signing key), or lists of them. Nothing is read: this is the declaration.
+    ``SigningKey`` (0.32.0: a release signing key), ``Provided`` (0.109.0:
+    the age identities of its consumers), or lists of them. Nothing is
+    read: this is the declaration.
     """
     from piceli.artifacts.file_signing import SigningKey
     from piceli.dev.model import DevBuilds
     from piceli.dev.nix import NixCache
     from piceli.hosts.model import NixHost
     from piceli.infra.machines.model import Bucket
+    from piceli.infra.machines.provided import Provided
     from piceli.infra.nix_releases import NixRelease
 
     found: dict[str, NeededSecret] = {}
@@ -501,6 +532,8 @@ def needed_secrets(*declarations: Any) -> list[NeededSecret]:
                 where="only in this store (or an SSH agent): back it up; "
                 "verifiers trust its public key in allowed_signers",
             )  # fmt: skip
+        elif isinstance(item, Provided):
+            yield from _of_provided(item)
         elif isinstance(item, (list, tuple, set, frozenset)):
             for each in item:
                 yield from walk(each)
