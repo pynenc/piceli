@@ -439,6 +439,61 @@ The cluster's owner does this once per cluster:
    status` unless a grant reaches the operator's tag; the proxies do appear
    once a companion is deployed.
 
+### The same name from inside the cluster (0.108.0)
+
+A pod of the cluster cannot resolve `*.ts.net` by default, so an app that
+is given its own tailnet URL (`https://NAME.TAILNET.ts.net/`) fails with
+`Name or service not known`. Two opt-in settings fix that, without leaving
+the path and certificate a tailnet device uses:
+
+```python
+from piceli.envs import Access, TailnetDns
+from piceli.infra import Cluster
+
+cluster = Cluster(
+    "lab", api="https://10.0.0.1:6443", credentials="lab",
+    access=Access(tailnet=True, https=True, in_cluster=True),
+    tailnet_dns=TailnetDns("10.43.0.53"),  # a free ClusterIP
+)
+```
+
+- `Access(in_cluster=True)` (needs `https=True`) adds the annotation
+  `tailscale.com/experimental-forward-cluster-traffic-via-ingress: "true"`
+  to each HTTPS companion: the operator's proxy then also takes traffic
+  from the cluster, on its pod IP. A plain companion (not HTTPS) cannot do
+  this; `piceli access` notes it (`in-cluster-https-only`).
+- `Cluster(tailnet_dns=TailnetDns(...))` makes `piceli cluster init`
+  install the operator's nameserver (a `DNSConfig` named `piceli-tailnet`,
+  its Service at the fixed `nameserver_ip`) and a CoreDNS server block that
+  forwards `ts.net` to it: the key `piceli-tailnet.server` of the ConfigMap
+  `coredns-custom` in `kube-system`. Only that key is written; the
+  ConfigMap's other keys stay.
+- The nameserver answers the names of the Ingresses marked `in_cluster`
+  (with the proxy pod's IP) and of the operator's egress Services. Give
+  `domain="TAILNET.ts.net"` to keep other `ts.net` names on the default
+  resolver.
+
+Before you turn it on:
+
+- **CoreDNS must import the ConfigMap.** K3s's CoreDNS imports
+  `coredns-custom`'s `*.server` keys. On another distribution, name the
+  ConfigMap its CoreDNS imports (`coredns_config=`, `coredns_namespace=`),
+  or have the cluster's owner add the import.
+- **One DNSConfig per cluster**: the operator allows only one.
+- **`nameserver_ip`** is a free address of the cluster's Service range
+  (k3s: `10.43.0.0/16`). Check with `kubectl get svc -A` that no Service
+  has it.
+- **Egress policies**: the calling pod connects to the proxy pod (in
+  `operator_namespace`) on port 443; a NetworkPolicy that limits its
+  egress must allow that.
+
+Check from any namespace:
+
+```sh
+kubectl run probe --rm -i --restart=Never --image=curlimages/curl -- \
+  curl -sS -o /dev/null -w '%{http_code}\n' https://NAME.TAILNET.ts.net/
+```
+
 ## Web pages and other services
 
 New in 0.31.0. Each forward has a scheme: what the port speaks. Only `http`

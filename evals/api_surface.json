@@ -1990,6 +1990,7 @@
     "nodes",
     "registry",
     "storage_class",
+    "tailnet_dns",
     "ui"
    ],
    "init": [
@@ -2002,6 +2003,7 @@
     "nodes",
     "registry",
     "storage_class",
+    "tailnet_dns",
     "ui"
    ],
    "methods": {
@@ -11548,6 +11550,28 @@
     "describe": []
    }
   },
+  "TailnetDns": {
+   "attrs": [
+    "coredns_config",
+    "coredns_namespace",
+    "describe",
+    "domain",
+    "nameserver_ip",
+    "objects",
+    "stub"
+   ],
+   "init": [
+    "coredns_config",
+    "coredns_namespace",
+    "domain",
+    "nameserver_ip"
+   ],
+   "methods": {
+    "describe": [],
+    "objects": [],
+    "stub": []
+   }
+  },
   "Target": {
    "attr_types": {
     "nodes": "TargetNode"
@@ -17110,6 +17134,9 @@
    "Tag": {
     "class": "Tag"
    },
+   "TailnetDns": {
+    "class": "TailnetDns"
+   },
    "env_down": {
     "params": [
      "approve",
@@ -18570,5 +18597,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.107.0"
+ "version": "0.108.0"
 }

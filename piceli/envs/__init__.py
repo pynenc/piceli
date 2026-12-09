@@ -27,7 +27,7 @@ Importing this package reads no file and contacts nothing.
 
 from typing import TYPE_CHECKING, Any
 
-from piceli.envs.access import Access
+from piceli.envs.access import Access, TailnetDns
 from piceli.envs.model import (
     Branch,
     BranchEnv,
@@ -70,6 +70,7 @@ __all__ = [
     "Rollout",
     "Stack",
     "Tag",
+    "TailnetDns",
     "env_down",
     "env_pipeline",
     "env_start",

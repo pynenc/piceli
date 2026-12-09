@@ -18,7 +18,10 @@ environment is deployed:
   renderer (:func:`ui_renderer`): no exposed Service, reached through
   ``piceli access ui``;
 - the ConfigMap ``piceli-cluster`` with the declaration (no credentials),
-  which ``gitops enable`` and the UI read.
+  which ``gitops enable`` and the UI read;
+- (0.108.0) with ``Cluster(tailnet_dns=...)``, the Tailscale operator's
+  nameserver (``DNSConfig``) and the CoreDNS stub that sends tailnet names
+  to it (one key merged into the CoreDNS custom ConfigMap).
 
 Nothing restarts k3s. A k3s node whose containerd does not read ``certs.d``
 loads the mirror only when k3s restarts; init and ``cluster status`` list
@@ -218,6 +221,9 @@ def render_objects(
         from piceli.dev.jobs import install_objects
 
         objects += install_objects(cluster)
+    if cluster.tailnet_dns is not None:
+        # 0.108.0: tailnet names resolve inside the cluster.
+        objects += cluster.tailnet_dns.objects()
     seen: set[tuple[str, str | None, str]] = set()
     unique: list[dict[str, Any]] = []
     for item in objects:
