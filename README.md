@@ -66,17 +66,17 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.106
+## What's new in 0.107
 
-- **A typed priority class.** `priority_class="system-node-critical"` on any
-  workload renders `priorityClassName`; `app.priority_class(name, value)`
-  declares a class below 1,000,000,000, and `HelmChart(priority_class=
-  HelmPriorityClass(...))` offers both as chart values, off by default.
-- **A value may patch an optional object.** A Service another value makes
-  optional can gain a port when a second value holds too; with the first off,
-  both are absent.
-- **`datadog`** joins the short names of the OpenTelemetry Collector
-  receivers a host build can include.
+- **Allowed values for a chart value.** `HelmChart(allowed={"mode": ["every",
+  "labelled", "off"]})` for a setting and `HelmValue(allowed=[...])` for a
+  value put `"enum"` in `values.schema.json`: `helm install --set mode=labeled`
+  fails on the schema and names the value. `values.yaml` and the README list
+  the values; the default must be one of them.
+- **Objects that render when a value is set.** `HelmChart(setting_objects=
+  {"environment": [config]})` for a setting and `HelmValue(objects=[...])`
+  for a string or list value render those objects only when the value is
+  not empty (`{{- if .Values.environment }}`).
 
 ## Web UI
 

@@ -4879,6 +4879,7 @@
     "values": "HelmValue"
    },
    "attrs": [
+    "allowed",
     "descriptions",
     "existing_secrets",
     "optional",
@@ -4892,6 +4893,7 @@
     "scheduling",
     "secret_values",
     "setting_keys",
+    "setting_objects",
     "settings",
     "storage_env",
     "storage_probe",
@@ -4900,6 +4902,7 @@
     "values"
    ],
    "init": [
+    "allowed",
     "descriptions",
     "existing_secrets",
     "optional",
@@ -4909,6 +4912,7 @@
     "requires",
     "retired",
     "scheduling",
+    "setting_objects",
     "settings",
     "storage_env",
     "storage_probe",
@@ -4995,17 +4999,23 @@
   },
   "HelmValue": {
    "attrs": [
+    "allowed",
     "default",
     "description",
+    "keys",
+    "objects",
     "resolved",
     "targets"
    ],
    "init": [
+    "allowed",
     "default",
     "description",
+    "objects",
     "targets"
    ],
    "methods": {
+    "keys": [],
     "resolved": []
    }
   },
@@ -18560,5 +18570,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.106.0"
+ "version": "0.107.0"
 }
