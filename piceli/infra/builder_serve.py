@@ -588,7 +588,11 @@ def _export(
     git("gc", "--quiet", "--prune=now")
     readable = run(["chmod", "-R", "a+rX", str(into)], check=False, capture_output=True)
     if readable.returncode != 0:
-        raise BuildFailed(f"checkout of {url} cannot be made readable")
+        # 0.111.0: chmod's words (the path it could not change and why).
+        raise BuildFailed(
+            f"checkout of {url} cannot be made readable ({_tail(readable)})",
+            _stderr(readable),
+        )
 
 
 def job_argv(wanted: Mapping[str, Any]) -> list[str]:

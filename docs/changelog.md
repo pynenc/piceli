@@ -4,6 +4,13 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.111.0
+
+- **A checkout that cannot be made readable says why.** The builder's last
+  checkout step (`chmod -R a+rX`) failed with only "checkout of URL cannot
+  be made readable"; it now carries chmod's message (the path it could not
+  change and the reason), as the Git steps before it do.
+
 ## Version 0.110.0
 
 - **Release an older ready candidate again.** Every candidate's steps

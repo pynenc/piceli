@@ -300,3 +300,16 @@ def test_a_tracked_file_missing_under_a_skip_worktree_flag_is_a_problem(
     assert checkout_problem(repo, commit, "product") == (
         "source 'product' lacks 1 tracked file(s) (changed.rs)"
     )
+
+
+def test_a_checkout_chmod_cannot_finish_says_why(repo: Path, tmp_path: Path) -> None:
+    commit = _git(repo, "rev-parse", "HEAD")
+    said = b"chmod: cannot access 'c/.git/objects/pack/tmp_pack_x': No such file"
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if argv[0] == "chmod":
+            return subprocess.CompletedProcess(argv, 1, b"", said)
+        return subprocess.run(argv, **kwargs)
+
+    with pytest.raises(BuildFailed, match=r"made readable .*tmp_pack_x.*No such file"):
+        export_source(str(repo), commit, tmp_path / "c", tmp_path / "git", run)
