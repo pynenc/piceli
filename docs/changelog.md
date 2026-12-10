@@ -4,6 +4,18 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.110.0
+
+- **Release an older ready candidate again.** Every candidate's steps
+  write their records (a signature file, a lock file) to the same paths of
+  the release branch, so once a newer candidate ran, a commit that passed
+  earlier had no head to release from, and `piceli gitops candidate request`
+  on it answered "already ready". Now the request runs its steps again on
+  the current head when its records no longer stand (the head pins another
+  commit, or a newer candidate pushed records after it); its prebuilds
+  follow and its image copies stay. Nothing moves without a request
+  ({doc}`release_candidates`).
+
 ## Version 0.109.0
 
 - **Secrets you provide.** A value only a person can make (a provider's

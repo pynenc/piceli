@@ -302,6 +302,17 @@ failed step stops the later ones and fails the candidate
 (`candidate-step-failed`). `piceli gitops candidate request COMMIT` runs it
 again.
 
+The records are one slot on the branch: each candidate's steps overwrite
+the last ones. So once a newer candidate has run, an older ready one no
+longer has a head to release from. `piceli gitops candidate request
+COMMIT` on that older candidate runs its steps again on the current head
+(0.110.0); its prebuilds follow, since the new head pins it. Its image
+copies stay. A candidate's records no longer stand when the last head read
+pins a release's gate input to another commit, or when another candidate's
+step of the same name pushed records after its own. Without a request
+nothing moves, so candidates never take the branch back and forth on their
+own; on a candidate whose records stand, the request changes nothing.
+
 ### What the command gets
 
 It runs in a checkout of the branch's head, with a clean environment:

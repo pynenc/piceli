@@ -732,3 +732,71 @@ def test_a_superseded_step_answer_is_dropped_and_an_unknown_one_refused() -> Non
     assert rig.record()["steps"]["sign"]["state"] != "done"
     with pytest.raises(GitOpsError, match="no such wanted step"):
         rig.candidates.step_done({"id": build, "host": "builder-1"})
+
+
+# ---------------------------------------------- overwritten records (0.110.0)
+
+
+def _ready_with_step(rig: Rig) -> None:
+    """Candidate C ready: its step pushed H2, its release prebuilt at H2."""
+    rig.poll()
+    rig.step_done(commit=H2, files=["config/release-signatures/web.sig"])
+    rig.heads["main"] = H2
+    rig.poll()
+    rig.publish()
+    rig.poll()
+    assert rig.record()["state"] == "ready"
+
+
+def test_a_request_runs_the_steps_again_once_a_newer_head_pins_another_commit() -> None:
+    rig = Rig(steps=(_sign(),))
+    _ready_with_step(rig)
+    rig.heads["main"] = H3  # a newer candidate's records: H3 pins D
+    rig.poll()
+    assert rig.record()["state"] == "ready"  # nothing moves without a request
+    assert rig.release()["pins"] == D
+    rig.candidates.request(C)
+    record = rig.record()
+    assert record["state"] == "building"
+    assert record["steps"]["sign"]["state"] == "waiting"
+    assert "commit" not in record["steps"]["sign"]
+    assert any("records again" in line for line in rig.logs)
+    rig.poll()
+    entry = rig.wanted()[rig.record()["steps"]["sign"]["build"]]
+    assert entry["commits"] == {"hosts": H3}  # on the current head
+    h4 = "4" * 40
+    rig.pins[h4] = C
+    rig.step_done(commit=h4, files=["config/release-signatures/web.sig"])
+    rig.heads["main"] = h4
+    rig.poll()
+    assert rig.release()["state"] == "building" and rig.release()["commit"] == h4
+    rig.publish()
+    rig.poll()
+    assert rig.record()["state"] == "ready"
+
+
+def test_a_request_leaves_a_ready_candidate_whose_records_stand() -> None:
+    rig = Rig(steps=(_sign(),))
+    _ready_with_step(rig)
+    before = json.loads(json.dumps(rig.record()))
+    rig.candidates.request(C)
+    assert rig.record()["steps"] == before["steps"]
+    assert rig.record()["state"] == "ready"
+    assert any("already ready" in line for line in rig.logs)
+
+
+def test_overwritten_names_a_later_push_of_another_candidate() -> None:
+    from piceli.gitops.candidate_steps import overwritten
+
+    mine = {
+        "steps": {"sign": {"state": "done", "commit": H2, "at": "2026-12-10T10:00:00Z"}}
+    }
+    newer = {
+        "steps": {"sign": {"state": "done", "commit": H3, "at": "2026-12-10T11:00:00Z"}}
+    }
+    older = {
+        "steps": {"sign": {"state": "done", "commit": H1, "at": "2026-12-10T09:00:00Z"}}
+    }
+    assert overwritten(C, mine, {C: mine, "e" * 40: older}) is None
+    why = overwritten(C, mine, {C: mine, D: newer})
+    assert why is not None and D[:12] in why
