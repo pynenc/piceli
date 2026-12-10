@@ -66,12 +66,10 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.110
+## What's new in 0.111
 
-- **Release an older ready candidate.** `piceli gitops candidate request`
-  on a ready candidate whose release records a newer candidate overwrote
-  runs its steps again on the current head, so any commit that passed can
-  still be released.
+- **A clearer checkout failure.** When the builder cannot make a checkout
+  readable, the error now names the path and chmod's reason.
 
 ## Web UI
 
