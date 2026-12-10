@@ -1065,8 +1065,23 @@ class Candidates:
             record.update(retry_at=None, attempts=0)
             self.log(f"candidate {full[:7]}: requested, trying again now")
             return full
-        if record is not None and record.get("state") in ("building", "ready"):
-            self.log(f"candidate {full[:7]}: requested, already {record['state']}")
+        if record is not None and record.get("state") == "ready":
+            from piceli.gitops import candidate_steps
+
+            why = candidate_steps.overwritten(full, record, self.records)
+            if why is None or not self.candidate.steps:
+                self.log(f"candidate {full[:7]}: requested, already ready")
+                return full
+            # 0.110.0: its records were overwritten by a newer candidate:
+            # its steps run again on the current head (the copies stay),
+            # then its releases are prebuilt from the head that pins it.
+            candidate_steps.rerun(record)
+            record.update(requested=True)
+            self._begin(full, record, now)
+            self.log(f"candidate {full[:7]}: requested, records again ({why})")
+            return full
+        if record is not None and record.get("state") == "building":
+            self.log(f"candidate {full[:7]}: requested, already building")
             return full
         if record is None:
             entry = every.get(full) or {}

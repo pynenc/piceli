@@ -66,13 +66,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.109
+## What's new in 0.110
 
-- **Secrets you provide.** `Provided(...)` declares a token only a person
-  has; `piceli secrets provide` writes it as a sops file from public keys,
-  `secrets status` shows it, and `secrets rewrap` adds a new host or
-  cluster without anyone typing the value again. The GitOps controller now
-  has `sops` and an age key of its own, so the file resolves in the cluster.
+- **Release an older ready candidate.** `piceli gitops candidate request`
+  on a ready candidate whose release records a newer candidate overwrote
+  runs its steps again on the current head, so any commit that passed can
+  still be released.
 
 ## Web UI
 

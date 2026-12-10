@@ -772,6 +772,53 @@ def retry(record: dict[str, Any]) -> None:
             step["state"] = "waiting"
 
 
+def overwritten(
+    commit: str, record: Mapping[str, Any], records: Mapping[str, Any]
+) -> str | None:
+    """Why the release records of the ready candidate ``commit`` no longer
+    stand on its branch (0.110.0), or ``None``.
+
+    They are one slot every candidate's steps overwrite. They no longer
+    stand when the last head read pins a release's gate input to another
+    commit, or when another candidate's step of the same name pushed a
+    commit after this one's step ran."""
+    for name, release in sorted((record.get("releases") or {}).items()):
+        if not isinstance(release, Mapping):
+            continue
+        pins, head = release.get("pins"), release.get("head")
+        if pins and pins != commit and head:
+            return f"head {str(head)[:COMMIT_LENGTH]} pins {str(pins)[:COMMIT_LENGTH]} ({name})"
+    for name, mine in sorted((record.get("steps") or {}).items()):
+        if not isinstance(mine, Mapping) or mine.get("state") != "done":
+            continue
+        ran = str(mine.get("at") or "")
+        for other, theirs in records.items():
+            if other == commit or not isinstance(theirs, Mapping):
+                continue
+            step = (theirs.get("steps") or {}).get(name)
+            if (
+                isinstance(step, Mapping)
+                and step.get("state") == "done"
+                and step.get("commit")
+                and str(step.get("at") or "") > ran
+            ):
+                return (
+                    f"candidate {other[:COMMIT_LENGTH]} pushed {name} records "
+                    f"{str(step['commit'])[:COMMIT_LENGTH]} after it"
+                )
+    return None
+
+
+def rerun(record: dict[str, Any]) -> None:
+    """``piceli gitops candidate request`` on a candidate whose records were
+    overwritten (0.110.0): its done steps run again on the current head."""
+    for step in (record.get("steps") or {}).values():
+        if isinstance(step, dict) and step.get("state") == "done":
+            for key in ("commit", "files", "claimed", "build", "base", "at"):
+                step.pop(key, None)
+            step["state"] = "waiting"
+
+
 # ---------------------------------------------------------------- status
 
 
