@@ -251,6 +251,14 @@ Before 0.99.2 both digests hashed every value and every Secret, so any
 change restarted every workload, and the first upgrade after an install
 restarted them all. Upgrading to a 0.99.2 chart restarts each workload once.
 
+Since 0.112.0 `configmaps-digest` hashes only the ConfigMap keys the pod
+reads: the key of an `env.valueFrom` entry, or the `items` of a mounted
+ConfigMap. One settings ConfigMap read by several workloads no longer
+restarts them all when one key changes. A read of the whole ConfigMap
+(`envFrom`, or a volume without `items`) still counts every key. A live
+value (below) is in no digest at all. Upgrading to a 0.112.0 chart restarts
+each workload whose digest changes, once.
+
 **Argo CD and `helm template`.** They render without a cluster, so `lookup`
 finds nothing and a generated value would change on every render (and roll
 the pods). There, the client creates the Secret (random values for the
@@ -656,6 +664,36 @@ name the objects on the value's line.
   list, an object the render lacks or that is optional under two values,
   and a `HelmValue` with neither targets nor objects. A `HelmOptional`'s
   `when=` names boolean values only, not these.
+
+### A value the program re-reads (0.112.0)
+
+Some programs re-read a file when it changes, for example a list of
+allowed addresses. `HelmValue(..., live=True)` marks such a value: changing
+it at `helm upgrade` restarts no pod. The kubelet updates the mounted file
+within a minute or two and the program picks it up. `values.yaml`, the
+schema and the README say "applies without a restart".
+
+```python
+chart = HelmChart(
+    pipeline,
+    values={
+        "alerts.allow": HelmValue(
+            "Addresses the alerts may reach",
+            targets=[("ConfigMap/shop-settings", "/data/allow")],
+            live=True,  # mounted with ConfigVolume(settings), no sub_path
+        ),
+    },
+)
+```
+
+- Every target is a key of a ConfigMap's `data` (`/data/<key>`).
+- Every pod that reads that key mounts the ConfigMap as a volume (or a
+  projected source) without `subPath`. The kubelet updates only those
+  files: an environment variable (`env`, `envFrom`) or a `subPath` mount
+  keeps the old value until the pod restarts, so the chart build refuses
+  them (`bundle-invalid`), naming the value, the pod and how it reads the key.
+- A new default in a new chart version still restarts the pods that read
+  the ConfigMap: the digest's fixed part hashes the ConfigMap as built.
 
 ### An install note for an optional value (0.95.0)
 

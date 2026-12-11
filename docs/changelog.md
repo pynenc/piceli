@@ -4,6 +4,29 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.112.0
+
+- **A value the program re-reads restarts no pod.** A pod's config digest
+  now covers only the ConfigMap keys it reads (its env keys, a volume's
+  `items`; a whole mounted ConfigMap still counts every key), so changing
+  one settings key rolls only the pods that read it. `HelmValue(...,
+  live=True)` marks a value the program re-reads from its mounted file: it
+  is left out of every digest, its description says "applies without a
+  restart", and the build refuses it when a pod reads its key through env
+  or a `subPath` mount (the kubelet refreshes only whole-volume mounts).
+  Upgrading to a chart built with 0.112.0 rolls once each pod whose digest
+  got narrower ({doc}`client_delivery`).
+- **A collector component from a fork.** A component entry may name a
+  replacement module: `"statsd => github.com/example/opentelemetry-collector-contrib/receiver/statsdreceiver v0.166.1-0.20261212000000-abcdef123456"`.
+  The build writes OCB's `replaces:`, pins the fork by version (a
+  pseudo-version for a commit), lists it in the summary and the provenance,
+  and names it in `THIRD-PARTY-NOTICES` under its own path with its
+  licence. A local directory is refused ({doc}`host_builds`).
+- **`storage.size` states the declared sizes.** Its description, values
+  comment and README line say the chart's claim sizes, not a fixed
+  "10Gi"; each claim with its size when they differ, no number without a
+  claim.
+
 ## Version 0.111.0
 
 - **A checkout that cannot be made readable says why.** The builder's last

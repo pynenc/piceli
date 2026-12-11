@@ -78,6 +78,10 @@ exporters:
   - gomod: "go.opentelemetry.io/collector/exporter/otlphttpexporter v0.166.0"
 """
 RULE = "=" * 72
+STATSD = f"{CONTRIB}/receiver/statsdreceiver"
+FORK = "github.com/example/opentelemetry-collector-contrib/receiver/statsdreceiver"
+PSEUDO = "v0.166.1-0.20261212000000-abcdef123456"
+REPLACED = COLLECTOR.replace('"statsd"', f'"statsd => {FORK} {PSEUDO}"')
 
 
 def write(
@@ -142,6 +146,91 @@ def test_the_datadog_receiver_short_name_resolves(tmp_path: Path) -> None:
     assert collector is not None
     assert f"{module} v0.166.0" in collector.gomods("receivers")
     assert f'  - gomod: "{module} v0.166.0"\n' in collector.manifest
+
+
+def test_the_transform_processor_short_name_resolves(tmp_path: Path) -> None:
+    module = f"{CONTRIB}/processor/transformprocessor"
+    assert host_collector.COMPONENTS["processors"]["transform"] == module
+    assert "transform" in host_collector.known("processors")
+    table = COLLECTOR.replace('"resource"', '"transform"')
+    collector = load(tmp_path, collector=table).images[0].collector
+    assert collector is not None
+    assert f"{module} v0.166.0" in collector.gomods("processors")
+
+
+def test_a_component_may_be_replaced_by_a_fork_module(tmp_path: Path) -> None:
+    """0.112.0: ``"<component> => <module path> <version>"`` keeps the upstream
+    gomod and adds OCB's ``replaces`` line."""
+    spec = load(tmp_path / "a", collector=REPLACED)
+    collector = spec.images[0].collector
+    assert collector is not None
+    line = f"{STATSD} => {FORK} {PSEUDO}"
+    assert collector.replaces == (line,)
+    assert f"{STATSD} v0.166.0" in collector.gomods("receivers")
+    assert collector.manifest == MANIFEST + f'replaces:\n  - "{line}"\n'
+    assert collector.to_dict()["replaces"] == [line]
+    assert spec.images[0].to_dict()["collector"]["replaces"] == [line]
+    built = {"go": "go1.26.11", "modules": []}
+    assert host_collector.summary(collector, built)["replaces"] == [line]
+
+    plain_spec = load(tmp_path / "b")
+    plain = plain_spec.images[0].collector
+    assert plain is not None and plain.replaces == ()
+    assert "replaces" not in plain.to_dict()
+    assert "replaces" not in host_collector.summary(plain, built)
+    assert "replaces:" not in plain.manifest
+    assert collector.manifest_sha256 != plain.manifest_sha256
+    assert spec.spec_sha256 != plain_spec.spec_sha256
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        f"{STATSD} v0.166.0 => {FORK} v0.166.1",
+        f"statsd => {FORK} v1.2.3-rc.1",
+        f"statsd => {FORK} v0.0.0-20261212000000-abcdef123456",
+        f"statsd => {FORK} v0.166.1-rc.1.0.20261212000000-abcdef123456",
+        f"statsd => {FORK} v2.0.0+incompatible",
+        f"statsd => {STATSD} v0.166.1-0.20261212000000-abcdef123456",
+    ],
+)
+def test_a_replacement_takes_a_semver_or_a_pseudo_version(
+    tmp_path: Path, entry: str
+) -> None:
+    table = COLLECTOR.replace('"statsd"', f'"{entry}"')
+    collector = load(tmp_path, collector=table).images[0].collector
+    assert collector is not None
+    fork, version = entry.split(" => ")[1].split(" ")
+    assert collector.replaces == (f"{STATSD} => {fork} {version}",)
+    assert f"{STATSD} v0.166.0" in collector.gomods("receivers")
+
+
+@pytest.mark.parametrize(
+    ("entry", "words"),
+    [
+        ("statsd => ./statsdreceiver", "local directory"),
+        ("statsd => ../fork/receiver/statsdreceiver v0.166.1", "local directory"),
+        ("statsd => /src/fork/receiver/statsdreceiver", "local directory"),
+        (f"statsd => {FORK}", "without a version"),
+        (f"statsd => {FORK} 0.166.1", "not a semver or a Go pseudo-version"),
+        (f"statsd => {FORK} latest", "not a semver or a Go pseudo-version"),
+        (f"statsd => {FORK} v0.166", "not a semver or a Go pseudo-version"),
+        (
+            "statsd => github.com/example/opentelemetry-collector-contrib"
+            "/receiver/otlpreceiver v0.166.1",
+            f"does not replace {STATSD}",
+        ),
+        (f"statsd =>{FORK} v0.166.1", "is not '<component> => <module path>"),
+        (f"statsd => {FORK} v0.166.1 => x", "is not '<component> => <module path>"),
+        (f"statsd => {FORK} v0.166.1 extra", "is not '<module path> <version>'"),
+        (f"nosuch => {FORK} v0.166.1", "unknown component 'nosuch'"),
+    ],
+)
+def test_a_replacement_that_cannot_be_used_is_refused(
+    tmp_path: Path, entry: str, words: str
+) -> None:
+    table = COLLECTOR.replace('"statsd"', f'"{entry}"')
+    assert words in refused(tmp_path, collector=table)
 
 
 def test_renamed_types_take_both_spellings(tmp_path: Path) -> None:
@@ -396,7 +485,7 @@ def test_buildinfo_lists_the_linked_modules_sorted() -> None:
     go, modules = host_collector.parse_buildinfo(BUILDINFO.format(binary="/b/otelcol"))
     assert go == "go1.26.11"
     assert modules == [
-        GoModule("example.org/new", "v1.1.0", "h1:new="),
+        GoModule("example.org/new", "v1.1.0", "h1:new=", "example.org/old v1.0.0"),
         GoModule("github.com/BurntSushi/toml", "v1.4.0", "h1:toml="),
         GoModule(
             "go.opentelemetry.io/collector/receiver/otlpreceiver",
@@ -412,6 +501,47 @@ def test_buildinfo_lists_the_linked_modules_sorted() -> None:
     assert raised.value.code == "collector-notices-failed"
     with pytest.raises(BuildSpecError):
         host_collector.parse_buildinfo("not a binary\n")
+
+
+def test_notices_list_a_replacement_under_the_fork_path(tmp_path: Path) -> None:
+    """0.112.0: the fork's licence comes from the fork's module directory,
+    and its section says which module it replaces."""
+    goroot, cache = tmp_path / "go", tmp_path / "mod"
+    goroot.mkdir()
+    (goroot / "LICENSE").write_text("Go\n")
+    module(cache, f"{FORK}@{PSEUDO}", {"LICENSE": "Apache fork\n"})
+    text = (
+        "/b/otelcol: go1.26.11\n"
+        "\tpath\tpiceli.dev/otelcol\n"
+        f"\tdep\t{STATSD}\tv0.166.0\th1:up=\n"
+        f"\t=>\t{FORK}\t{PSEUDO}\th1:fork=\n"
+        "\tbuild\tCGO_ENABLED=0\n"
+    )
+    go, modules = host_collector.parse_buildinfo(text)
+    assert modules == [GoModule(FORK, PSEUDO, "h1:fork=", f"{STATSD} v0.166.0")]
+    assert modules[0].to_dict() == {
+        "path": FORK,
+        "version": PSEUDO,
+        "sum": "h1:fork=",
+    }
+    notices = host_collector.notices(modules, go, goroot, cache, "shop/collector")
+    assert (
+        "\n".join(
+            [
+                RULE,
+                f"{FORK} {PSEUDO}",
+                RULE,
+                f"This module replaces {STATSD} v0.166.0 in the collector's "
+                "build (a Go module replacement).",
+                "",
+                "--- LICENSE ---",
+                "",
+                "Apache fork",
+            ]
+        )
+        in notices
+    )
+    assert f"{RULE}\n{STATSD}" not in notices
 
 
 # ------------------------------------------------------------------ SBOM

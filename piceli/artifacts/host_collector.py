@@ -26,10 +26,22 @@ directory::
     <target>/piceli-collector/<image>/build/otelcol        the binary
     <target>/piceli-collector/<image>/THIRD-PARTY-NOTICES
 
+0.112.0: an entry may carry a fork's module in place of the upstream one,
+``"<component> => <module path> <version>"``, the version a semver or a Go
+pseudo-version, for example (one string, split here to fit)::
+
+    "statsd => github.com/example/opentelemetry-collector-contrib"
+    "/receiver/statsdreceiver v0.166.1-0.20261212000000-abcdef123456"
+
+The manifest keeps the upstream ``gomod`` and adds OCB's ``replaces`` line
+``"<upstream module> => <fork module> <version>"``. A local directory, a
+version that is not a semver, or a module of another component is refused.
+
 After the build, ``go version -m`` lists the modules linked into the
 binary; :func:`notices` writes each one's licence and notice files (from
-the module cache) and Go's own licence into ``THIRD-PARTY-NOTICES``, and the
-SBOM (software bill of materials) lists each module
+the module cache; a replacement under its fork's path) and Go's own licence
+into ``THIRD-PARTY-NOTICES``, and the SBOM (software bill of materials) lists
+each module
 (:func:`piceli.artifacts.attestations.go_packages`).
 
 Errors: ``invalid-spec`` for a table that cannot be read,
@@ -135,10 +147,22 @@ STABLE: Mapping[str, Mapping[str, tuple[str, str]]] = {
 
 _VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 _SHORT = re.compile(r"[a-z0-9][a-z0-9_]{0,63}")
+_MODULE = r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:/[A-Za-z0-9._~-]+)+"
 _PIN = re.compile(
-    r"([a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:/[A-Za-z0-9._~-]+)+)"
+    rf"({_MODULE})"
     r" (v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?)"
 )
+#: 0.112.0: the version of a replacement module: a semver release or
+#: pre-release, which covers Go's pseudo-versions
+#: (``vX.Y.Z-0.yyyymmddhhmmss-<12 hex>``, ``vX.0.0-yyyymmddhhmmss-<12 hex>``,
+#: ``vX.Y.Z-pre.0.yyyymmddhhmmss-<12 hex>``); ``+incompatible`` as Go allows.
+_REPLACE_VERSION = re.compile(
+    r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+incompatible)?"
+)
+_MAJOR = re.compile(r"v[0-9]+")
+#: The separator of a replacement entry.
+ARROW = " => "
 _NOTICE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE")
 _RULE = "=" * 72
 
@@ -152,6 +176,9 @@ class CollectorSpec:
     components: tuple[tuple[str, tuple[str, ...]], ...]
     binary: str = DEFAULT_BINARY
     notices: str = DEFAULT_NOTICES
+    #: 0.112.0: ``"<upstream module> => <fork module> <version>"`` lines, as
+    #: OCB's manifest writes them, in the order of the components.
+    replaces: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -159,6 +186,7 @@ class CollectorSpec:
             "binary": self.binary,
             "notices": self.notices,
             "components": {kind: list(items) for kind, items in self.components},
+            **({"replaces": list(self.replaces)} if self.replaces else {}),
         }
 
     def gomods(self, kind: str) -> tuple[str, ...]:
@@ -212,6 +240,54 @@ def _component(kind: str, entry: Any, version: str, image: str) -> str:
     return f"{module} v{version}"
 
 
+def _leaf(module: str) -> str:
+    """The component's directory: the last path element, past a ``/vN``."""
+    parts = module.split("/")
+    if len(parts) > 1 and _MAJOR.fullmatch(parts[-1]):
+        return parts[-2]
+    return parts[-1]
+
+
+def _replaced(
+    kind: str, entry: Any, version: str, image: str
+) -> tuple[str, str | None]:
+    """0.112.0: an entry and its replacement: the ``gomod`` line and, for
+    ``"<component> => <module path> <version>"``, the ``replaces`` line."""
+    if not isinstance(entry, str) or "=>" not in entry:
+        return _component(kind, entry, version, image), None
+    where = f"image {image!r}: collector.{kind}"
+    left, _, right = entry.partition(ARROW)
+    if not left or not right or "=>" in right:
+        raise _fail(
+            f"{where}: {entry[:160]!r} is not '<component> => <module path> <version>'"
+        )
+    line = _component(kind, left, version, image)
+    upstream = line.split(" ", 1)[0]
+    fields = right.split(" ")
+    if fields[0].startswith((".", "/", "~")) or len(fields) == 1:
+        raise _fail(
+            f"{where}: {entry[:160]!r} replaces {upstream} by a local directory "
+            "or without a version; name the fork's module path and its version "
+            "(a semver or a Go pseudo-version), so the build fetches it and its "
+            "licence from the module cache"
+        )
+    if len(fields) != 2 or re.fullmatch(_MODULE, fields[0]) is None:
+        raise _fail(f"{where}: {right[:160]!r} is not '<module path> <version>'")
+    fork, wanted = fields
+    if _REPLACE_VERSION.fullmatch(wanted) is None:
+        raise _fail(
+            f"{where}: {wanted[:80]!r} is not a semver or a Go pseudo-version "
+            "(for example v0.166.1 or v0.166.1-0.20261212000000-abcdef123456)"
+        )
+    if _leaf(fork) != _leaf(upstream):
+        raise _fail(
+            f"{where}: {fork} does not replace {upstream}: a replacement is "
+            f"the same component's module in a fork (a path ending in "
+            f"/{_leaf(upstream)})"
+        )
+    return line, f"{upstream}{ARROW}{fork} {wanted}"
+
+
 def parse(value: Any, image: str) -> CollectorSpec:
     """``[output.image.collector]`` of image ``image``.
 
@@ -225,6 +301,7 @@ def parse(value: Any, image: str) -> CollectorSpec:
             'release such as "0.166.0" (OCB and the distribution use it)'
         )
     components: list[tuple[str, tuple[str, ...]]] = []
+    replaces: list[str] = []
     modules: set[str] = set()
     for kind in KINDS:
         items = value.get(kind, [])
@@ -235,7 +312,9 @@ def parse(value: Any, image: str) -> CollectorSpec:
             )
         lines = []
         for entry in items:
-            line = _component(kind, entry, version, image)
+            line, replace = _replaced(kind, entry, version, image)
+            if replace is not None:
+                replaces.append(replace)
             module = line.split(" ", 1)[0]
             if module in modules:
                 raise _fail(
@@ -255,7 +334,7 @@ def parse(value: Any, image: str) -> CollectorSpec:
     notices = _abs_path(value.get("notices", DEFAULT_NOTICES), "collector.notices")
     if binary == notices:
         raise _fail(f"image {image!r}: collector.binary and notices are one path")
-    return CollectorSpec(version, tuple(components), binary, notices)
+    return CollectorSpec(version, tuple(components), binary, notices, tuple(replaces))
 
 
 def check_image(item: Mapping[str, Any], spec: CollectorSpec) -> None:
@@ -295,7 +374,8 @@ def manifest(spec: CollectorSpec) -> str:
     ``output_path`` is relative (OCB runs in the image's collector
     directory), so the text, and its sha256, is the same on every machine.
     OCB adds its default configuration providers (env, file, http, https,
-    yaml) when the manifest names none.
+    yaml) when the manifest names none. 0.112.0: a ``replaces`` list when a
+    component is replaced by a fork's module.
     """
     lines = [
         "# Written by piceli for a host build; changes are overwritten.",
@@ -309,6 +389,9 @@ def manifest(spec: CollectorSpec) -> str:
     for kind, items in spec.components:
         lines.append(f"{kind}:")
         lines.extend(f"  - gomod: {json.dumps(item)}" for item in items)
+    if spec.replaces:
+        lines.append("replaces:")
+        lines.extend(f"  - {json.dumps(item)}" for item in spec.replaces)
     return "\n".join(lines) + "\n"
 
 
@@ -318,6 +401,7 @@ def summary(spec: CollectorSpec, built: Mapping[str, Any]) -> dict[str, Any]:
         "version": spec.version,
         "manifest_sha256": spec.manifest_sha256,
         "components": {kind: list(items) for kind, items in spec.components},
+        **({"replaces": list(spec.replaces)} if spec.replaces else {}),
         "go": built.get("go"),
         "go_modules": len(built.get("modules") or ()),
     }
@@ -430,6 +514,9 @@ class GoModule:
     path: str
     version: str
     sum: str | None = None
+    #: 0.112.0: ``"<path> <version>"`` of the module this one replaces (a
+    #: ``=>`` line of ``go version -m``).
+    replaces: str | None = None
 
     def to_dict(self) -> dict[str, str]:
         found = {"path": self.path, "version": self.version}
@@ -502,7 +589,13 @@ def parse_buildinfo(text: str) -> tuple[str, list[GoModule]]:
                 raise BuildSpecError(
                     "collector-notices-failed", "go version -m: '=>' before a dep"
                 )
-            found[-1] = module
+            replaced = found[-1]
+            found[-1] = GoModule(
+                module.path,
+                module.version,
+                module.sum,
+                f"{replaced.path} {replaced.version}",
+            )
         else:
             found.append(module)
     unique = {(item.path, item.version): item for item in found}
@@ -556,7 +649,9 @@ def notices(
 ) -> str:
     """``THIRD-PARTY-NOTICES``: Go's licence, then per linked module (by path
     and version) its licence and notice files. A module without one uses
-    the nearest parent module of the list that has one, and says so.
+    the nearest parent module of the list that has one, and says so. A
+    replacement module is listed under its own path, from its own directory
+    in the module cache, and says which module it replaces.
 
     :raises BuildSpecError: ``collector-notices-failed`` (a module missing
         from the cache), ``collector-licence-missing``.
@@ -589,7 +684,12 @@ def notices(
     )
     for module in ordered:
         files = own[module.path]
-        note = None
+        notes: list[str] = []
+        if module.replaces:
+            notes.append(
+                f"This module replaces {module.replaces} in the collector's "
+                "build (a Go module replacement)."
+            )
         if not files:
             parent = _parent(module.path, own)
             if parent is None:
@@ -600,11 +700,13 @@ def notices(
                     "the collector has one",
                 )
             files = own[parent]
-            note = (
+            notes.append(
                 f"This module has no licence file of its own; these are the "
                 f"files of its parent module {parent} {by_path[parent].version}."
             )
-        lines += _section(f"{module.path} {module.version}", note, files)
+        lines += _section(
+            f"{module.path} {module.version}", "\n".join(notes) or None, files
+        )
     return "\n".join(lines) + "\n"
 
 
