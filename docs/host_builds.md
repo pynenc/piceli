@@ -760,6 +760,27 @@ exporters = ["otlp_http"]
   collector 0.166.0), so it needs the full pin. An unknown name, a module
   listed twice, or a collector without a receiver or an exporter is refused
   (`invalid-spec`, the message lists the known names).
+- **A fork's module (0.112.0).** To carry a fork's change to one component
+  until upstream merges it, write the entry as
+  `"<component> => <module path> <version>"`:
+
+  ```toml
+  receivers = ["otlp",
+               "statsd => github.com/example/opentelemetry-collector-contrib/receiver/statsdreceiver v0.166.1-0.20261212000000-abcdef123456"]
+  ```
+
+  The left side is the component as usual (a short name or a full pin);
+  the right side is the fork's module path and its version, a semver or a
+  Go pseudo-version (`vX.Y.Z-0.<date and time>-<12 hex of the commit>`).
+  The manifest keeps the upstream `gomod` and adds OCB's
+  `replaces` line `"<upstream module> => <fork module> <version>"`. The fork
+  must be the same component (a path ending in the same directory, here
+  `/statsdreceiver`). A local directory (`./x`, `/x`, or no version), a
+  version that is not a semver, or another component's module is refused
+  (`invalid-spec`). The notices list the fork under its own path, with its
+  own licence, and say which module it replaces; the receipt and the
+  provenance list the replacement, and the manifest's sha256 changes with
+  it.
 - **What runs.** After the spec's own commands (if any), for each platform:
   Piceli writes the OCB manifest (the distribution and only those
   components; OCB adds its default configuration providers) to
@@ -782,8 +803,8 @@ exporters = ["otlp_http"]
   (`collector-licence-missing`).
 - **Records.** The SBOM lists every linked module (`pkg:golang/<path>@<version>`,
   its `go.sum` hash as a comment) and the Go standard library; the
-  provenance and the receipt record the version, the components and the
-  manifest's sha256. The plan hash, the spec digest and a composition's
+  provenance and the receipt record the version, the components (and their
+  replacements) and the manifest's sha256. The plan hash, the spec digest and a composition's
   change key cover the table.
 
 Building needs public HTTPS (the Go module proxy) the first time; set

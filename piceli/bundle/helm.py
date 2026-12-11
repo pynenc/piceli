@@ -86,7 +86,13 @@ kustomize base and ``prepare.sh``:
   values its own ConfigMaps read, and its ``secrets-digest`` only the
   values of the Secrets it reads, made once per render: a value change
   rolls only the workloads that read it, and an unchanged upgrade after an
-  install rolls nothing.
+  install rolls nothing. Since 0.112.0 it hashes only the ConfigMap keys
+  the pod reads (``configMapKeyRef``, the ``items`` of a volume); a read of
+  the whole ConfigMap still counts every key.
+- **Live values** (0.112.0). ``HelmValue(live=True)``: the program re-reads
+  the value from its mounted file, so no digest hashes it and changing it
+  rolls nothing. Every pod reading its ConfigMap key must mount it as a
+  whole volume (no ``subPath``, no environment variable).
 
 Cluster-scoped objects (ClusterRoles and their bindings) are part of the
 release, so ``helm uninstall`` removes them. The chart is deterministic: the
@@ -132,6 +138,8 @@ CONFIG_DIGEST = "configmaps-digest"
 SECRET_DIGEST = "secrets-digest"
 NAMESPACE_ANNOTATION = "namespace"
 HELM_RELEASE = "helm-release"
+#: 0.112.0: appended to the description of a live value (``HelmValue(live=True)``).
+LIVE_NOTE = " (applies without a restart)"
 _SCALAR = re.compile(r"'?__piceli_helm_(\d+)__'?")
 _KEY = re.compile(r"^(?P<indent> *)'?~~piceli_helm_(?P<site>\d+)'?: null$", re.M)
 _TOKEN = re.compile(r"\{\{|\}\}|\{(?:secret:)?([a-z][a-z0-9_.-]{0,190})\}")
@@ -364,6 +372,15 @@ class HelmValue:
     optional under one value only, and the value cannot be named in another
     value's ``when``. Another value may patch the objects (0.106.0).
 
+    ``live`` (0.112.0) says the program re-reads the value from its mounted
+    file, so changing it restarts nothing: no pod's ``configmaps-digest``
+    hashes it, and ``values.yaml``, the schema and the README say it applies
+    without a restart. Every target is a key of a ConfigMap's ``data``, and
+    every pod that reads that key mounts it as a configMap volume (or a
+    projected configMap source) without ``subPath``: the kubelet refreshes
+    only those. A key read through ``env``, ``envFrom`` or a ``subPath``
+    mount is refused (``bundle-invalid``).
+
     Example::
 
         HelmValue("Namespaces whose pods may send", targets=[(
@@ -376,6 +393,7 @@ class HelmValue:
     default: Any = None
     allowed: Sequence[Any] | None = None
     objects: Sequence[Any] = ()
+    live: bool = False
 
     def resolved(self) -> list[tuple[str, list[str]]]:
         """``("Kind/name", pointer parts)`` of each target."""
@@ -962,14 +980,18 @@ class _Templater:
         #: 0.62.0: value path → its ``values.yaml`` default.
         self.value_defaults = dict(value_defaults or {})
         self.storage_env = dict(storage_env or {})
-        #: 0.99.2: ConfigMap name → the value paths its content reads.
-        self.config_reads: dict[str, frozenset[str]] = {}
+        #: 0.99.2: ConfigMap name → the value paths its content reads; 0.112.0:
+        #: as ``(value path, data key)``, the key ``None`` when the value is
+        #: not one data key (it counts for every reader).
+        self.config_reads: dict[str, frozenset[tuple[str, str | None]]] = {}
         #: 0.99.2: app Secret name → the generator outputs it holds.
         self.secret_outputs: dict[str, tuple[str, ...]] = {}
         self.placed: set[tuple[str, int]] = set()  # (value path, target number)
         self.env_set: set[str] = set()
         self.sites: list[_Site] = []
         self.claims = False  # a StatefulSet with claim templates
+        #: 0.112.0: each claim's declared size, by a name the texts show.
+        self.claim_sizes: dict[str, str] = {}
 
     def scalar(self, expression: str) -> str:
         self.sites.append(_Site(expression))
@@ -1026,7 +1048,7 @@ class _Templater:
                 if value is not None:
                     data[key] = self.setting(value)
         if kind == "PersistentVolumeClaim":
-            self.storage(manifest.setdefault("spec", {}))
+            self.storage(manifest.setdefault("spec", {}), str(metadata.get("name")))
         pod_path = _POD_PATHS.get(kind)
         if pod_path is not None:
             self.workload(manifest, pod_path)
@@ -1086,7 +1108,7 @@ class _Templater:
             f'{{{{ printf "%s:%s" $.Release.Namespace {rest} | toJson }}}}'
         )
 
-    def storage(self, spec: dict[str, Any]) -> None:
+    def storage(self, spec: dict[str, Any], claim: str) -> None:
         fallback = spec.get("storageClassName") or self.storage_class
         expression = "$.Values.storageClass"
         if fallback:
@@ -1094,6 +1116,7 @@ class _Templater:
         self.optional(spec, "storageClassName", expression)
         requests = (spec.get("resources") or {}).get("requests")
         if isinstance(requests, dict) and isinstance(requests.get("storage"), str):
+            self.claim_sizes[claim] = requests["storage"]
             size = _literal(requests["storage"])
             requests["storage"] = self.scalar(
                 f"{{{{ {_value('storage.size')} | default {size} | toJson }}}}"
@@ -1102,9 +1125,11 @@ class _Templater:
     def workload(self, manifest: dict[str, Any], pod_path: Sequence[str]) -> None:
         spec = manifest.get("spec") or {}
         templates = spec.get("volumeClaimTemplates") or ()
+        owner = str((manifest.get("metadata") or {}).get("name"))
         for template in templates:
             if isinstance(template, dict):
-                self.storage(template.setdefault("spec", {}))
+                name = (template.get("metadata") or {}).get("name")
+                self.storage(template.setdefault("spec", {}), f"{name} of {owner}")
         if manifest.get("kind") == "StatefulSet" and templates:
             self.claims = True
             policy = spec.setdefault("persistentVolumeClaimRetentionPolicy", {})
@@ -1155,6 +1180,8 @@ class _Templater:
 
         ``configmaps-digest``: the bundle's digest of the ConfigMaps the pod
         reads, and the values written into those ConfigMaps (``config_reads``).
+        0.112.0: only the values of the keys the pod reads (a read of the
+        whole ConfigMap counts them all); live values are left out.
         A value the pod template itself reads changes the template anyway.
         ``secrets-digest``: the bundle's digest and the generated values held
         by the Secrets the pod reads, from the same memoized
@@ -1166,12 +1193,13 @@ class _Templater:
         config_key = self.naming.key(CONFIG_DIGEST)
         own = annotations.get(config_key)
         if isinstance(own, str):
+            keys = _config_keys(pod)
             reads = sorted(
                 {
                     path
-                    for kind, name in refs
-                    if kind == "ConfigMap"
-                    for path in self.config_reads.get(name, ())
+                    for name, read in keys.items()
+                    for path, key in self.config_reads.get(name, ())
+                    if read is None or key is None or key in read
                 }
             )
             parts = [_literal(own)]
@@ -1743,6 +1771,8 @@ class HelmBundle:
     required: tuple[str, ...]
     cluster_objects: tuple[str, ...]
     claims: bool
+    #: 0.112.0: each claim's declared size (``storage.size`` texts).
+    claim_sizes: tuple[tuple[str, str], ...] = ()
     #: 0.31.0: the optional-object values, the values written into objects,
     #: and the keys an ``existingSecret`` holds (empty: not offered).
     optional: tuple[str, ...] = ()
@@ -1948,15 +1978,21 @@ def _config_reads(
     settings: Mapping[tuple[str, str], str],
     values_at: Mapping[str, Sequence[tuple[list[str], str, int]]],
     gates: Mapping[str, Collection[str]],
-) -> dict[str, frozenset[str]]:
+    live: Collection[str] = (),
+) -> dict[str, frozenset[tuple[str, str | None]]]:
     """0.99.2: ConfigMap name → the value paths its rendered content reads.
 
     The same reads :meth:`_Templater.manifest` writes: a setting per key
     (``settings``: ``(ConfigMap, key)`` → value), each :class:`HelmValue`
     aimed at it (``values_at``), and the boolean values that make it
     optional or patch it (``gates``: file → value names). ``objects`` are
-    the base render and every variant."""
-    reads: dict[str, set[str]] = {}
+    the base render and every variant.
+
+    0.112.0: each path comes with the ``data`` key it writes, or ``None``
+    when it is not one key (a gate, a value aimed elsewhere in the
+    ConfigMap): such a path counts for every reader. The ``live`` values
+    are left out."""
+    reads: dict[str, set[tuple[str, str | None]]] = {}
     for item in objects:
         if item.kind != "ConfigMap":
             continue
@@ -1964,12 +2000,154 @@ def _config_reads(
         for key in item.manifest.get("data") or {}:
             value = settings.get((item.name, key))
             if value is not None:
-                found.add(value)
-        found.update(
-            value for _p, value, _n in values_at.get(f"ConfigMap/{item.name}", ())
-        )
-        found.update(gates.get(item.file, ()))
+                found.add((value, key))
+        for parts, value, _n in values_at.get(f"ConfigMap/{item.name}", ()):
+            if value not in live:
+                found.add((value, _data_key(parts)))
+        found.update((value, None) for value in gates.get(item.file, ()))
     return {name: frozenset(paths) for name, paths in reads.items()}
+
+
+def _data_key(parts: Sequence[str]) -> str | None:
+    """0.112.0: the ConfigMap ``data`` key a pointer names (``/data/<key>``)."""
+    return parts[1] if len(parts) == 2 and parts[0] == "data" else None
+
+
+def _config_key_reads(pod: Mapping[str, Any]) -> list[tuple[str, str | None, str]]:
+    """0.112.0: ``(ConfigMap, key, how)`` of each ConfigMap read of a pod spec.
+
+    ``key`` is ``None`` for a read of the whole ConfigMap: ``envFrom``, or a
+    volume (or projected source) without ``items``. ``how`` is ``env``
+    (``configMapKeyRef``), ``envFrom``, ``volume``, or ``subPath``: a
+    volume mount of one file, which the kubelet never refreshes. The same
+    ConfigMaps as ``pod_references``."""
+    containers = [
+        container
+        for group in ("initContainers", "containers", "ephemeralContainers")
+        for container in pod.get(group) or ()
+        if isinstance(container, Mapping)
+    ]
+    sub_paths: dict[str, set[str]] = {}
+    for container in containers:
+        for mount in container.get("volumeMounts") or ():
+            if isinstance(mount, Mapping) and mount.get("subPath"):
+                sub_paths.setdefault(str(mount.get("name")), set()).add(
+                    str(mount["subPath"])
+                )
+    reads: list[tuple[str, str | None, str]] = []
+    for volume in pod.get("volumes") or ():
+        if not isinstance(volume, Mapping):
+            continue
+        sources = [volume.get("configMap")] + [
+            source.get("configMap")
+            for source in (volume.get("projected") or {}).get("sources") or ()
+            if isinstance(source, Mapping)
+        ]
+        cuts = sub_paths.get(str(volume.get("name")), set())
+        for source in sources:
+            name = _ref_name(source)
+            if name is None:
+                continue
+            assert isinstance(source, Mapping)
+            items = [
+                item for item in source.get("items") or () if isinstance(item, Mapping)
+            ]
+            if not items:
+                # The whole ConfigMap: each key is the file of its own name.
+                reads.append((name, None, "volume"))
+                reads.extend((name, cut, "subPath") for cut in sorted(cuts))
+                continue
+            for item in items:
+                key = str(item.get("key"))
+                path = str(item.get("path") or key)
+                cut = any(path == c or path.startswith(f"{c}/") for c in cuts)
+                reads.append((name, key, "subPath" if cut else "volume"))
+    for container in containers:
+        for item in container.get("env") or ():
+            source = item.get("valueFrom") if isinstance(item, Mapping) else None
+            ref = source.get("configMapKeyRef") if isinstance(source, Mapping) else None
+            name = _ref_name(ref)
+            if name is not None:
+                assert isinstance(ref, Mapping)
+                reads.append((name, str(ref.get("key")), "env"))
+        for item in container.get("envFrom") or ():
+            ref = item.get("configMapRef") if isinstance(item, Mapping) else None
+            name = _ref_name(ref)
+            if name is not None:
+                reads.append((name, None, "envFrom"))
+    return reads
+
+
+def _ref_name(ref: Any) -> str | None:
+    """The ``name`` of a ConfigMap reference, when it has one."""
+    name = ref.get("name") if isinstance(ref, Mapping) else None
+    return name if isinstance(name, str) and name else None
+
+
+def _config_keys(pod: Mapping[str, Any]) -> dict[str, frozenset[str] | None]:
+    """0.112.0: ConfigMap name → the keys the pod reads (``None``: all)."""
+    keys: dict[str, set[str] | None] = {}
+    for name, key, _how in _config_key_reads(pod):
+        known = keys.setdefault(name, set())
+        if key is None or known is None:
+            keys[name] = None
+        else:
+            known.add(key)
+    return {
+        name: None if read is None else frozenset(read) for name, read in keys.items()
+    }
+
+
+_HOW = {
+    "env": "an environment variable (configMapKeyRef)",
+    "envFrom": "envFrom (environment variables)",
+    "subPath": "a subPath mount",
+}
+
+
+def _check_live(
+    objects: Sequence[BundleObject],
+    live: Mapping[str, Sequence[tuple[str, list[str]]]],
+) -> None:
+    """0.112.0: a live value is a ConfigMap key every pod mounts as a file.
+
+    ``live``: value name → its targets (``"Kind/name"``, pointer parts).
+    ``objects`` are the base render and every variant.
+
+    :raises BundleError: ``bundle-invalid`` for a target that is not one
+        key of a ConfigMap's ``data``, or a pod that reads the key through
+        ``env``, ``envFrom`` or a ``subPath`` mount: the kubelet refreshes
+        only a whole volume, so the program would never see a change."""
+    keys: list[tuple[str, str, str]] = []  # (ConfigMap, key, value)
+    for value, targets in sorted(live.items()):
+        for target, parts in targets:
+            kind, _, name = target.partition("/")
+            key = _data_key(parts)
+            if kind != "ConfigMap" or key is None:
+                raise BundleError(
+                    "bundle-invalid",
+                    f"value {value} is live, so each target is a key of a "
+                    f"ConfigMap's data (/data/<key>); {target} at "
+                    f"/{'/'.join(parts)} is not",
+                )
+            keys.append((name, key, value))
+    for item in objects:
+        path = _POD_PATHS.get(item.kind)
+        pod = _dig(dict(item.manifest), path) if path else None
+        if not isinstance(pod, Mapping):
+            continue
+        for config, read, how in _config_key_reads(pod):
+            if how == "volume":
+                continue
+            for name, key, value in keys:
+                if config == name and read in (None, key):
+                    raise BundleError(
+                        "bundle-invalid",
+                        f"value {value} is live, but {item.kind}/{item.name} "
+                        f"reads ConfigMap {name} key {key} through {_HOW[how]}; "
+                        "a live value is read from a configMap volume mounted "
+                        "without subPath (the kubelet refreshes only those)",
+                    )
 
 
 def build_helm(
@@ -2292,12 +2470,17 @@ def build_helm(
         *((file, owners[0]) for file, owners in changed.items()),
     ):
         gates_of.setdefault(file, set()).update({name, *when.get(name, ())})
-    templater.config_reads = _config_reads(
-        [*bundle.objects, *(item for v in variants.values() for item in v.objects)],
-        reverse,
-        values_at,
-        gates_of,
-    )
+    rendered = [
+        *bundle.objects,
+        *(item for v in variants.values() for item in v.objects),
+    ]
+    live = {
+        name: targets
+        for name, (_parts, item, targets) in placed_values.items()
+        if item.live
+    }
+    _check_live(rendered, live)  # 0.112.0
+    templater.config_reads = _config_reads(rendered, reverse, values_at, gates_of, live)
     templater.secret_outputs = {
         plan.name: tuple(output for _key, output in plan.keys)
         for plan in bundle.secrets
@@ -2476,7 +2659,8 @@ def build_helm(
     for name, (parts, item, targets) in sorted(placed_values.items()):
         default = _value_default(item, targets, by_key)
         node: dict[str, Any] = {
-            "description": descriptions.get(name) or item.description
+            "description": (descriptions.get(name) or item.description)
+            + (LIVE_NOTE if item.live else "")
         }
         kind = {list: "array", str: "string", bool: "boolean", int: "integer",
                 float: "number", dict: "object"}.get(type(default))  # fmt: skip
@@ -2524,13 +2708,14 @@ def build_helm(
             "size": {
                 "type": "string",
                 "pattern": SIZE.pattern,
-                "description": "Size of every claim (10Gi); empty keeps each "
-                "claim's declared size",
+                "description": "Size of every claim; empty keeps each claim's "
+                f"declared size{_declared_sizes(templater.claim_sizes)}",
             }
         },
     }
     comments.append(
-        "# storage.size: size of every claim (10Gi); empty keeps the declared sizes"
+        "# storage.size: size of every claim; empty keeps the declared sizes"
+        f"{_declared_sizes(templater.claim_sizes)}"
     )
     values["image"] = {"registry": "", "pullSecrets": []}
     schema["image"] = {
@@ -2706,6 +2891,7 @@ def build_helm(
         required=tuple(sorted(required)),
         cluster_objects=tuple(cluster_objects),
         claims=templater.claims,
+        claim_sizes=tuple(sorted(templater.claim_sizes.items())),
         optional=tuple(sorted(optional)),
         values=tuple(sorted(placed_values)),
         existing_secret_keys=tuple(sorted(secret_keys)) if replace_all else (),
@@ -3098,6 +3284,17 @@ def _installs(chart: HelmBundle, name: str) -> str:
     return f"; set (not empty) installs {', '.join(keys)}" if keys else ""
 
 
+def _declared_sizes(sizes: Mapping[str, str]) -> str:
+    """`` (declared: 20Gi)`` when every claim declares one size, else each
+    claim with its size; nothing without a claim (0.112.0)."""
+    if not sizes:
+        return ""
+    if len(set(sizes.values())) == 1:
+        return f" (declared: {next(iter(sizes.values()))})"
+    listed = ", ".join(f"{name} {size}" for name, size in sorted(sizes.items()))
+    return f" (declared: {listed})"
+
+
 def _readme(
     chart: HelmBundle,
     descriptions: Mapping[str, str],
@@ -3172,8 +3369,9 @@ def _readme(
         lines.append(f"- `{name}` (true or false): {text}; {effect}{note}")
     for name, value in sorted((placed or {}).items()):
         text = descriptions.get(name) or value.description
+        live = LIVE_NOTE if value.live else ""  # 0.112.0
         lines.append(
-            f"- `{name}`: {text}{_one_of(chart, name)}{_installs(chart, name)}"
+            f"- `{name}`: {text}{live}{_one_of(chart, name)}{_installs(chart, name)}"
         )
     if chart.existing_secret_keys:
         keys = ", ".join(f"`{key}`" for key in chart.existing_secret_keys)
@@ -3200,9 +3398,9 @@ def _readme(
             )
         )
     lines += [
-        "- `storage.size`: the size of every claim (for example `20Gi`); empty "
-        "keeps each claim's declared size. Set it at install: Kubernetes does "
-        "not resize a StatefulSet's claims on upgrade",
+        "- `storage.size`: the size of every claim; empty keeps each claim's "
+        f"declared size{_declared_sizes(dict(chart.claim_sizes))}. Set it at "
+        "install: Kubernetes does not resize a StatefulSet's claims on upgrade",
         "- `image.registry`: a mirror's host (and path) for every image; the digests stay",
         "- `image.pullSecrets`: names of existing image pull Secrets",
         "- `storageClass`: the storage class of every claim (empty: the cluster's default)",

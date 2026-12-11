@@ -5005,6 +5005,7 @@
     "default",
     "description",
     "keys",
+    "live",
     "objects",
     "resolved",
     "targets"
@@ -5013,6 +5014,7 @@
     "allowed",
     "default",
     "description",
+    "live",
     "objects",
     "targets"
    ],
@@ -18667,5 +18669,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.111.0"
+ "version": "0.112.0"
 }

@@ -555,6 +555,12 @@ def test_the_new_values_are_declared(tmp_path: Path) -> None:
     readme = (out / "README.md").read_text()
     assert "`existingSecret`" in readme and "Argo CD" in readme
     assert "`intake.expose`" in readme and "`storage.size`" in readme
+    # 0.112.0: the texts state the claim's declared size, not a fixed one
+    size = schema["storage"]["properties"]["size"]["description"]
+    assert "(declared: 1Gi)" in size and "10Gi" not in size
+    assert "(declared: 1Gi)" in readme.split("`storage.size`")[1].splitlines()[0]
+    assert "# storage.size: " in (out / "values.yaml").read_text()
+    assert "(declared: 1Gi)" in (out / "values.yaml").read_text()
 
 
 def test_optional_objects_values_size_and_disk_env(helm: str, tmp_path: Path) -> None:
@@ -1086,3 +1092,14 @@ def test_the_secrets_digest_hashes_the_stored_values(helm: str, tmp_path: Path) 
         content = f"{own} {_go_json({output: stored})}"
         want = "sha256:" + hashlib.sha256(content.encode()).hexdigest()
         assert _annotation(objects, name, "secrets-digest") == want, name
+
+
+def test_storage_texts_name_each_claim_when_sizes_differ() -> None:
+    from piceli.bundle.helm import _declared_sizes
+
+    assert _declared_sizes({}) == ""
+    assert _declared_sizes({"a": "5Gi", "b": "5Gi"}) == " (declared: 5Gi)"
+    assert (
+        _declared_sizes({"state of db": "20Gi", "cache": "5Gi"})
+        == " (declared: cache 5Gi, state of db 20Gi)"
+    )

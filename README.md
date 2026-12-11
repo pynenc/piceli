@@ -66,10 +66,14 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.111
+## What's new in 0.112
 
-- **A clearer checkout failure.** When the builder cannot make a checkout
-  readable, the error now names the path and chmod's reason.
+- **Live values.** A chart value the program re-reads from its file
+  (`HelmValue(..., live=True)`) applies without restarting pods, and a pod's
+  config digest covers only the ConfigMap keys it reads.
+- **Collector components from a fork.** A collector build can replace a
+  component with a fork's module, pinned by version and named in the
+  notices.
 
 ## Web UI
 

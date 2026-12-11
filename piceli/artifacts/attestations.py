@@ -345,12 +345,19 @@ def provenance(
                     ),
                     "source_date_epoch": spec.source_date_epoch,
                     **({"toolchains": pins} if pins else {}),
-                    # 0.94.0: the collector an image holds, only when it has one.
+                    # 0.94.0: the collector an image holds, only when it has one;
+                    # 0.112.0: its replacements, when it has some.
                     **(
                         {
                             "collector": {
                                 key: image["collector"][key]
-                                for key in ("version", "components", "manifest_sha256")
+                                for key in (
+                                    "version",
+                                    "components",
+                                    "replaces",
+                                    "manifest_sha256",
+                                )
+                                if key in image["collector"]
                             }
                         }
                         if isinstance(image.get("collector"), Mapping)
