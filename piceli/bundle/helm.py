@@ -93,6 +93,12 @@ kustomize base and ``prepare.sh``:
   the value from its mounted file, so no digest hashes it and changing it
   rolls nothing. Every pod reading its ConfigMap key must mount it as a
   whole volume (no ``subPath``, no environment variable).
+- **Policy probe** (0.113.0). ``HelmChart(policy_probe=PolicyProbe())`` adds
+  ``post-install`` and ``post-upgrade`` hooks that check whether the
+  cluster enforces NetworkPolicies and write ``enforced``, ``not enforced``
+  or ``unknown`` to the ConfigMap ``<release>-policy-probe``; they never
+  fail the install (:mod:`piceli.bundle.policy_probe`);
+  ``policyProbe.enabled=false`` skips them.
 
 Cluster-scoped objects (ClusterRoles and their bindings) are part of the
 release, so ``helm uninstall`` removes them. The chart is deterministic: the
@@ -118,6 +124,7 @@ from piceli.bundle.build import (
     BundleObject,
 )
 from piceli.bundle.naming import Naming
+from piceli.bundle.policy_probe import PolicyProbe
 from piceli.bundle.probe import StorageProbe
 
 #: Top-level values every chart may have; a setting, input or toggle cannot
@@ -527,6 +534,13 @@ class HelmChart:
         them as those of a :class:`HelmOptional`; an object is optional
         under one value only. For a :class:`HelmValue` use its own
         ``objects=``.
+    :param policy_probe: 0.113.0: a
+        :class:`~piceli.bundle.policy_probe.PolicyProbe`: Helm
+        ``post-install`` and ``post-upgrade`` hooks check whether the
+        cluster's network plugin enforces NetworkPolicies and keep
+        ``enforced``, ``not enforced`` or ``unknown`` in the ConfigMap
+        ``<release>-policy-probe``; they never fail the install (values
+        ``policyProbe.enabled`` and ``policyProbe.timeoutSeconds``).
     """
 
     target: Any
@@ -546,6 +560,7 @@ class HelmChart:
     priority_class: HelmPriorityClass | None = None
     allowed: Mapping[str, Sequence[Any]] = field(default_factory=dict)
     setting_objects: Mapping[str, Sequence[Any]] = field(default_factory=dict)
+    policy_probe: PolicyProbe | None = None
 
     def requirements(self) -> dict[str, tuple[str, ...]]:
         """0.95.0: value name → the values it needs (checked for shape).
@@ -1806,6 +1821,8 @@ class HelmBundle:
     allowed: tuple[tuple[str, tuple[Any, ...]], ...] = ()
     #: 0.107.0: value or setting name → the objects it renders when set.
     set_objects: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: 0.113.0: the network-policy probe the chart runs after install, if any.
+    policy_probe: PolicyProbe | None = None
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -1863,6 +1880,10 @@ class HelmBundle:
             result["storage_probe"] = {
                 "timeout_seconds": self.storage_probe.timeout_seconds,
                 "size": self.storage_probe.size,
+            }
+        if self.policy_probe is not None:
+            result["policy_probe"] = {
+                "timeout_seconds": self.policy_probe.timeout_seconds
             }
         if self.priority:
             result["priority_class"] = {
@@ -2298,6 +2319,7 @@ def build_helm(
             "already names",
         )
     probe = _storage_probe(bundle, declared.storage_probe, names, paths)
+    policy = _policy_probe(bundle, declared.policy_probe, names, paths)
     # 0.31.0: an existing Secret holds every key of the app's Secrets; two
     # Secrets with one key name could not share it, so it is not offered.
     secret_keys = [key for plan in bundle.secrets for key, _output in plan.keys]
@@ -2578,6 +2600,10 @@ def build_helm(
         files[f"templates/{naming.product}-storage-probe.yaml"] = _probe_template(
             bundle, probe, templater
         ).encode()
+    if policy is not None:
+        files[f"templates/{naming.product}-policy-probe.yaml"] = _policy_template(
+            bundle, policy, templater
+        ).encode()
 
     descriptions = dict(declared.descriptions)
     allowed_of: dict[str, tuple[Any, ...]] = {}
@@ -2829,6 +2855,38 @@ def build_helm(
             "# storageProbe.timeoutSeconds: how long the probe waits (under "
             "helm's --timeout)"
         )
+    if policy is not None:
+        values["policyProbe"] = {
+            "enabled": True,
+            "timeoutSeconds": policy.timeout_seconds,
+        }
+        schema["policyProbe"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "After install and upgrade, check whether "
+                    "the cluster enforces NetworkPolicies (result in the "
+                    "ConfigMap RELEASE-policy-probe; never fails the install)",
+                },
+                "timeoutSeconds": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 3600,
+                    "description": "How long the probe waits for its test pod; "
+                    "keep it under helm's --timeout",
+                },
+            },
+        }
+        comments.append(
+            "# policyProbe.enabled: after install and upgrade, check whether "
+            "NetworkPolicies are enforced (a warning, never a failure)"
+        )
+        comments.append(
+            "# policyProbe.timeoutSeconds: how long the probe waits for its "
+            "test pod (under helm's --timeout)"
+        )
     schema["global"] = {"type": "object"}
     retired = _retire(schema, declared.retired)
     if retired:
@@ -2862,6 +2920,13 @@ def build_helm(
         files["templates/_helpers.tpl"] += (
             f'{{{{- define "{bundle.name}.storageProbe" -}}}}\n'
             '{{- printf "%s-storage-probe" .Release.Name | trunc 63 | trimSuffix "-" -}}\n'
+            "{{- end -}}\n"
+        ).encode()
+    if policy is not None:
+        # 0.113.0: the name of the policy probe's objects and its ConfigMap.
+        files["templates/_helpers.tpl"] += (
+            f'{{{{- define "{bundle.name}.policyProbe" -}}}}\n'
+            '{{- printf "%s-policy-probe" .Release.Name | trunc 63 | trimSuffix "-" -}}\n'
             "{{- end -}}\n"
         ).encode()
     if bundle.secrets:
@@ -2903,6 +2968,7 @@ def build_helm(
         retired=retired,
         naming=naming,
         storage_probe=probe,
+        policy_probe=policy,
         notes=notes,
         scheduling=scheduled is None or bool(scheduled),
         scheduled=tuple(sorted(scheduled or ())),
@@ -2970,6 +3036,33 @@ def _storage_probe(
         {bundle.naming.key(BUNDLE_ANNOTATION): f"{bundle.name}@{bundle.version}"},
         probe,
         manifests,
+    )
+    return probe
+
+
+def _policy_probe(
+    bundle: Bundle,
+    declared: Any,
+    names: Sequence[str],
+    paths: Sequence[tuple[str, ...]],
+) -> PolicyProbe | None:
+    """0.113.0: the declared policy probe, checked: a pinned image, a
+    timeout in range, no value of its name, and every object past the
+    safety gate."""
+    from piceli.bundle.policy_probe import gate
+
+    if declared is None:
+        return None
+    if not isinstance(declared, PolicyProbe):
+        raise BundleError("bundle-invalid", "policy_probe must be a PolicyProbe")
+    probe = declared.checked()
+    if "policyProbe" in names or any(parts[0] == "policyProbe" for parts in paths):
+        raise BundleError("bundle-invalid", "the value policyProbe is named twice")
+    gate(
+        bundle.name,
+        bundle.namespace,
+        {bundle.naming.key(BUNDLE_ANNOTATION): f"{bundle.name}@{bundle.version}"},
+        probe,
     )
     return probe
 
@@ -3178,6 +3271,50 @@ def _probe_template(bundle: Bundle, probe: StorageProbe, templater: _Templater) 
     return header + f"{{{{- if {flag} }}}}\n" + "".join(documents) + "{{- end }}\n"
 
 
+def _policy_template(bundle: Bundle, probe: PolicyProbe, templater: _Templater) -> str:
+    """0.113.0: the policy probe's hook objects, rendered when
+    ``policyProbe.enabled``."""
+    from piceli.bundle.policy_probe import Names, hook_objects
+
+    timeout = (
+        f"({_value('policyProbe.timeoutSeconds')} | default "
+        f"{int(probe.timeout_seconds)} | int)"
+    )
+    include = f'(include "{bundle.name}.policyProbe" $)'
+    names = Names(
+        name=templater.scalar(f"{{{{ {include} | toJson }}}}"),
+        client=templater.scalar(f'{{{{ printf "%s-client" {include} | toJson }}}}'),
+        namespace=bundle.namespace,
+        image=templater.scalar(templater.image(probe.pinned)),
+        timeout=templater.scalar(f"{{{{ {timeout} | toString | toJson }}}}"),
+        deadline=templater.scalar(f"{{{{ add {timeout} 60 }}}}"),
+        pull_secrets=templater.scalar(
+            "{{ $policyPull := list }}"
+            f"{{{{ range ({_value('image.pullSecrets')} | default list) }}}}"
+            '{{ $policyPull = append $policyPull (dict "name" .) }}{{ end }}'
+            "{{ $policyPull | toJson | toJson }}"
+        ),
+    )
+    annotation = {
+        bundle.naming.key(BUNDLE_ANNOTATION): f"{bundle.name}@{bundle.version}"
+    }
+    documents = [
+        "---\n"
+        + templater.text(
+            templater.manifest(BundleObject("policy-probe.yaml", manifest))
+        )
+        for manifest in hook_objects(bundle.name, annotation, probe, names)
+    ]
+    header = (
+        f"# The network-policy probe of {bundle.name}: after install and "
+        "upgrade, whether NetworkPolicies are enforced, kept in the ConfigMap "
+        "RELEASE-policy-probe; it never fails the install "
+        f"({bundle.naming.tool_name} {bundle.name} {bundle.version})\n"
+    )
+    flag = _flag("policyProbe.enabled", True, True)
+    return header + f"{{{{- if {flag} }}}}\n" + "".join(documents) + "{{- end }}\n"
+
+
 def _helpers(name: str) -> str:
     # 0.99.2: no ``<name>.config`` (every value): a workload's
     # ``configmaps-digest`` reads only the values of its own ConfigMaps.
@@ -3267,6 +3404,17 @@ def _notes(chart: HelmBundle) -> str:
         ]
     for test, line in chart.notes:  # 0.95.0: HelmOptional(note=...)
         lines += [f"{{{{- if {test} }}}}", line, "{{- end }}"]
+    if chart.policy_probe is not None:
+        # 0.113.0: the probe runs after these notes print; its result stays.
+        lines += [
+            f"{{{{- if {_flag('policyProbe.enabled', True, True)} }}}}",
+            "NetworkPolicies: once the install finishes, see whether this "
+            "cluster enforces them (enforced, not enforced or unknown):",
+            "  kubectl -n {{ .Release.Namespace }} get configmap "
+            f'{{{{ include "{chart.name}.policyProbe" . }}}} '
+            '-o jsonpath=\'{.data.result}{": "}{.data.detail}{"\\n"}\'',
+            "{{- end }}",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -3446,6 +3594,17 @@ def _readme(
             f"{probe.timeout_seconds}): how long the probe waits for its pod; "
             "keep it under `helm install --timeout` (5 minutes by default)",
         ]
+    policy = chart.policy_probe
+    if policy is not None:
+        lines += [
+            "- `policyProbe.enabled` (true or false, default true): after "
+            "install and upgrade, check whether the cluster enforces "
+            "NetworkPolicies; the result stays in the ConfigMap "
+            "`RELEASE-policy-probe`",
+            "- `policyProbe.timeoutSeconds` (default "
+            f"{policy.timeout_seconds}): how long the probe waits for its test "
+            "pod; keep it under `helm install --timeout` (5 minutes by default)",
+        ]
     lines += [
         "",
         "Generated secrets are made once at install and kept across `helm upgrade` "
@@ -3461,6 +3620,22 @@ def _readme(
             "message; with Helm 3 read it with `kubectl -n NAMESPACE logs "
             "job/RELEASE-storage-probe`. Argo CD runs the probe before every "
             "sync; set `storageProbe.enabled=false` to skip it.",
+        ]
+    if policy is not None:
+        lines += [
+            "",
+            "Policy probe: the chart's NetworkPolicies isolate the app only "
+            "where the cluster's network plugin enforces them. After every "
+            "install and upgrade a Job checks it (a test pod whose policy denies "
+            "all egress tries to reach the API server) and writes `enforced`, "
+            "`not enforced` or `unknown` (with the reason) to the ConfigMap "
+            "`RELEASE-policy-probe`. It warns and never fails the install. "
+            "Read it with `kubectl -n NAMESPACE get configmap "
+            "RELEASE-policy-probe -o jsonpath='{.data.result}: {.data.detail}'`. "
+            "`not enforced` means any pod can reach the app: use a network "
+            "plugin that enforces NetworkPolicies, or isolate the namespace "
+            "another way. The ConfigMap stays after `helm uninstall`; delete it "
+            "with `kubectl`. Set `policyProbe.enabled=false` to skip the probe.",
         ]
     if chart.existing_secret_keys:
         lines += [

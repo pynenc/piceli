@@ -36,6 +36,7 @@ from piceli.app.model import (
     NetworkPolicy,
     NetworkRule,
     PodDefaults,
+    PreStop,
     Probe,
     Resources,
     Rule,
@@ -44,6 +45,7 @@ from piceli.app.model import (
     Service,
     ServiceAccount,
     ServicePort,
+    TopologySpread,
     Volume,
     Workload,
 )
@@ -57,7 +59,11 @@ from piceli.app.resource import Resource, Scope, priority_class_value
 from piceli.bundle.rules import RULES as SAFETY_RULES
 from piceli.bundle.rules import SAFETY_ANNOTATION_PREFIX
 from piceli.k8s.ops.content_digest import ROLL_ON_CHANGE_ANNOTATION, content_digests
-from piceli.k8s.ops.discovery import RELEASE_NAMESPACE_ANNOTATION, ResourceScope
+from piceli.k8s.ops.discovery import (
+    PUBLIC_FIELDS_ANNOTATION,
+    RELEASE_NAMESPACE_ANNOTATION,
+    ResourceScope,
+)
 from piceli.k8s.ops.plan import (
     DeploymentComponent,
     DeploymentComposition,
@@ -291,10 +297,29 @@ class App(BaseModel):
         return tuple(result)
 
     def config(
-        self, name: str, data: Mapping[str, str], *, component: str | None = None
+        self,
+        name: str,
+        data: Mapping[str, str],
+        *,
+        component: str | None = None,
+        public: Sequence[str] = (),
     ) -> Config:
-        """Declare a ConfigMap with public string values."""
-        return self._declare(Config(name=name, data=dict(data), component=component))
+        """Declare a ConfigMap with public string values.
+
+        ``public`` (0.113.0) lists keys whose names look sensitive but hold
+        no secret, as ``data.<key>`` (``public=("data.token",)``): plans show
+        them instead of redacting them, and ``piceli bundle`` accepts them.
+        It renders the ``piceli.io/public-fields`` annotation. A key that
+        ``data`` does not declare is refused.
+        """
+        return self._declare(
+            Config(
+                name=name,
+                data=dict(data),
+                component=component,
+                public=(public,) if isinstance(public, str) else tuple(public),
+            )
+        )
 
     def secret(
         self,
@@ -354,6 +379,8 @@ class App(BaseModel):
         automount_token: bool | None,
         labels: Mapping[str, str] | None,
         component: str | None,
+        topology_spread: TopologySpread | Sequence[TopologySpread] = (),
+        pre_stop: PreStop | None = None,
     ) -> dict[str, Any]:
         """The :class:`~piceli.app.model.Workload` fields shared by every pod kind."""
         if isinstance(service_account, ServiceAccount):
@@ -378,6 +405,7 @@ class App(BaseModel):
                 "resources": resources,
                 "volumes": dict(volumes or {}),
                 "pull_policy": pull_policy,
+                "pre_stop": pre_stop,
             }
         )
         return {
@@ -396,6 +424,11 @@ class App(BaseModel):
             "automount_token": automount_token,
             "labels": dict(labels or {}),
             "component": component,
+            "topology_spread": (
+                (topology_spread,)
+                if isinstance(topology_spread, TopologySpread)
+                else tuple(topology_spread)
+            ),
         }
 
     def deployment(
@@ -432,6 +465,8 @@ class App(BaseModel):
         component: str | None = None,
         access: Forward | None = None,
         roll_on_change: bool = True,
+        topology_spread: TopologySpread | Sequence[TopologySpread] = (),
+        pre_stop: PreStop | None = None,
     ) -> Deployment:
         """Declare a Deployment whose main container is named after it.
 
@@ -460,6 +495,20 @@ class App(BaseModel):
         to ``False`` for a program that reloads its configuration itself.
         The same argument exists on :meth:`stateful_set` and
         :meth:`daemon_set`.
+
+        ``topology_spread`` (0.113.0): one
+        :class:`~piceli.app.model.TopologySpread` or several, rendered as
+        the pods' ``topologySpreadConstraints``; each counts this
+        workload's pods (its selector labels), for example
+        ``TopologySpread("kubernetes.io/hostname")`` spreads the replicas
+        over nodes. Also on :meth:`stateful_set`.
+
+        ``pre_stop`` (0.113.0): a :class:`~piceli.app.model.PreStop`, the
+        main container's ``lifecycle.preStop``: ``PreStop.sleep(5)`` waits
+        before the stop signal (shorter than ``termination_grace_seconds``
+        when that is set), ``PreStop.exec([...])`` runs a command. Also on
+        :meth:`stateful_set` and :meth:`daemon_set`; sidecars take
+        ``Container(pre_stop=...)``.
         """
         fields = self._pod_fields(
             name,
@@ -488,6 +537,8 @@ class App(BaseModel):
             automount_token=automount_token,
             labels=labels,
             component=component,
+            topology_spread=topology_spread,
+            pre_stop=pre_stop,
         )
         if replicas is not None:
             fields["replicas"] = replicas
@@ -540,6 +591,8 @@ class App(BaseModel):
         labels: Mapping[str, str] | None = None,
         component: str | None = None,
         roll_on_change: bool = True,
+        topology_spread: TopologySpread | Sequence[TopologySpread] = (),
+        pre_stop: PreStop | None = None,
     ) -> StatefulSet:
         """Declare a StatefulSet (and its governing headless Service).
 
@@ -595,6 +648,8 @@ class App(BaseModel):
             automount_token=automount_token,
             labels=labels,
             component=component,
+            topology_spread=topology_spread,
+            pre_stop=pre_stop,
         )
         if replicas is not None:
             fields["replicas"] = replicas
@@ -679,6 +734,7 @@ class App(BaseModel):
         labels: Mapping[str, str] | None = None,
         component: str | None = None,
         roll_on_change: bool = True,
+        pre_stop: PreStop | None = None,
     ) -> DaemonSet:
         """Declare a DaemonSet: one pod on every node that matches.
 
@@ -715,6 +771,7 @@ class App(BaseModel):
             automount_token=automount_token,
             labels=labels,
             component=component,
+            pre_stop=pre_stop,
         )
         return self._declare(
             DaemonSet.model_validate(
@@ -2020,6 +2077,13 @@ class App(BaseModel):
                 "metadata": metadata,
                 "data": dict(item.data),
             }
+            if item.public:
+                manifest["metadata"] = {
+                    **metadata,
+                    "annotations": {
+                        PUBLIC_FIELDS_ANNOTATION: ",".join(sorted(set(item.public)))
+                    },
+                }
         elif isinstance(item, Secret):
             manifest = {
                 "apiVersion": "v1",

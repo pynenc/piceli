@@ -195,6 +195,90 @@ class Probe(_Model):
         }
 
 
+class PreStop(_Model):
+    """What the container does before it is stopped (``lifecycle.preStop``), 0.113.0.
+
+    Build it with :meth:`sleep` or :meth:`exec`. Kubernetes runs it when the
+    pod is deleted, before it sends the stop signal; a short sleep lets
+    load balancers stop sending traffic to a pod that is going away.
+
+    Invariants: a ``sleep`` has only ``seconds`` (at least 1, and less than
+    the workload's ``termination_grace_seconds`` when that is set); an
+    ``exec`` has only a non-empty ``command``.
+
+    Example::
+
+        app.deployment("web", image=..., pre_stop=PreStop.sleep(5))
+    """
+
+    action: Literal["sleep", "exec"]
+    seconds: PositiveInt | None = None
+    command: tuple[str, ...] | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> PreStop:
+        if self.action == "sleep":
+            if self.seconds is None or self.command is not None:
+                raise ValueError("a sleep pre_stop has only seconds (1 or more)")
+        elif not self.command or self.seconds is not None:
+            raise ValueError("an exec pre_stop has only a non-empty command")
+        return self
+
+    @classmethod
+    def sleep(cls, seconds: int) -> PreStop:
+        """Wait ``seconds`` before the stop signal (``sleep``, Kubernetes 1.30+)."""
+        return cls(action="sleep", seconds=seconds)
+
+    @classmethod
+    def exec(cls, command: Sequence[str]) -> PreStop:
+        """Run ``command`` in the container before the stop signal."""
+        return cls(action="exec", command=tuple(command))
+
+    def manifest(self) -> dict[str, Any]:
+        if self.action == "sleep":
+            return {"sleep": {"seconds": self.seconds}}
+        return {"exec": {"command": list(self.command or ())}}
+
+
+class TopologySpread(_Model):
+    """Spread a workload's pods across nodes or zones, 0.113.0.
+
+    One entry of the pod's ``topologySpreadConstraints``; its
+    ``labelSelector`` is the workload's own pod selector, so it counts the
+    pods of that workload only.
+
+    :param topology_key: The node label that groups nodes, such as
+        ``kubernetes.io/hostname`` (one node each) or
+        ``topology.kubernetes.io/zone``.
+    :param max_skew: How many more pods one group may run than another.
+    :param when_unsatisfiable: ``DoNotSchedule`` (the pod waits) or
+        ``ScheduleAnyway`` (a preference only).
+
+    Example::
+
+        app.deployment("web", image=..., replicas=3,
+                       topology_spread=TopologySpread("kubernetes.io/hostname"))
+    """
+
+    topology_key: str = Field(min_length=1)
+    max_skew: PositiveInt = 1
+    when_unsatisfiable: Literal["DoNotSchedule", "ScheduleAnyway"] = "DoNotSchedule"
+
+    def __init__(self, topology_key: str | None = None, /, **data: Any) -> None:
+        if topology_key is not None:
+            data["topology_key"] = topology_key
+        super().__init__(**data)
+
+    def manifest(self, selector: Mapping[str, str]) -> dict[str, Any]:
+        """The constraint, counting the pods that match ``selector``."""
+        return {
+            "maxSkew": self.max_skew,
+            "topologyKey": self.topology_key,
+            "whenUnsatisfiable": self.when_unsatisfiable,
+            "labelSelector": {"matchLabels": dict(selector)},
+        }
+
+
 # ------------------------------------------------------------------- resources
 
 
@@ -308,11 +392,29 @@ class Config(_Model):
     :param name: ConfigMap name.
     :param data: Public string values.
     :param component: Deployment component; defaults to ``name``.
+    :param public: 0.113.0: keys whose names look sensitive (``token``,
+        ``password``) but hold no secret, as ``data.<key>``. Plans show
+        their values instead of redacting them, and a bundle accepts them.
+        Rendered as the ``piceli.io/public-fields`` annotation, as
+        ``app.resource(..., public=...)`` does. Each entry names a key of
+        ``data``.
     """
 
     name: ObjectName
     data: dict[DataKey, str]
     component: Name | None = None
+    public: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _public_keys(self) -> Config:
+        for field in self.public:
+            prefix, _, key = field.partition(".")
+            if prefix != "data" or key not in self.data:
+                raise ValueError(
+                    f"config {self.name!r}: public={field!r} is not a declared "
+                    f"key; write 'data.<key>' with a key of data: {sorted(self.data)}"
+                )
+        return self
 
     @property
     def component_name(self) -> str:
@@ -832,6 +934,8 @@ class Container(_Model):
     :param resources: Requests and limits.
     :param volumes: ``{mount path: volume}``; a :class:`Mount` adds options.
     :param pull_policy: ``imagePullPolicy``.
+    :param pre_stop: 0.113.0: a :class:`PreStop` rendered as
+        ``lifecycle.preStop``.
 
     Invariants: env values never hold secret versions (use a :class:`Secret`
     and ``secret.key(...)``); mount paths are absolute.
@@ -850,6 +954,7 @@ class Container(_Model):
     resources: Resources | None = None
     volumes: dict[AbsolutePath, Volume | Mount] = Field(default_factory=dict)
     pull_policy: Literal["Always", "IfNotPresent", "Never"] | None = None
+    pre_stop: PreStop | None = None
 
     @field_validator("env", mode="before")
     @classmethod
@@ -938,6 +1043,9 @@ class Container(_Model):
             livenessProbe=self.live.manifest() if self.live else None,
             startupProbe=self.startup.manifest() if self.startup else None,
             volumeMounts=[mount for _, _, mount in self.mounts()] or None,
+            lifecycle=(
+                {"preStop": self.pre_stop.manifest()} if self.pre_stop else None
+            ),
         )
 
 
@@ -1172,6 +1280,10 @@ class Workload(_Model):
         with :meth:`App.priority_class <piceli.app.App.priority_class>`);
         unset, the app's ``PodDefaults.priority_class``. It applies to
         Deployments, StatefulSets, DaemonSets, Jobs and CronJobs alike.
+    :param topology_spread: 0.113.0: :class:`TopologySpread` entries,
+        rendered as the pods' ``topologySpreadConstraints`` with this
+        workload's selector labels; at most one per topology key and
+        ``when_unsatisfiable``.
     :param component: Deployment component; defaults to ``name``.
     :param roll_on_change: Roll the pods when a ConfigMap or Secret of the
         release that they read changes (default ``True``): the pod template
@@ -1208,6 +1320,7 @@ class Workload(_Model):
     termination_grace_seconds: NonNegativeInt | None = None
     automount_token: bool | None = None
     priority_class: ObjectName | None = None
+    topology_spread: tuple[TopologySpread, ...] = ()
     component: Name | None = None
     roll_on_change: bool = True
 
@@ -1227,6 +1340,22 @@ class Workload(_Model):
                     f"init container {item.name!r} cannot have probes; it runs "
                     "to completion before the other containers start"
                 )
+            if item.pre_stop is not None:
+                raise ValueError(
+                    f"init container {item.name!r} cannot have pre_stop; it runs "
+                    "to completion before the other containers start"
+                )
+        spreads = [
+            (item.topology_key, item.when_unsatisfiable)
+            for item in self.topology_spread
+        ]
+        repeated = sorted({pair for pair in spreads if spreads.count(pair) > 1})
+        if repeated:
+            raise ValueError(
+                f"{self.label} {self.name!r}: topology_spread repeats "
+                f"{[key for key, _ in repeated]}; give each topology key and "
+                "when_unsatisfiable once"
+            )
         for key, value in self.selector_labels.items():
             if key in self.labels and self.labels[key] != value:
                 raise ValueError(
@@ -1257,7 +1386,8 @@ class Workload(_Model):
         """Refuse settings that conflict once ``defaults`` are applied.
 
         :raises ValueError: when a ``kubernetes.io/hostname`` node selector
-            meets a ``node=`` pin.
+            meets a ``node=`` pin, or a ``PreStop.sleep`` is not shorter than
+            the grace period.
         """
         if self.node is not None and HOSTNAME_LABEL in self.node_labels(defaults):
             source = (
@@ -1270,6 +1400,24 @@ class Workload(_Model):
                 f"conflicts with node={self.node!r}; pin with node= or select the "
                 "host by label, not both"
             )
+        grace = (
+            self.termination_grace_seconds
+            if self.termination_grace_seconds is not None
+            else defaults.termination_grace_seconds
+            if defaults
+            else None
+        )
+        if grace is None:
+            return
+        for item in self.containers:
+            stop = item.pre_stop
+            if stop is not None and stop.seconds is not None and stop.seconds >= grace:
+                raise ValueError(
+                    f"{self.label} {self.name!r}: container {item.name!r} waits "
+                    f"{stop.seconds}s in pre_stop, but the pod is killed after "
+                    f"termination_grace_seconds={grace}; make the wait shorter "
+                    "than the grace period"
+                )
 
     @property
     def selector_labels(self) -> dict[str, str]:
@@ -1422,6 +1570,10 @@ class Workload(_Model):
             terminationGracePeriodSeconds=grace,
             restartPolicy=restart_policy,
             nodeSelector=node_selector or None,
+            topologySpreadConstraints=[
+                item.manifest(self.selector_labels) for item in self.topology_spread
+            ]
+            or None,
             initContainers=[
                 *files,
                 *(container(item) for item in self.init_containers),

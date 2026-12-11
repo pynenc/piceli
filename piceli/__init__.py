@@ -40,6 +40,7 @@ _APP_EXPORTS = frozenset(
         "NetworkRule",
         "PodDefaults",
         "PreRollout",
+        "PreStop",
         "Probe",
         "Resource",
         "Resources",
@@ -55,6 +56,7 @@ _APP_EXPORTS = frozenset(
         "ServiceAccount",
         "ServicePort",
         "StatefulSet",
+        "TopologySpread",
         "UpgradeCheck",
         "Workload",
     }
@@ -104,6 +106,7 @@ _BUNDLE_EXPORTS = frozenset(
         "HelmPriorityClass",
         "HelmToggle",
         "HelmValue",
+        "PolicyProbe",
         "StorageProbe",
     }
 )
@@ -143,6 +146,7 @@ if TYPE_CHECKING:
         NetworkRule,
         PodDefaults,
         PreRollout,
+        PreStop,
         Probe,
         Resource,
         Resources,
@@ -158,6 +162,7 @@ if TYPE_CHECKING:
         ServiceAccount,
         ServicePort,
         StatefulSet,
+        TopologySpread,
         UpgradeCheck,
         Workload,
     )
@@ -167,6 +172,7 @@ if TYPE_CHECKING:
         HelmPriorityClass,
         HelmToggle,
         HelmValue,
+        PolicyProbe,
         StorageProbe,
     )
     from piceli.checks import Checks  # noqa: F401

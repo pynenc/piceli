@@ -66,14 +66,13 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.112
+## What's new in 0.113
 
-- **Live values.** A chart value the program re-reads from its file
-  (`HelmValue(..., live=True)`) applies without restarting pods, and a pod's
-  config digest covers only the ConfigMap keys it reads.
-- **Collector components from a fork.** A collector build can replace a
-  component with a fork's module, pinned by version and named in the
-  notices.
+- **Fewer overrides.** Typed `public=` on `app.config`, `topology_spread=`
+  and `pre_stop=` on workloads.
+- **Network-policy probe.** A chart can check after install whether the
+  cluster enforces its NetworkPolicies, and says so without failing the
+  install.
 
 ## Web UI
 

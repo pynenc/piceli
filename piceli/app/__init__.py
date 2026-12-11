@@ -49,6 +49,7 @@ from piceli.app.model import (
     NetworkPort,
     NetworkRule,
     PodDefaults,
+    PreStop,
     Probe,
     Resources,
     Rule,
@@ -60,6 +61,7 @@ from piceli.app.model import (
     Service,
     ServiceAccount,
     ServicePort,
+    TopologySpread,
     Workload,
 )
 from piceli.app.prerollout import PreRollout, UpgradeCheck
@@ -100,6 +102,7 @@ __all__ = [
     "NetworkRule",
     "PodDefaults",
     "PreRollout",
+    "PreStop",
     "Probe",
     "Resource",
     "Resources",
@@ -115,6 +118,7 @@ __all__ = [
     "ServiceAccount",
     "ServicePort",
     "StatefulSet",
+    "TopologySpread",
     "UpgradeCheck",
     "Workload",
 ]
