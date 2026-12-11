@@ -773,6 +773,56 @@ chart = HelmChart(
 - **Only for an app with a claim** (otherwise `bundle-invalid`), and only in
   the Helm chart: the kustomize bundle has no hook to run it before the app.
 
+### Network policy probe after install (0.113.0)
+
+The chart's NetworkPolicies isolate the app only where the cluster's network
+plugin enforces them. On a plugin that does not (flannel alone, for example),
+the policies are stored and nothing is blocked. The chart can check it after
+every install and upgrade:
+
+```python
+from piceli import HelmChart, PolicyProbe
+
+chart = HelmChart(pipeline, policy_probe=PolicyProbe(timeout_seconds=120))
+```
+
+- **What runs.** Helm `post-install` and `post-upgrade` hooks: a
+  ServiceAccount, a Role (create, get and delete pods, create and update
+  ConfigMaps, list NetworkPolicies, in the release namespace), its binding,
+  a NetworkPolicy that lets the Job reach the API server, one that denies
+  all egress of a test pod, and a Job (Piceli's controller image without
+  `image=`, as for the storage probe; with `image=`, an image with
+  `python3`, pinned by digest). The Job first connects to the API server
+  itself, then starts the test pod, which tries the same address for a few
+  seconds and is deleted after.
+- **What it finds.** The test pod got through: `not enforced`. It was
+  blocked: `enforced`. Anything else is `unknown` with the reason: the Job
+  could not reach the API server either, the test pod did not finish within
+  `policyProbe.timeoutSeconds`, or another policy of the namespace also lets
+  the test pod out.
+- **Why the API server.** Every bundle's `default-deny` policy lets the
+  pods of the namespace talk to each other, and policies add up, so a test
+  between two pods of the namespace would always get through. The API server
+  is outside the namespace and every pod knows its address.
+- **Where you read it.** The ConfigMap `<release>-policy-probe` (keys
+  `result` and `detail`) stays after the install; the install notes print
+  the command:
+
+  ```sh
+  kubectl -n NAMESPACE get configmap RELEASE-policy-probe \
+    -o jsonpath='{.data.result}: {.data.detail}'
+  ```
+
+  Helm 4 also prints the Job's line (`hook-output-log-policy`). Piceli has
+  no command of its own that installs a chart, so it does not read it for
+  you.
+- **It never fails the install.** The Job always succeeds, whatever it
+  finds. Only a Job that cannot start at all (its image cannot be pulled)
+  holds Helm until `--timeout`, as any hook does.
+- **Turn it off** with `--set policyProbe.enabled=false`. The ConfigMap is
+  not part of the release: delete it with `kubectl` after
+  `helm uninstall`.
+
 ### Where the pods run (0.97.0)
 
 `HelmChart(scheduling=True)` gives the chart three values that place every

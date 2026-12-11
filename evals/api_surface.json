@@ -339,7 +339,8 @@
     "config": [
      "component",
      "data",
-     "name"
+     "name",
+     "public"
     ],
     "cron_job": [
      "active_deadline_seconds",
@@ -398,6 +399,7 @@
      "node",
      "node_selector",
      "ports",
+     "pre_stop",
      "priority_class",
      "pull_policy",
      "ready",
@@ -434,6 +436,7 @@
      "node",
      "node_selector",
      "ports",
+     "pre_stop",
      "priority_class",
      "pull_policy",
      "ready",
@@ -448,6 +451,7 @@
      "startup",
      "strategy",
      "termination_grace_seconds",
+     "topology_spread",
      "volumes",
      "working_dir"
     ],
@@ -630,6 +634,7 @@
      "node_selector",
      "pod_management",
      "ports",
+     "pre_stop",
      "priority_class",
      "pull_policy",
      "ready",
@@ -644,6 +649,7 @@
      "sidecars",
      "startup",
      "termination_grace_seconds",
+     "topology_spread",
      "update_strategy",
      "volumes",
      "working_dir"
@@ -2398,12 +2404,14 @@
     "component_name",
     "data",
     "key",
-    "name"
+    "name",
+    "public"
    ],
    "init": [
     "component",
     "data",
-    "name"
+    "name",
+    "public"
    ],
    "methods": {
     "key": [
@@ -2482,6 +2490,7 @@
    "attr_types": {
     "env": "SecretKey",
     "live": "Probe",
+    "pre_stop": "PreStop",
     "ready": "Probe",
     "resources": "Resources",
     "startup": "Probe",
@@ -2498,6 +2507,7 @@
     "mounts",
     "name",
     "ports",
+    "pre_stop",
     "pull_policy",
     "ready",
     "references",
@@ -2514,6 +2524,7 @@
     "live",
     "name",
     "ports",
+    "pre_stop",
     "pull_policy",
     "ready",
     "resources",
@@ -2719,6 +2730,7 @@
     "suspend",
     "termination_grace_seconds",
     "time_zone",
+    "topology_spread",
     "ttl_seconds_after_finished",
     "volumes"
    ],
@@ -2750,6 +2762,7 @@
     "suspend",
     "termination_grace_seconds",
     "time_zone",
+    "topology_spread",
     "ttl_seconds_after_finished"
    ],
    "methods": {
@@ -2832,6 +2845,7 @@
     "service_account",
     "share_process_namespace",
     "termination_grace_seconds",
+    "topology_spread",
     "update_strategy",
     "volumes"
    ],
@@ -2852,6 +2866,7 @@
     "service_account",
     "share_process_namespace",
     "termination_grace_seconds",
+    "topology_spread",
     "update_strategy"
    ],
    "methods": {
@@ -2985,6 +3000,7 @@
     "share_process_namespace",
     "strategy",
     "termination_grace_seconds",
+    "topology_spread",
     "volumes"
    ],
    "init": [
@@ -3005,7 +3021,8 @@
     "service_account",
     "share_process_namespace",
     "strategy",
-    "termination_grace_seconds"
+    "termination_grace_seconds",
+    "topology_spread"
    ],
    "methods": {
     "accepts_claim_templates": [],
@@ -4875,6 +4892,7 @@
   "HelmChart": {
    "attr_types": {
     "optional": "HelmOptional",
+    "policy_probe": "PolicyProbe",
     "priority_class": "HelmPriorityClass",
     "storage_probe": "StorageProbe",
     "toggles": "HelmToggle",
@@ -4887,6 +4905,7 @@
     "optional",
     "optional_inputs",
     "patched_values",
+    "policy_probe",
     "priority_class",
     "required",
     "requirements",
@@ -4909,6 +4928,7 @@
     "existing_secrets",
     "optional",
     "optional_inputs",
+    "policy_probe",
     "priority_class",
     "required",
     "requires",
@@ -6295,6 +6315,7 @@
     "service_account",
     "share_process_namespace",
     "termination_grace_seconds",
+    "topology_spread",
     "ttl_seconds_after_finished",
     "volumes"
    ],
@@ -6319,6 +6340,7 @@
     "service_account",
     "share_process_namespace",
     "termination_grace_seconds",
+    "topology_spread",
     "ttl_seconds_after_finished"
    ],
    "methods": {
@@ -8520,6 +8542,26 @@
     "to_dict": []
    }
   },
+  "PolicyProbe": {
+   "attrs": [
+    "checked",
+    "command",
+    "image",
+    "pinned",
+    "timeout_seconds"
+   ],
+   "init": [
+    "image",
+    "timeout_seconds"
+   ],
+   "methods": {
+    "checked": [],
+    "command": []
+   },
+   "returns": {
+    "checked": "PolicyProbe"
+   }
+  },
   "Porkbun": {
    "attrs": [
     "address",
@@ -8750,6 +8792,35 @@
     "describe": []
    },
    "pydantic": true
+  },
+  "PreStop": {
+   "attrs": [
+    "action",
+    "command",
+    "exec",
+    "manifest",
+    "seconds",
+    "sleep"
+   ],
+   "init": [
+    "action",
+    "command",
+    "seconds"
+   ],
+   "methods": {
+    "exec": [
+     "command"
+    ],
+    "manifest": [],
+    "sleep": [
+     "seconds"
+    ]
+   },
+   "pydantic": true,
+   "returns": {
+    "exec": "PreStop",
+    "sleep": "PreStop"
+   }
   },
   "Prices": {
    "attrs": [
@@ -11332,6 +11403,7 @@
     "service_name",
     "share_process_namespace",
     "termination_grace_seconds",
+    "topology_spread",
     "update_strategy",
     "volumes"
    ],
@@ -11355,6 +11427,7 @@
     "service_name",
     "share_process_namespace",
     "termination_grace_seconds",
+    "topology_spread",
     "update_strategy"
    ],
    "methods": {
@@ -11857,6 +11930,25 @@
     "capture": "ToolPin"
    }
   },
+  "TopologySpread": {
+   "attrs": [
+    "manifest",
+    "max_skew",
+    "topology_key",
+    "when_unsatisfiable"
+   ],
+   "init": [
+    "max_skew",
+    "topology_key",
+    "when_unsatisfiable"
+   ],
+   "methods": {
+    "manifest": [
+     "selector"
+    ]
+   },
+   "pydantic": true
+  },
   "Train": {
    "attrs": [
     "base",
@@ -12351,6 +12443,7 @@
     "service_account",
     "share_process_namespace",
     "termination_grace_seconds",
+    "topology_spread",
     "volumes"
    ],
    "init": [
@@ -12368,7 +12461,8 @@
     "selector",
     "service_account",
     "share_process_namespace",
-    "termination_grace_seconds"
+    "termination_grace_seconds",
+    "topology_spread"
    ],
    "methods": {
     "accepts_claim_templates": [],
@@ -16494,8 +16588,14 @@
    "PodDefaults": {
     "class": "PodDefaults"
    },
+   "PolicyProbe": {
+    "class": "PolicyProbe"
+   },
    "PreRollout": {
     "class": "PreRollout"
+   },
+   "PreStop": {
+    "class": "PreStop"
    },
    "Probe": {
     "class": "Probe"
@@ -16618,6 +16718,9 @@
      "leaves"
     ],
     "returns": "TlsCaSpec"
+   },
+   "TopologySpread": {
+    "class": "TopologySpread"
    },
    "UpgradeCheck": {
     "class": "UpgradeCheck"
@@ -16778,6 +16881,9 @@
    "PreRollout": {
     "class": "PreRollout"
    },
+   "PreStop": {
+    "class": "PreStop"
+   },
    "Probe": {
     "class": "Probe"
    },
@@ -16822,6 +16928,9 @@
    },
    "StatefulSet": {
     "class": "StatefulSet"
+   },
+   "TopologySpread": {
+    "class": "TopologySpread"
    },
    "UpgradeCheck": {
     "class": "UpgradeCheck"
@@ -18265,6 +18374,7 @@
   "piceli.bundle.helm",
   "piceli.bundle.images",
   "piceli.bundle.naming",
+  "piceli.bundle.policy_probe",
   "piceli.bundle.prepare",
   "piceli.bundle.probe",
   "piceli.bundle.rules",
@@ -18669,5 +18779,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.112.0"
+ "version": "0.113.0"
 }

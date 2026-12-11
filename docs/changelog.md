@@ -4,6 +4,30 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.113.0
+
+Four typed options that replace raw overrides ({doc}`typed_apps`,
+{doc}`client_delivery`).
+
+- **Public fields of a config.** `app.config(name, data, public=["data.token"])`
+  writes the `piceli.io/public-fields` annotation, so a key that names a mode
+  and holds no secret passes the bundle's secret check. An undeclared key is
+  refused.
+- **Topology spread.** `app.deployment(..., topology_spread=TopologySpread("kubernetes.io/hostname"))`
+  (also on stateful sets) writes `topologySpreadConstraints` with the
+  workload's own selector labels.
+- **preStop.** `pre_stop=PreStop.sleep(5)` or `PreStop.exec([...])` on
+  deployments, stateful sets, daemon sets and sidecars. A sleep must be
+  shorter than the grace period.
+- **Network-policy probe.** `HelmChart(..., policy_probe=PolicyProbe())` adds
+  `post-install` and `post-upgrade` hooks that check whether the cluster
+  enforces NetworkPolicies: a test pod whose only policy denies all egress
+  tries to reach the API server, after a control connection from the probe
+  itself. The result (`enforced`, `not enforced` or `unknown` with the
+  reason) is kept in the ConfigMap `RELEASE-policy-probe`, and the install
+  notes print the command that reads it. It warns only: it never fails the
+  install. Values `policyProbe.enabled` and `policyProbe.timeoutSeconds`.
+
 ## Version 0.112.0
 
 - **A value the program re-reads restarts no pod.** A pod's config digest

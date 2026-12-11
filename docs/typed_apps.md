@@ -194,6 +194,18 @@ Secret key (`secret.key("password")`). Passing a secret reference or a plain
 string as a Secret value is a validation error. Put public values in
 `app.config(...)`.
 
+A config key whose name looks secret (`token`, `password`) is redacted in
+plans and refused by `piceli bundle`. When it holds no secret, say so
+(0.113.0):
+
+```python
+app.config("collector", {"token": "public-id"}, public=["data.token"])
+```
+
+`public` names keys of `data` as `data.<key>`; Piceli writes them in the
+`piceli.io/public-fields` annotation. A key that `data` does not declare is
+refused.
+
 ### Nodes come from the target
 
 `node="primary"` pins the pods to the verified node declared under
@@ -635,6 +647,37 @@ them:
 - `app.override(workload, patch)`, `app.service(workload, …)` and
   `app.network_policy(workload, …)`.
 
+### Spread pods and stop them gently (0.113.0)
+
+`topology_spread=` (Deployments and StatefulSets) spreads the pods over
+nodes or zones. Each {py:class}`~piceli.app.model.TopologySpread` counts the
+workload's own pods (its selector labels):
+
+```python
+from piceli import PreStop, TopologySpread
+
+web = app.deployment(
+    "web",
+    image=ctx.image("web"),
+    replicas=3,
+    topology_spread=TopologySpread("kubernetes.io/hostname"),
+    pre_stop=PreStop.sleep(5),
+    termination_grace_seconds=30,
+)
+```
+
+Pass a list for several keys, for example a zone with
+`when_unsatisfiable="ScheduleAnyway"` (a preference) and the host with the
+default `DoNotSchedule` (a rule). `max_skew` (default 1) is how many more pods
+one node or zone may run than another.
+
+`pre_stop=` (Deployments, StatefulSets and DaemonSets) runs before Kubernetes
+stops the main container: `PreStop.sleep(seconds)` waits (Kubernetes 1.30 or
+later), for example until load balancers stop sending traffic, and
+`PreStop.exec(["/bin/drain"])` runs a command. A wait must be shorter than
+`termination_grace_seconds` when that is set. A sidecar takes
+`Container(..., pre_stop=...)`.
+
 Workload names are unique across kinds: a Job and a Deployment with the same
 name would share the `app.kubernetes.io/name` pod label.
 
@@ -841,7 +884,8 @@ documented in the API docs.
 | Environments ({doc}`environments`) | {py:class}`~piceli.app.environment.Environment` |
 | Pod settings | {py:class}`~piceli.app.model.PodDefaults`, {py:class}`~piceli.app.model.Security` |
 | Permissions | {py:class}`~piceli.app.model.Rule`, {py:class}`~piceli.app.model.ServiceAccount` |
-| Containers | {py:class}`~piceli.app.model.Container`, {py:class}`~piceli.app.model.ContainerPort`, {py:class}`~piceli.app.model.Resources` |
+| Containers | {py:class}`~piceli.app.model.Container`, {py:class}`~piceli.app.model.ContainerPort`, {py:class}`~piceli.app.model.Resources`, {py:class}`~piceli.app.model.PreStop` (`sleep`, `exec`) |
+| Scheduling | {py:class}`~piceli.app.model.TopologySpread` |
 | Health checks | {py:class}`~piceli.app.model.Probe` (`http`, `tcp`, `exec`; also `app.probe`) |
 | Environment | `str`, {py:class}`~piceli.app.model.SecretKey`, {py:class}`~piceli.app.model.ConfigKey`, {py:class}`~piceli.app.model.FieldRef`, `HelmRelease.name` / `HelmRelease.namespace` (0.46.0) |
 | Volumes | {py:class}`~piceli.app.model.ConfigVolume`, {py:class}`~piceli.app.model.SecretVolume`, {py:class}`~piceli.app.model.MemoryVolume`, {py:class}`~piceli.app.model.ScratchVolume`, {py:class}`~piceli.app.model.FilesImage`, {py:class}`~piceli.app.model.ExistingClaim`, {py:class}`~piceli.app.model.ClaimTemplate`, {py:class}`~piceli.app.model.Mount` |
@@ -877,8 +921,7 @@ piceli render [TARGET] [--spec release.toml] [--namespace NS] [--format yaml|jso
 
 ## Not typed yet
 
-Tolerations, affinity and topology spread constraints are not part of `App`
-yet, nor are other kinds (custom resources, other Gateway API routes). In the
+Tolerations and affinity are not part of `App` yet, nor are other kinds (custom resources, other Gateway API routes). In the
 meantime:
 
 - declare a whole object of any kind with `app.resource(api_version, kind,
