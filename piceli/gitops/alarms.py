@@ -51,7 +51,10 @@ alarms it already sent and sends what is new (:func:`observe`,
 - ``builds-fallback`` (0.75.0): ``fallback_after`` image builds in a row of
   an environment went to the in-cluster fallback, or at least two did over
   ``fallback_for`` (``controller.builds_fallback``, reason
-  ``build-host-fallback-only``): no build host builds for it.
+  ``build-host-fallback-only``): no build host builds for it. 0.115.0: it
+  says the cost (its last build times in the cluster and on a host, when
+  both are known) and the cause (each build host blocked for a source or
+  backed off, until when, and the ``release-host`` command).
 
 Each alarm is sent once: the alarms already sent are kept in the
 controller's state (they survive a restart). When the condition ends, one
@@ -101,6 +104,8 @@ FALLBACK_FOR = "6h"
 FAILED_CODE = "gitops-alarm-failed"
 #: Failed sends the status keeps.
 MAX_FAILURES = 10
+#: 0.115.0: blocked build hosts a ``builds-fallback`` detail names at most.
+FALLBACK_CAUSES = 3
 #: Attempts in a row after which a retrying environment counts as failing.
 FAILING_ATTEMPTS = 2
 _SECRET = re.compile(r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?")
@@ -628,9 +633,59 @@ def fallback_alarms(
                 since=item.get("since"),
                 detail=f"the last {builds} image build(s) of {name} went to the "
                 f"in-cluster fallback since {item.get('since')}: no build host "
-                "built them",
+                f"built them; {fallback_cost(item)}"
+                + "".join(f"; {cause}" for cause in fallback_causes(controller)),
             )
         )  # fmt: skip
+    return found
+
+
+def _minutes(seconds: float) -> int:
+    return max(round(seconds / 60), 1)
+
+
+def fallback_cost(item: Mapping[str, Any]) -> str:
+    """0.115.0: what the fallback costs an environment: its last build times
+    in the cluster and on a host (``cluster_seconds``, ``host_seconds`` of
+    ``controller.builds_fallback``) when both are known."""
+    cluster, host = item.get("cluster_seconds"), item.get("host_seconds")
+    if isinstance(cluster, int | float) and isinstance(host, int | float):
+        return (
+            f"builds take ~{_minutes(cluster)} min in the cluster instead of "
+            f"~{_minutes(host)} on a host"
+        )
+    return "builds in the cluster are slower than on a build host"
+
+
+def fallback_causes(controller: Mapping[str, Any]) -> list[str]:
+    """0.115.0: why build hosts may not take builds: each one blocked for a
+    source (``controller.source_quarantine``) or whose container engine is
+    backed off or blocked (``controller.engine_backoff``), with the command
+    that lets it try now. At most :data:`FALLBACK_CAUSES`, then how many
+    more."""
+    found: list[str] = []
+    for host, held in sorted(_dict(controller.get("source_quarantine")).items()):
+        for source, item in sorted(_dict(held).items()):
+            item = _dict(item)
+            until = f" until {item.get('until')}" if item.get("until") else ""
+            found.append(
+                f"build host {host} is blocked for source {source}{until} "
+                f"({str(item.get('reason'))[:120]}); piceli gitops release-host "
+                f"{host} lets it try now"
+            )
+    for host, item in sorted(_dict(controller.get("engine_backoff")).items()):
+        item = _dict(item)
+        blocked = item.get("state") == "blocked"
+        until = f" until {item.get('until')}" if item.get("until") else ""
+        found.append(
+            f"build host {host}'s container engine is "
+            + ("blocked" if blocked else f"backed off{until}")
+            + f" ({str(item.get('reason'))[:120]}); piceli gitops release-host "
+            f"{host} lets it try now"
+        )
+    if len(found) > FALLBACK_CAUSES:
+        more = len(found) - FALLBACK_CAUSES
+        found = [*found[:FALLBACK_CAUSES], f"{more} more (piceli gitops hosts)"]
     return found
 
 

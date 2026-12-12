@@ -4,6 +4,29 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.115.0
+
+A build host heals a bad checkout instead of being blocked for a day
+({doc}`gitops`).
+
+- **Leftover Git files no longer fail a fetch.** The builder makes a
+  checkout readable in Python instead of `chmod -R a+rX`: it removes Git's
+  temporary entries under `.git/objects` (`.tmp-*`, `tmp_*`), skips entries
+  that vanished and names the paths it still cannot change.
+- **One fresh clone before handing over.** A checkout that still cannot be
+  made readable is removed (or moved aside when an entry cannot be removed)
+  and checked out once more; the builder log says it re-cloned it.
+- **A source block starts short.** A host that cannot fetch a source is
+  blocked for it 10 minutes, twice as long at each next failure in a row,
+  at most 24 hours (before: 24 hours at once). A build the host delivers
+  clears it; `piceli gitops release-host` still clears it at once. `piceli
+  gitops hosts` and the builder's log say when the host tries again.
+- **The fallback alarm says the cost and the cause.** `builds-fallback`
+  names the blocked hosts (source, end, the `release-host` command) and,
+  when both are known, how long the environment's builds take in the
+  cluster against a host (`controller.builds_fallback.<env>.host_seconds`
+  and `cluster_seconds`).
+
 ## Version 0.114.0
 
 Faster GitOps deploys of multi-platform images ({doc}`host_builds`,

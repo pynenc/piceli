@@ -1973,7 +1973,11 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "(controller.engine_backoff), with reason, cause and times; --json "
             "adds source_quarantine and engine_backoff. 0.103.0: a host held "
             "with piceli dev hold (from its lease) shows HELD until T: REASON; "
-            "liveness carries its hold and the state held.",
+            "liveness carries its hold and the state held. 0.115.0: a source "
+            "block also shows its failures in a row (failures: the first one "
+            "blocks 10 minutes, each next one twice as long, at most 24 h; a "
+            "delivered build clears it) and the next step: tries again at "
+            "UNTIL; piceli gitops release-host HOST now.",
         ),
         "gitops alarms": _C(
             "Show the GitOps controller's alarms (failed or waiting "
