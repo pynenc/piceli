@@ -355,6 +355,7 @@ Run an approved containerized build and write a receipt.
 | `--log` | path |  |  |
 | `--progress` | text | `steps` | stderr during the build: one line per step (default), plus the raw build output (plain), or nothing (quiet) |
 | `--max-seconds` | float | `7200.0` |  |
+| `--parallel` | integer | `1` | host-build.toml only (0.114.0): build up to N platforms at once (default 1: one after another); give the free slots of the build host |
 
 **Contract**
 
@@ -813,6 +814,8 @@ Inside the build Job: build and push; print the receipt line.
 | `--node-registry` | text |  |  |
 | `--timeout` | integer | `3600` |  |
 | `--archives-only` | boolean | `False` | Push nothing: list each image's OCI archive per platform in the receipt (a build host delivers them, 0.21.0) |
+| `--parallel` | integer | `1` | A pipeline image build: build up to N platforms at once (a build host gives its free slots; default 1: one after another; 0.114.0) |
+| `--early-platforms` | boolean | `False` | A pipeline image build: print a PICELI-PLATFORM-BUILT line as soon as each platform is built and delivered (a build host pushes it at once; 0.114.0) |
 
 **Contract**
 
@@ -2535,6 +2538,7 @@ Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed ou
 | `--timeout` | integer | `1800` | Give up after this many seconds in all (0: no total limit; the wait ends on a state or a stall) |
 | `--stall` | integer | `600` | Give up when the controller, or the build host that claimed the build, reports nothing new for this many seconds (state stalled; 0: off) |
 | `--interval` | float | `10.0` | Seconds between two status reads |
+| `--complete` | boolean | `False` | An environment that applies early (early_apply): wait also until its build ends (its other platforms); fail if it fails |
 | `--json` | boolean | `False` | Print one JSON object on stdout |
 
 **Contract**

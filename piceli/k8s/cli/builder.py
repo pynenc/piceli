@@ -381,6 +381,8 @@ def serve(
             # 0.104.0: a native host's too, and a hold of the machine's builder
             # node reaches both (its mates carry it)
             read_hold=_hold_reader(cli, chosen),
+            # 0.114.0: a build's platforms at once, in the host's free slots
+            free_slots=_free_slots(cli, chosen),
         )
         symbols_running = _start_symbols(symbol_store, listen, root)
         try:
@@ -437,6 +439,17 @@ def _hold_reader(cli: Any, host: Any = None) -> Any:
     from piceli.dev.hosts import DockerQueue
 
     return lambda: DockerQueue(cli).hold()
+
+
+def _free_slots(cli: Any, host: Any) -> Any:
+    """0.114.0: a docker host's free slots on each build: its declared
+    ``slots`` less the development runs running on it (their slot
+    containers). ``None`` for a host that builds no image."""
+    if cli is None:
+        return None
+    from piceli.dev.hosts import DockerQueue
+
+    return lambda: max(0, int(host.slots) - len(DockerQueue(cli).running()))
 
 
 def _start_symbols(store: Any, listen: Any, root: Path) -> Any:

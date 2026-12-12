@@ -264,6 +264,25 @@ def job_run(
             "receipt (a build host delivers them, 0.21.0)",
         ),
     ] = False,
+    parallel: Annotated[
+        int,
+        typer.Option(
+            "--parallel",
+            min=1,
+            help="A pipeline image build: build up to N platforms at once (a "
+            "build host gives its free slots; default 1: one after another; "
+            "0.114.0)",
+        ),
+    ] = 1,
+    early_platforms: Annotated[
+        bool,
+        typer.Option(
+            "--early-platforms",
+            help="A pipeline image build: print a PICELI-PLATFORM-BUILT line "
+            "as soon as each platform is built and delivered (a build host "
+            "pushes it at once; 0.114.0)",
+        ),
+    ] = False,
 ) -> None:
     """Inside the build Job: build and push; print the receipt line."""
     import sys
@@ -298,6 +317,8 @@ def job_run(
                 facts=declared,
                 say=say,
                 archives_only=archives_only,
+                parallel=parallel,
+                early_platforms=early_platforms,
             )
         except BuildSpecError as error:
             _say_tail(error)

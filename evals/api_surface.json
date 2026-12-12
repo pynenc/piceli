@@ -12646,6 +12646,7 @@
      "--max-seconds",
      "--out",
      "--output-dir",
+     "--parallel",
      "--platform",
      "--progress",
      "--spec"
@@ -12907,10 +12908,12 @@
      "--cache",
      "--commit",
      "--component",
+     "--early-platforms",
      "--facts",
      "--image",
      "--node-registry",
      "--out",
+     "--parallel",
      "--platform",
      "--registry-url",
      "--source",
@@ -14015,6 +14018,7 @@
      "commit"
     ],
     "flags": [
+     "--complete",
      "--context",
      "--interval",
      "--json",
@@ -18779,5 +18783,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.113.0"
+ "version": "0.114.0"
 }

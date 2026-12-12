@@ -561,6 +561,63 @@ A Rust build for the other architecture cross-compiles with `cargo zigbuild`
 link with zig's linker); a build spec whose commands cannot cross-compile
 needs a build host of that architecture.
 
+(gitops-early-apply)=
+#### Early apply (0.114.0)
+
+A build for two platforms takes about twice as long as one. An environment
+whose pods all run on nodes of one platform does not need to wait for the
+other one:
+
+```python
+Environment(
+    "dev",
+    namespace="shop-dev",
+    pipeline=pipeline,
+    cluster=cluster,
+    on_nodes=["arm-1"],          # its pods run on arm64 nodes only
+    follow={shop: "main"},
+    auto_approve=True,
+    early_apply=True,
+)
+```
+
+With `early_apply=True` the build host builds the nodes' platform first
+(here `linux/arm64`), pushes it and tells the controller at once (a
+`build-platform` request). The controller checks it as it checks a finished
+build (the build it asked for, the host that claimed it, every digest in the
+registry) and deploys `dev` with those single-platform images. The other
+platforms keep building:
+
+- `piceli gitops status` shows `dev` as `deployed`, with `completing`: the
+  build, the platform applied and the platforms still building.
+- When the build ends, the image index is recorded as usual: the build's
+  record and every other environment get the index. `dev` keeps its
+  single-platform image until its next change (no second rollout).
+- When the rest of the build fails, `dev` fails with
+  `component-build-failed`, as for any failed build: red in the status,
+  the alarms and `gitops wait`.
+- Another environment of the same images (a release that copies them by
+  digest to other nodes) never takes the single-platform image: it waits
+  for the index, as before.
+
+`piceli gitops wait dev COMMIT` returns `deployed` at the early apply, with
+`completing` in its JSON. `--complete` waits until the build ends and fails
+if it fails:
+
+```sh
+piceli gitops wait dev 3f2a91c --complete --json
+# dev: deployed; completing linux/amd64
+# dev: deployed
+# dev 3f2a91c: deployed
+```
+
+Early apply only applies when the images go through a registry, on the
+home cluster, from build hosts (`Controller(builds=("hosts", ...))`), and
+when the environment's pods are placed on nodes of one platform (its
+`on_nodes`, or its workloads' node selectors) while the build makes more
+than one. Otherwise, the environment waits for every platform, as before.
+An environment without `early_apply` keeps its plan hash.
+
 ### Builds on build hosts
 
 When the cluster's own builder node is down, or a laptop or a Mac mini

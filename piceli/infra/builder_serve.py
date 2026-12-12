@@ -109,6 +109,12 @@ container carries the labels ``piceli.io/dev-host=<host>`` and
 ``piceli.io/builder-build=<id>`` (:func:`docker_container`), so a hold sees
 it as running work.
 
+0.114.0: a spec build of several platforms builds them at once in the
+host's free slots (:meth:`BuilderServe.platform_slots`: the host's declared
+``slots`` less the development runs running on it, at most its platforms):
+``job-run --parallel N``. A host with one slot, or with every slot busy,
+builds one platform after another as before.
+
 Nothing here holds a Tailscale, registry or cluster credential of its own:
 the profile reaches the API, the API reaches the registry; the nodes are
 reached with this host's own SSH access (its keys, its agent).
@@ -595,8 +601,13 @@ def _export(
         )
 
 
-def job_argv(wanted: Mapping[str, Any]) -> list[str]:
-    """``piceli build job-run`` arguments for a wanted build (archives only)."""
+def job_argv(wanted: Mapping[str, Any], parallel: int = 1) -> list[str]:
+    """``piceli build job-run`` arguments for a wanted build (archives only).
+
+    ``parallel`` (0.114.0): a spec build of several platforms builds up to
+    that many at once (``--parallel``, given only above 1). 0.114.0: a
+    wanted build that asks for an early platform (:func:`early_platform`)
+    also gets ``--early-platforms``."""
     argv = [
         "build", "job-run", "--sources", SOURCES, "--cache", "/cache",
         "--out", "/work/out", "--registry-url", "oci://archive.local:5000",
@@ -620,6 +631,10 @@ def job_argv(wanted: Mapping[str, Any]) -> list[str]:
             ]
         if wanted.get("facts"):
             argv += ["--facts", json.dumps(wanted["facts"], sort_keys=True)]
+        if parallel > 1:
+            argv += ["--parallel", str(parallel)]
+        if early_platform(wanted) is not None:
+            argv += ["--early-platforms"]  # 0.114.0
     else:
         for item in wanted.get("components") or ():
             argv += [
@@ -633,6 +648,21 @@ def job_argv(wanted: Mapping[str, Any]) -> list[str]:
                 ),
             ]
     return argv
+
+
+def early_platform(wanted: Mapping[str, Any]) -> str | None:
+    """0.114.0: the platform the controller wants pushed as soon as it is
+    built (``early_platform`` of the wanted build), else ``None``: only a
+    spec build delivered through a registry, for one of its platforms."""
+    platform = wanted.get("early_platform")
+    if (
+        not isinstance(platform, str)
+        or wanted.get("kind") != "spec"
+        or _nodes(wanted)
+        or platform not in (wanted.get("platforms") or ())
+    ):
+        return None
+    return platform
 
 
 def _nodes(wanted: Mapping[str, Any]) -> dict[str, str]:
@@ -673,6 +703,56 @@ def _commits(wanted: Mapping[str, Any]) -> dict[str, str]:
         str(item["source"]): str(item["commit"])
         for item in wanted.get("components") or ()
     }
+
+
+class _EarlyPush:
+    """0.114.0: the early platform of one build, pushed on its own thread as
+    soon as its ``PICELI-PLATFORM-BUILT`` line arrives (the build's output
+    keeps being read meanwhile): :meth:`BuilderServe.push_platform`.
+    :attr:`pushed` (``{archive: pull reference}``) and :attr:`error` are
+    read after :meth:`wait`."""
+
+    def __init__(
+        self, serve: BuilderServe, entry: Mapping[str, Any], platform: str, out: Path
+    ) -> None:
+        self.serve = serve
+        self.entry = entry
+        self.platform = platform
+        self.out = out
+        self.pushed: dict[str, str] = {}
+        self.error: BaseException | None = None
+        self._thread: Any = None
+
+    def seen(self, text: str) -> None:
+        """A ``PICELI-PLATFORM-BUILT`` line: the early platform's starts its
+        push (once); any other platform's is left to :meth:`BuilderServe.deliver`."""
+        import threading
+
+        from piceli.infra.pipelines import read_platform_marker
+
+        found = read_platform_marker(text)
+        if found is None or found[0] != self.platform or self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._run, args=(found[1],), name="early-platform-push", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self, images: Mapping[str, Mapping[str, Any]]) -> None:
+        try:
+            self.serve.push_platform(
+                self.entry, self.platform, images, self.out, self.pushed
+            )
+        except BuildFailed as error:  # raised by build() once the build ends
+            self.error = error
+        except Exception as error:  # a registry or channel error: the build fails
+            self.error = BuildFailed(
+                f"the early push of {self.platform} failed: {error}"
+            )
+
+    def wait(self) -> None:
+        if self._thread is not None:
+            self._thread.join()
 
 
 @dataclass
@@ -812,6 +892,9 @@ class BuilderServe:
     _lease_hold: dict[str, Any] | None = None
     #: 0.103.0: the id of the image build in hand (its container's label).
     building: str | None = None
+    #: 0.114.0: this host's free slots now (its declared ``slots`` less the
+    #: development runs running on it); ``None``: one platform at a time.
+    free_slots: Callable[[], int] | None = None
 
     def _skip(self, build: str, why: str) -> None:
         """Say once, plainly, why this host leaves ``build`` (0.27.1)."""
@@ -1887,10 +1970,23 @@ class BuilderServe:
             receipt_line: list[str] = []
 
             from piceli.dev.pod import health_signal
+            from piceli.infra.pipelines import PLATFORM_MARKER
+
+            # 0.114.0: the early platform is pushed beside the build.
+            wanted_early = early_platform(entry)
+            early = (
+                _EarlyPush(self, entry, wanted_early, out)
+                if wanted_early is not None and self.push is not None
+                else None
+            )
 
             def line(text: str) -> None:
                 if text.startswith(RECEIPT_MARKER):
                     receipt_line.append(text)
+                    return
+                if text.startswith(PLATFORM_MARKER):
+                    if early is not None:
+                        early.seen(text)
                     return
                 tail.append(text)
                 self.say(text)
@@ -1902,7 +1998,13 @@ class BuilderServe:
                     self.signals.append(signal)
 
             self._stage("build")
-            code = self.container(job_argv(entry), sources, out, line)
+            try:
+                code = self.container(
+                    job_argv(entry, self.platform_slots(entry)), sources, out, line
+                )
+            finally:
+                if early is not None:
+                    early.wait()  # its archives live in the scratch directory
             if code == ENGINE_FAILED and not receipt_line:
                 # 0.29.0: the engine could not start the build on this host.
                 raise BuildFailed(
@@ -1918,9 +2020,40 @@ class BuilderServe:
             receipt = decode_receipt(receipt_line[-1][len(RECEIPT_MARKER) :])
             self.toolchains = dict(receipt.get("toolchains") or {})
             self.steps = _receipt_steps(receipt, entry)
+            if early is not None and early.error is not None:
+                raise early.error  # 0.114.0: a failed early push fails the build
             self._keep_symbols(entry, out)
             self._stage("push")
-            return self.deliver(entry, receipt, out)
+            return self.deliver(
+                entry, receipt, out, pushed=early.pushed if early is not None else None
+            )
+
+    def platform_slots(self, entry: Mapping[str, Any]) -> int:
+        """0.114.0: how many platforms of the wanted build ``entry`` build at
+        once: as many as the host has free slots (:attr:`free_slots`), at
+        most its platforms, at least one. A build of several platforms at
+        once uses that many slots; it takes only the free ones, so the
+        development runs already running keep theirs (a run that starts
+        later is not refused: the slots are read, not reserved). A host
+        whose slots cannot be read builds one platform at a time."""
+        platforms = len(entry.get("platforms") or ())
+        if platforms < 2 or entry.get("kind") != "spec" or self.free_slots is None:
+            return 1
+        try:
+            free = int(self.free_slots())
+        except Exception as error:  # never fails the build: one at a time
+            self.say(
+                f"builder: free slots unknown ({type(error).__name__}); "
+                "one platform at a time"
+            )
+            return 1
+        parallel = max(1, min(platforms, free))
+        if parallel > 1:
+            self.say(
+                f"builder: {parallel} of {platforms} platforms at once "
+                f"({free} free slot(s))"
+            )
+        return parallel
 
     def _keep_symbols(self, entry: Mapping[str, Any], out: Path) -> None:
         """0.100.0: keep the symbol files the build wrote (``[output] symbols``,
@@ -1959,9 +2092,69 @@ class BuilderServe:
                 + (f", {len(removed)} old pruned" if removed else "")
             )
 
+    def push_platform(
+        self,
+        entry: Mapping[str, Any],
+        platform: str,
+        images: Mapping[str, Mapping[str, Any]],
+        out: Path,
+        pushed: dict[str, str],
+    ) -> dict[str, str]:
+        """0.114.0: push the archives of one built ``platform`` (its
+        ``PICELI-PLATFORM-BUILT`` line's ``images``) while the other
+        platforms still build, then send ``build-platform`` with each
+        image's pull reference (``<registry>/<repository>@<manifest
+        digest>``). Each pushed archive's pull reference goes into
+        ``pushed`` (by its path in the receipt), so :meth:`deliver` does
+        not push it again. A failed push raises, as in :meth:`deliver`."""
+        from piceli.gitops.state import build_platform_request
+
+        if self.push is None:
+            raise BuildFailed("this host has no registry to push to")
+        keys = {name: dict(item) for name, item in (entry.get("keys") or {}).items()}
+        by_repository = {str(item["repository"]): name for name, item in keys.items()}
+        refs: dict[str, str] = {}
+        for archive in images.values():
+            name = by_repository.get(str(archive.get("repository")))
+            if name is None:
+                continue  # an image of the spec this build was not asked for
+            self.say(f"builder: pushing {name} for {platform} (built first)")
+            pull_ref = self.push(
+                str(archive["image_id"]),
+                str(archive["repository"]),
+                out / str(archive["archive"]),
+            )
+            pushed[str(archive["archive"])] = pull_ref
+            refs[name] = pull_ref
+        missing = sorted(set(keys) - set(refs))
+        if missing:
+            raise BuildFailed(
+                f"the build made no image {', '.join(missing)} for {platform}"
+            )
+        self.channel.add_request(
+            *build_platform_request(
+                build=str(entry["id"]),
+                host=self.host,
+                platform=platform,
+                images=refs,
+                at=self.clock(),
+            )
+        )
+        self.say(f"builder: {entry['id']}: {platform} pushed before the others")
+        return refs
+
     def deliver(
-        self, entry: Mapping[str, Any], receipt: Mapping[str, Any], out: Path
+        self,
+        entry: Mapping[str, Any],
+        receipt: Mapping[str, Any],
+        out: Path,
+        pushed: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
+        """Push every archive of ``receipt`` and one index per image of
+        several platforms; each image's key, pull reference, digest and
+        platforms. 0.114.0: an archive in ``pushed`` (its path in the
+        receipt: its pull reference) was pushed already, early
+        (:meth:`push_platform`), and is not pushed again."""
         archives = list(receipt.get("archives") or ())
         if entry.get("kind") == "spec":
             keys = {
@@ -1989,12 +2182,16 @@ class BuilderServe:
             name = by_repository.get(str(archive["repository"]))
             if name is None:
                 continue  # an image of the spec this build was not asked for
-            self.say(f"builder: pushing {name} for {archive['platform']}")
-            pull_ref = self.push(
-                str(archive["image_id"]),
-                str(archive["repository"]),
-                out / archive["archive"],
-            )
+            early = (pushed or {}).get(str(archive["archive"]))
+            if early is not None:
+                pull_ref = early  # 0.114.0: pushed while the others built
+            else:
+                self.say(f"builder: pushing {name} for {archive['platform']}")
+                pull_ref = self.push(
+                    str(archive["image_id"]),
+                    str(archive["repository"]),
+                    out / archive["archive"],
+                )
             digest = pull_ref.rsplit("@", 1)[-1]
             per_platform.setdefault(name, {})[str(archive["platform"])] = digest
             refs.setdefault(name, pull_ref)

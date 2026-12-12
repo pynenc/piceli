@@ -27,6 +27,17 @@ and each node pulls the manifest of its own platform.
   first platform's commands instead of before them; that platform's images
   wait for them, so the next platform starts once they are done. Each
   step's ``start_seconds`` counts from the start of the whole build.
+* 0.114.0: ``run(parallel=N)`` builds up to ``N`` platforms at once
+  (:func:`run_together`; default 1, one after another as before). The
+  platforms of one build form a :class:`PlatformGroup`: the stage lock and
+  the heavy-work lock are taken once for the whole build, the contexts are
+  staged once, toolchains are installed and images scanned one platform at
+  a time, and each log line carries its platform. The first platform runs
+  the shared commands; the others wait for them before their own commands
+  (with ``shared_commands_alongside``: only before assembling their
+  images). The first platform to fail stops the others (their running
+  command is cancelled) and its error is raised. The receipt keeps the
+  platform order, whatever order the platforms finish in.
 * A Docker ``build.toml`` already builds every platform of its ``platforms``
   list; its per-platform images are joined in an index when they are
   published (:mod:`piceli.artifacts.publish`).
@@ -36,12 +47,14 @@ Importing this module runs nothing.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from piceli.artifacts.build_spec import (
     BUILD_RECEIPT_REVISION,
@@ -50,12 +63,14 @@ from piceli.artifacts.build_spec import (
     Runner,
     _now,
     platform_slug,
+    prefixed_lines,
 )
 from piceli.artifacts.host_build import (
     HOST_PLATFORMS,
     HostBuildGrant,
     HostBuildPlan,
     HostBuildSpec,
+    lock_file,
 )
 from piceli.artifacts.image_manifest import OCI_INDEX, OCI_MANIFEST
 from piceli.artifacts.node_facts import NodeFacts, NodeFactsError
@@ -63,6 +78,187 @@ from piceli.artifacts.plan import canonical, digest
 from piceli.artifacts.source_identity import InputsLock, InputsSpec
 
 MULTI_PLATFORM_REVISION = "piceli.multi-platform-build.v1"
+#: How often a waiting platform looks whether its group stopped (seconds).
+_POLL_SECONDS = 0.1
+
+T = TypeVar("T")
+
+
+class PlatformGroup:
+    """0.114.0: the platforms of one build that run at once (see the module doc).
+
+    :attr:`stop` is every platform's ``cancel``: set when one fails (or the
+    caller cancels), it stops the others' running commands.
+    :attr:`shared_done` is set once the shared commands succeeded.
+    """
+
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+        self.shared_done = threading.Event()
+        #: Staging and toolchain installs, one platform at a time.
+        self.prepare = threading.Lock()
+        #: Whether a platform of the group staged the contexts already.
+        self.staged = False
+        #: Image scans (one scanner database), one platform at a time.
+        self.scan = threading.Lock()
+        #: Every write of a log line or progress line.
+        self.output = threading.RLock()
+        self._held = contextlib.ExitStack()
+        self._holding = False
+        self._hold_lock = threading.Lock()
+
+    def hold(self, name: str, cache: Path) -> None:
+        """Take the heavy-work lock and the stage lock of build ``name``
+        once, for the whole group (the first platform to get here waits for
+        them; :meth:`release` lets them go)."""
+        from piceli.maintenance import heavy
+
+        with self._hold_lock:
+            if self._holding:
+                return
+            self._held.enter_context(heavy.section(f"host build {name}"))
+            guard = lock_file(cache / "stage" / f"{name}.lock")
+            self._held.enter_context(contextlib.closing(guard))
+            self._holding = True
+
+    def release(self) -> None:
+        with self._hold_lock:
+            self._held.close()
+            self._holding = False
+
+    def wait_shared(self) -> bool:
+        """Until the shared commands succeeded (``True``) or the group
+        stopped first (``False``)."""
+        while not self.shared_done.wait(_POLL_SECONDS):
+            if self.stop.is_set():
+                return False
+        return True
+
+    def locked(self, callback: Callable[[str], None]) -> Callable[[str], None]:
+        """``callback`` called under the output lock."""
+
+        def call(text: str) -> None:
+            with self.output:
+                callback(text)
+
+        return call
+
+    def progress(
+        self, platform: str, callback: Callable[[str], None] | None
+    ) -> Callable[[str], None] | None:
+        """``callback`` with ``[platform] `` before each line, under the lock."""
+        if callback is None:
+            return None
+        return self.locked(lambda text: callback(f"[{platform}] {text}"))
+
+    def raw(
+        self, platform: str, callback: Callable[[bytes], None] | None
+    ) -> _PrefixedRaw | None:
+        """``callback`` given whole lines only, each with ``[platform] ``."""
+        if callback is None:
+            return None
+        return _PrefixedRaw(callback, f"[{platform}] ".encode(), self.output)
+
+
+class _PrefixedRaw:
+    """A raw output sink that passes on whole lines, each with a prefix."""
+
+    def __init__(self, sink: Callable[[bytes], None], prefix: bytes, lock: Any) -> None:
+        self.sink = sink
+        self.prefix = prefix
+        self.lock = lock
+        self.pending = b""
+
+    def __call__(self, block: bytes) -> None:
+        data = self.pending + block
+        cut = data.rfind(b"\n") + 1
+        self.pending = data[cut:]
+        if cut:
+            self._emit(data[:cut])
+
+    def flush(self) -> None:
+        """Pass on the last partial line (with a newline)."""
+        if self.pending:
+            data, self.pending = self.pending + b"\n", b""
+            self._emit(data)
+
+    def _emit(self, data: bytes) -> None:
+        with self.lock:
+            self.sink(prefixed_lines(data, self.prefix))
+
+
+def _stopped(error: BaseException) -> bool:
+    """Whether ``error`` is a platform's answer to its group's stop."""
+    from piceli.artifacts.host_execution import _Stopped
+
+    if isinstance(error, _Stopped):
+        return True
+    return isinstance(error, BuildSpecError) and error.code == "cancelled"
+
+
+def run_together(
+    count: int,
+    run_one: Callable[[int, PlatformGroup | None], T],
+    *,
+    parallel: int = 1,
+    cancel: threading.Event | None = None,
+) -> list[T]:
+    """``run_one(position, group)`` for each position ``0 … count-1``; the
+    results in position order (0.114.0).
+
+    ``parallel`` 1 (or one position): one after another, ``group`` is
+    ``None``, exactly as before. Otherwise up to ``parallel`` at once, in
+    position order, sharing one :class:`PlatformGroup`. A failing position
+    sets ``group.stop`` (the others stop; one not started yet never
+    starts); the first failure is raised, not the ``cancelled`` errors the
+    stop caused. A set ``cancel`` sets ``group.stop`` too; when nothing but
+    those failed, it raises ``cancelled``.
+    """
+    if parallel <= 1 or count <= 1:
+        return [run_one(position, None) for position in range(count)]
+    group = PlatformGroup()
+    results: dict[int, T] = {}
+    errors: list[BaseException] = []  # in the order they arrived
+    lock = threading.Lock()
+
+    def worker(position: int) -> None:
+        if group.stop.is_set():
+            return
+        try:
+            results[position] = run_one(position, group)
+        except BaseException as error:
+            with lock:
+                errors.append(error)
+            group.stop.set()
+
+    try:
+        with ThreadPoolExecutor(
+            max_workers=min(parallel, count), thread_name_prefix="piceli-platform"
+        ) as pool:
+            pending = {pool.submit(worker, position) for position in range(count)}
+            try:
+                while pending:
+                    _, pending = wait(
+                        pending, timeout=_POLL_SECONDS, return_when=FIRST_COMPLETED
+                    )
+                    if cancel is not None and cancel.is_set():
+                        group.stop.set()
+            except BaseException:
+                group.stop.set()  # an interrupt: stop every platform, then wait
+                raise
+    finally:
+        group.release()
+    # A failure may set the stop before its own error arrives (a shared
+    # command alongside stops its side at once): pick the first error that
+    # the stop did not cause.
+    failures = [error for error in errors if not _stopped(error)]
+    if failures:
+        raise failures[0]
+    if errors:
+        raise BuildSpecError("cancelled", "build cancelled")
+    if len(results) < count:
+        raise BuildSpecError("cancelled", "build cancelled")
+    return [results[position] for position in range(count)]
 
 
 @dataclass(frozen=True)
@@ -234,10 +430,13 @@ class MultiPlatformHostBuild:
         progress: Callable[[str], None] | None = None,
         raw_output: Callable[[bytes], None] | None = None,
         client_factory: Callable[[str], Any] | None = None,
+        parallel: int = 1,
     ) -> BuildReceipt:
         """Build every platform under ``grant``; return one combined receipt.
 
         One platform keeps the single-platform receipt and output layout.
+        ``parallel`` (0.114.0): how many platforms build at once (default 1:
+        one after another); see :func:`run_together`.
         """
         inputs = inputs if inputs is not None else self.spec.load_inputs()
         plan = self.plan(inputs)
@@ -260,18 +459,29 @@ class MultiPlatformHostBuild:
             return specs[0].run(grant, output_dir, **options)
         started_at = _now()
         options["build_start"] = time.time()
-        receipts: dict[str, dict[str, Any]] = {}
-        for position, (item, item_plan) in enumerate(
-            zip(specs, plan.plans, strict=True)
-        ):
+
+        def one(position: int, group: PlatformGroup | None) -> dict[str, Any]:
+            item, item_plan = specs[position], plan.plans[position]
             slug = platform_slug(item_plan.platform)
             # The combined approval covers this plan; `run` re-plans and
             # refuses a drift since.
-            one = HostBuildGrant(item_plan.plan_hash, grant.expires_at)
+            approved = HostBuildGrant(item_plan.plan_hash, grant.expires_at)
             # The shared commands run with the first platform only.
-            receipts[item_plan.platform] = item.run(
-                one, output_dir / slug, shared=position == 0, **options
+            together: dict[str, Any] = {} if group is None else {"together": group}
+            return item.run(
+                approved,
+                output_dir / slug,
+                shared=position == 0,
+                **together,
+                **options,
             ).to_dict()
+
+        built = run_together(len(specs), one, parallel=parallel, cancel=cancel)
+        # The platform order of the plan, whatever order they finished in.
+        receipts = {
+            item_plan.platform: receipt
+            for item_plan, receipt in zip(plan.plans, built, strict=True)
+        }
         return BuildReceipt(
             combine_receipts(self.spec, plan, receipts, started_at, output_dir)
         )

@@ -1608,6 +1608,10 @@ class _BuildLog:
     Output is written in complete lines and flushed as it arrives, so the file
     can be followed during a long build. Partial lines are written when their
     step ends.
+
+    ``prefix`` and ``lock`` (0.114.0, platforms built at once): every line
+    written starts with ``prefix`` (``[linux/arm64] ``), under ``lock``, so
+    two platforms' lines never mix inside a line of the shared file.
     """
 
     def __init__(
@@ -1615,12 +1619,16 @@ class _BuildLog:
         path: Path | None,
         progress: Callable[[str], None] | None,
         raw: Callable[[bytes], None] | None,
+        prefix: str = "",
+        lock: Any = None,
     ) -> None:
         self.path = path
         self.progress = progress
         self.raw = raw
         self.stream: Any = None
         self.pending: dict[str, bytes] = {}
+        self.prefix = prefix.encode()
+        self.lock = lock
 
     def __enter__(self) -> _BuildLog:
         if self.path is not None:
@@ -1638,7 +1646,15 @@ class _BuildLog:
             self.stream = None
 
     def _write(self, data: bytes) -> None:
-        if self.stream is not None and data:
+        if self.stream is None or not data:
+            return
+        if self.prefix:
+            data = prefixed_lines(data, self.prefix)
+        if self.lock is None:
+            self.stream.write(data)
+            self.stream.flush()
+            return
+        with self.lock:
             self.stream.write(data)
             self.stream.flush()
 
@@ -1661,6 +1677,11 @@ class _BuildLog:
     def end_step(self) -> None:
         for stream in sorted(self.pending):
             self._write(self.pending.pop(stream) + b"\n")
+
+
+def prefixed_lines(data: bytes, prefix: bytes) -> bytes:
+    """``data`` with ``prefix`` at the start of each of its lines (0.114.0)."""
+    return b"".join(prefix + line for line in data.splitlines(keepends=True))
 
 
 class _Execution:
@@ -2188,6 +2209,14 @@ def add_build_spec_commands(subparsers: Any) -> None:
                 "plus the raw build output (plain), or nothing (quiet)",
             )
             action.add_argument("--max-seconds", type=float, default=7200.0)
+            action.add_argument(
+                "--parallel",
+                type=int,
+                default=1,
+                help="host-build.toml only (0.114.0): build up to N platforms at "
+                "once (default 1: one after another); give the free slots of "
+                "the build host",
+            )
 
 
 FAILED_CODES = frozenset(
@@ -2340,6 +2369,11 @@ def _run_host_build_command(args: argparse.Namespace, *, runner: Runner | None) 
         raise BuildSpecError("plan-not-approved", "give --approve-plan")
     if args.max_seconds <= 0 or args.max_seconds > 86_400:
         raise BuildSpecError("invalid-grant", "invalid grant duration")
+    parallel = getattr(args, "parallel", 1)
+    if type(parallel) is not int or parallel < 1:
+        raise BuildSpecError(
+            "build-platforms-invalid", "--parallel is a positive integer"
+        )
     lock = InputsLock.from_json(args.lock.read_text()) if args.lock else None
     receipt = build.run(
         HostBuildGrant(args.approve_plan, time.time() + args.max_seconds),
@@ -2350,6 +2384,7 @@ def _run_host_build_command(args: argparse.Namespace, *, runner: Runner | None) 
         log=args.log,
         progress=None if args.progress == "quiet" else _progress_line,
         raw_output=_raw_output if args.progress == "plain" else None,
+        parallel=parallel,
     )
     _write_atomic(args.out, receipt.to_json())
     print(json.dumps(receipt.to_dict(), sort_keys=True))

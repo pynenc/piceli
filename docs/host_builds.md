@@ -827,6 +827,49 @@ digest, so a release can copy it by digest (see
 platform (a `wasm32` bundle) run once when declared in
 `build.shared_commands` (see above).
 
+### Platforms at once (0.114.0)
+
+A build host's `piceli builder serve` builds the platforms of one build at
+the same time when the host has free slots: the `slots` its `BuildHost`
+declares, less the development runs running on it, at most the build's
+platforms (`build job-run --parallel N`). A host with one slot, or every slot busy,
+builds one platform after another, as before. `piceli artifacts build-spec
+run --parallel N` does the same for a local build (default 1).
+
+- The first platform runs `build.shared_commands`; the others wait for them
+  before their own commands (with `shared_commands_alongside`: only before
+  assembling their images).
+- The contexts are staged once for all platforms, so a platform command must
+  not write into the source tree: write under `$CARGO_TARGET_DIR`, which is
+  per platform.
+- The first platform to fail stops the others and its error is reported.
+  The receipt is the same as one platform after another, in the same order.
+- Each log line starts with its platform (`[linux/arm64] `).
+
+Two platform builds on one machine share its CPUs, and a `cargo` build
+already uses every core: the gain depends on the host (on a machine with
+many cores, or steps that wait on the network or a single thread, it is
+larger). Measure both ways (`piceli gitops builds` shows each step's
+times) before giving a host more slots for this.
+
+### Early platform (0.114.0)
+
+An environment declared with `early_apply=True` can deploy as soon as its
+nodes' platform is built, before the other platforms end (see
+[GitOps](gitops.md)). The controller then asks the build host for an early
+platform, and the host runs `build job-run --early-platforms`:
+
+- The build prints a `PICELI-PLATFORM-BUILT` line once each platform's
+  images are built. That platform builds first, and with platforms at once
+  it is handed over as soon as it is done, without waiting for the others.
+- On that platform's line the host pushes its images at once and tells the
+  controller (`build-platform`, each image's single-platform digest). The
+  other platforms keep building meanwhile.
+- At the end the host pushes the other platforms and the image index, as
+  before, without pushing the early platform again, and sends `built`.
+- A failed early push fails the build, as any failed push does. The build
+  goes on until it ends, then reports the failure.
+
 ## The cache directory
 
 `Build.spec(..., cache_dir="…")` (relative to the declaring file) sets where

@@ -84,7 +84,7 @@ import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from piceli.artifacts.build_context import (
     BuildContextError,
@@ -132,6 +132,9 @@ from piceli.artifacts.source_identity import (
     open_sources,
 )
 from piceli.maintenance import heavy
+
+if TYPE_CHECKING:
+    from piceli.artifacts.multi_platform import PlatformGroup
 
 HOST_BUILD_REVISION = "piceli.host-build.v1"
 #: The platforms a host build can target.
@@ -1208,6 +1211,7 @@ class HostBuildSpec:
         client_factory: Callable[[str], Any] | None = None,
         shared: bool = True,
         build_start: float | None = None,
+        together: PlatformGroup | None = None,
     ) -> BuildReceipt:
         """Build under ``grant``; write the image archives; return the receipt.
 
@@ -1215,6 +1219,12 @@ class HostBuildSpec:
         of the same build ran them into the shared target directory.
         ``build_start`` (0.78.0, ``time.time()``) is when the whole build
         began, for each step's ``start_seconds``; default: now.
+        ``together`` (0.114.0): this platform builds at the same time as the
+        other platforms of its build
+        (:class:`~piceli.artifacts.multi_platform.PlatformGroup`): the
+        group's ``stop`` is its ``cancel``, the group holds the stage and
+        heavy-work locks, and its log and progress lines start with
+        ``[<platform>] ``.
         """
         from piceli.artifacts.host_execution import HostExecution
 
@@ -1234,21 +1244,37 @@ class HostBuildSpec:
         except SourceIdentityError as error:  # drift is a kind of it
             raise source_refusal(error) from None
         cache = (self.cache_dir or default_cache_dir()).absolute()
-        with _BuildLog(log, progress, raw_output) as build_log:
-            build_log.line(f"### host run {self.name} {started_at}")
-            execution = HostExecution(
-                self._with_source_revs(plan, start),
-                grant,
-                cache,
-                runner or _default_runner,
-                build_log,
-                cancel,
-                client_factory,
-                run_shared=shared,
-                build_start=build_start,
-            )
-            with heavy.section(f"host build {self.name}"):
-                outputs = execution.execute(output_dir)
+        prefix, output_lock, raw_sink = "", None, None
+        if together is not None:
+            # 0.114.0: one platform of several at once.
+            cancel = together.stop
+            prefix, output_lock = f"[{plan.platform}] ", together.output
+            progress = together.progress(plan.platform, progress)
+            raw_output = raw_sink = together.raw(plan.platform, raw_output)
+        try:
+            with _BuildLog(log, progress, raw_output, prefix, output_lock) as build_log:
+                build_log.line(f"### host run {self.name} {started_at}")
+                execution = HostExecution(
+                    self._with_source_revs(plan, start),
+                    grant,
+                    cache,
+                    runner or _default_runner,
+                    build_log,
+                    cancel,
+                    client_factory,
+                    run_shared=shared,
+                    build_start=build_start,
+                    group=together,
+                )
+                if together is not None:
+                    together.hold(self.name, cache)
+                    outputs = execution.execute(output_dir)
+                else:
+                    with heavy.section(f"host build {self.name}"):
+                        outputs = execution.execute(output_dir)
+        finally:
+            if raw_sink is not None:
+                raw_sink.flush()
         finished_at = _now()
         self._attest(
             plan,
@@ -1263,7 +1289,11 @@ class HostBuildSpec:
         # 0.94.0: each image is scanned before it is pushed or recorded.
         from piceli.artifacts.scan import scan_build
 
-        scanned = scan_build(self.scan, outputs, output_dir, cache, progress)
+        if together is not None:
+            with together.scan:  # 0.114.0: one scanner database
+                scanned = scan_build(self.scan, outputs, output_dir, cache, progress)
+        else:
+            scanned = scan_build(self.scan, outputs, output_dir, cache, progress)
         receipt = {
             "revision": BUILD_RECEIPT_REVISION,
             "state": "succeeded",

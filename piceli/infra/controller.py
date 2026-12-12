@@ -129,7 +129,7 @@ from piceli.infra import CompositionError, Source
 from piceli.infra.builders import BuildItem, BuiltImage, MirrorItem
 from piceli.infra.composition import COMPOSITION_SCHEMA, Composition, EnvItem
 from piceli.infra.contract import ComponentContract, image_contract
-from piceli.infra.remote_builds import WAITING, BuildPending
+from piceli.infra.remote_builds import WAITING, BuildPending, EarlyBuilt
 from piceli.infra.sources import SourceSet, describe_refs
 from piceli.pipeline.errors import PipelineError
 
@@ -856,6 +856,38 @@ def _index_of(entry: dict[str, Any], image: BuiltImage) -> None:
         entry.pop("platforms", None)
 
 
+def _completing_builds(record: Mapping[str, Any]) -> list[str]:
+    """0.114.0: the builds an environment applied early that still build."""
+    found = record.get("completing")
+    if not isinstance(found, Mapping):
+        return []
+    builds = found.get("builds") or ([found["build"]] if found.get("build") else [])
+    return [str(item) for item in builds]
+
+
+def _early_platform(
+    env: Any,
+    nodes: Any,
+    placed: Any,
+    delivery: Any,
+    platforms: Any,
+) -> str | None:
+    """0.114.0: the platform an ``early_apply`` environment deploys as soon
+    as it is built: the one platform of the declared ``nodes`` its pods are
+    ``placed`` on (home cluster, known placement), with a registry
+    ``delivery`` and other ``platforms`` still to build. ``None``: it waits
+    for every platform, as before."""
+    if not getattr(env, "early_apply", False) or placed is None:
+        return None
+    if delivery == "nodes" or len(platforms) < 2:
+        return None
+    found = {f"linux/{node.arch}" for node in nodes or () if node.name in placed}
+    if len(found) != 1:
+        return None
+    (platform,) = found
+    return platform if platform in platforms else None
+
+
 class _Quarantined:
     """The in-cluster builder while its node is quarantined (0.22.0): it
     mirrors, but builds nothing (``build-host-quarantined``)."""
@@ -1064,6 +1096,8 @@ class CompositionController:
         self.publish_lock = threading.RLock()
         self.heartbeat_at: str | None = None
         self._builds: dict[str, dict[str, Any]] = {}
+        #: 0.114.0: the builds this step applied early (still wanted after it).
+        self._early: list[EarlyBuilt] = []
         #: 0.28.0: preview requests served this poll ({branch: request key}).
         self._preview_marks: dict[str, str] = {}
         #: 0.99.0: records-only answers of this poll ({(key, old, new): paths}).
@@ -1972,7 +2006,94 @@ class CompositionController:
         self.log(
             f"build host {body.get('host')}: delivered {', '.join(sorted(images))}"
         )
+        # 0.114.0: an environment that applied it early is complete; it keeps
+        # its single-platform images until its next change (no rollout).
+        build = str(body.get("id"))
+        for name, early in sorted(self._envs().items()):
+            if build in _completing_builds(early):
+                self._completed(name, early, build)
+                if name == str(asked.get("owner")):
+                    for image in images:  # its step already counted them
+                        pending.pop(image, None)
+                    if not pending:
+                        (self.state.get("delivered_builds") or {}).pop(name, None)
         self._wake_waiting()
+
+    def _platform_built(self, body: Mapping[str, Any]) -> None:
+        """0.114.0: a build host's ``build-platform``: one platform of a
+        wanted build is pushed. Checked like ``built``
+        (:func:`remote_builds.platform_built`); the build stays wanted and
+        the environment that asked for that platform early deploys it at its
+        next step. Nothing is remembered under the build's change key: no
+        other environment takes a single-platform image."""
+        from piceli.infra import remote_builds
+
+        entry = remote_builds.platform_built(
+            self.state, body, self._in_registry, self.clock()
+        )
+        self.log(
+            f"build host {body.get('host')}: {body.get('platform')} of "
+            f"{', '.join(sorted(entry.get('images') or ()))} pushed; "
+            f"{entry.get('early_owner')} applies it early"
+        )
+        record = self._envs().get(str(entry.get("early_owner")))
+        if record is not None and record.get("reason") == WAITING:
+            record["next_attempt_at"] = self.clock()
+
+    def _completing(self) -> None:
+        """0.114.0: environments that applied a build early while its other
+        platforms build. Its wanted entry is kept (not pruned: no step asks
+        for it any more); a build that failed, or was cancelled, fails the
+        environment as a failed build does (``component-build-failed``)."""
+        from piceli.infra import remote_builds
+
+        wanted = self.state.get(remote_builds.STATE_KEY) or {}
+        failures = self.state.get(remote_builds.FAILED_KEY) or {}
+        now = self.clock()
+        for name, record in sorted(self._envs().items()):
+            if record.get("state") != "deployed":
+                continue  # it steps again: the step clears `completing`
+            for build in _completing_builds(record):
+                entry = wanted.get(build)
+                failure = (entry or {}).get("failed") or failures.get(build)
+                if failure:
+                    platform = (record.pop("completing", None) or {}).get("platform")
+                    record["failed_stage"] = "build"
+                    self.log(
+                        f"{name}: build {build} failed after it applied "
+                        f"{platform or 'one platform'} early"
+                    )
+                    self._fail(
+                        record,
+                        "component-build-failed",
+                        remote_builds.failure_error(failure, build),
+                    )
+                    break
+                if entry is None:  # dropped without an answer (not delivered)
+                    self._completed(name, record, build, gone=True)
+                else:
+                    entry["asked_epoch"] = now  # still wanted: kept
+
+    def _completed(
+        self, name: str, record: dict[str, Any], build: str, *, gone: bool = False
+    ) -> None:
+        """0.114.0: the build ``record`` applied early ended: delivered
+        (``built``), or ``gone`` (no longer wanted, without an answer)."""
+        completing = dict(record.get("completing") or {})
+        left = [item for item in _completing_builds(record) if item != build]
+        if left:
+            completing.update(build=left[0], builds=left)
+            if len(left) == 1:
+                completing.pop("builds", None)
+            record["completing"] = completing
+        else:
+            record.pop("completing", None)
+        self.log(
+            f"{name}: build {build} "
+            + ("is no longer wanted" if gone else "complete")
+            + f"; it keeps its {completing.get('platform')} images until its "
+            "next change"
+        )
 
     def _host_build_times(
         self, asked: Mapping[str, Any], receipt: Mapping[str, Any], host: str
@@ -2120,6 +2241,9 @@ class CompositionController:
                 elif kind == "built":
                     self._refuse_undeclared(body)
                     self._delivered(body)
+                elif kind == "build-platform":  # 0.114.0: early apply
+                    self._refuse_undeclared(body)
+                    self._platform_built(body)
                 elif kind == "prebuilt":
                     self._prebuilt(body)
                 elif kind == "nix-published":
@@ -2157,6 +2281,7 @@ class CompositionController:
                             )
                     self._build_failed_health(body)
                     self._wake_waiting()
+                    self._completing()  # 0.114.0: an early apply's build failed
                 elif kind == "build-standby":  # 0.29.0: builder serve --take-next
                     from piceli.infra import remote_builds
 
@@ -3227,6 +3352,7 @@ class CompositionController:
         components: dict[str, dict[str, Any]] = {}
         images: dict[str, BuiltImage] = {}
         requests: list[SpecBuildRequest] = []
+        early_of: dict[int, str | None] = {}  # 0.114.0: per request
         derive: list[tuple[Any, Any, Any]] = []
         for path, build in spec_paths(pipeline, self.repo.checkout):
             self.sources.fetch(repo)
@@ -3251,6 +3377,12 @@ class CompositionController:
             # its key covers them all (one platform keeps its 0.20 key).
             platform = ",".join(platforms)
             keys = image_keys(spec, revision, self.sources, platform=platform)
+            # 0.114.0: the platform it may apply as soon as it is built.
+            early = (
+                None
+                if spec.spec.derived
+                else _early_platform(env, declared, placed, delivery, platforms)
+            )
             changed: dict[str, dict[str, str]] = {}
             for image in spec.spec.images:
                 if image.name in components:
@@ -3309,6 +3441,7 @@ class CompositionController:
                         nodes=placed,
                     )
                 )
+                early_of[len(requests) - 1] = early
         to_mirror = [
             MirrorItem(ref, ref, mirror_target(self.composition, pipeline, ref))
             for ref in mirror_list(self.composition, pipeline)
@@ -3324,13 +3457,30 @@ class CompositionController:
             if to_mirror:
                 for ref, image in self.ports.builder.mirror(to_mirror).items():
                     self._remember("mirror", key_of(ref), image)
-            for request in requests:
-                built = self._timed(
-                    sorted(request.images),
-                    functools.partial(
-                        self._builder().build_spec, request, self.sources.checkout
-                    ),
-                )
+            for position, request in enumerate(requests):
+                builder = self._builder()
+                if early_of.get(position) and hasattr(builder, "early_platform"):
+                    builder.early_platform = early_of[position]
+                try:
+                    built = self._timed(
+                        sorted(request.images),
+                        functools.partial(
+                            builder.build_spec, request, self.sources.checkout
+                        ),
+                    )
+                except EarlyBuilt as ready:
+                    # 0.114.0: its nodes' platform is pushed: deployed now,
+                    # never remembered under the (every platform) change key.
+                    self._early.append(ready)
+                    for image_name, image in ready.images.items():
+                        images[image_name] = image
+                        self._builds[image_name] = {
+                            **self._builds.get(image_name, {}),
+                            "state": "done",
+                            "platform": ready.platform,
+                            **({"host": ready.host[:64]} if ready.host else {}),
+                        }
+                    continue
                 for image_name, wanted in request.images.items():
                     if image_name not in built:
                         raise CompositionError(
@@ -3363,6 +3513,10 @@ class CompositionController:
                 entry["derived_from"] = dict(image.extra["derived_from"])
             else:
                 entry.pop("derived_from", None)
+            if image.extra.get("early_platform"):  # 0.114.0: one platform yet
+                entry["early_platform"] = str(image.extra["early_platform"])
+            else:
+                entry.pop("early_platform", None)
             deployed = (previous.get(key) or {}).get("deployed_image")
             entry["deployed_image"] = deployed
             entry["state"] = "unchanged" if deployed == image.pull_ref else "rolling"
@@ -3399,6 +3553,23 @@ class CompositionController:
             )
         )
         self._outcome(record, outcome)
+        if self._early and record.get("state") == "deployed":
+            # 0.114.0: applied with its nodes' platform; the others build.
+            builds = [item.build for item in self._early]
+            record["completing"] = {
+                "build": builds[0],
+                **({"builds": builds} if len(builds) > 1 else {}),
+                "platform": self._early[0].platform,
+                "platforms_left": sorted(
+                    {left for item in self._early for left in item.left}
+                ),
+                "since": _iso(self.clock()),
+            }
+            self.log(
+                f"{record['branch']}: applied {self._early[0].platform} early; "
+                f"{', '.join(record['completing']['platforms_left'])} still "
+                "building"
+            )
 
     def _derived_entry(
         self,
@@ -4268,6 +4439,7 @@ class CompositionController:
         started = (_iso(self.clock()), record.get("trigger"), record.get("approval"))
         self._built, self._last_outcome = [], None
         self._builds = {}
+        self._early = []
         # 0.31.0: images a build host delivered for this environment since
         # its last step: built in this step, by that host.
         delivered = self.state.get("delivered_builds") or {}
@@ -4283,6 +4455,9 @@ class CompositionController:
         record.pop("interrupted", None)  # a new step of it runs
         record.pop("failed_stage", None)
         record.pop("stopped", None)  # 0.41.0: this step may pass
+        # 0.114.0: a new step ends what an early apply left to complete (it
+        # applies early again, or deploys every platform, or waits).
+        record.pop("completing", None)
         # Added in 0.15.0: the step shows in the status while it runs, not
         # only when the whole poll ends (a long rollout left it minutes stale).
         record["in_progress"] = {
@@ -4349,7 +4524,12 @@ class CompositionController:
                 # 0.22.0: a step that ended without waiting wants no build.
                 from piceli.infra import cluster_builds, remote_builds
 
-                remote_builds.settle(self.state, str(record.get("branch")))
+                remote_builds.settle(
+                    self.state,
+                    str(record.get("branch")),
+                    # 0.114.0: an early apply's build goes on (other platforms).
+                    keep=[item.build for item in self._early],
+                )
                 # 0.42.0: nor a build Job.
                 cluster_builds.settle(
                     self.state, str(record.get("branch")), self.ports.builder
@@ -4492,6 +4672,7 @@ class CompositionController:
             return self._publish()
         self._preview_poll()
         self._requests()
+        self._completing()  # 0.114.0: early applies whose build goes on
         self._desired()
         self._retry_judged()  # 0.101.2: after an upgrade
         self._mark_previews()
