@@ -217,7 +217,10 @@ def test_an_early_failure_from_an_older_builder_with_no_cause(
     assert list(held) == ["shop"] and held["shop"]["cause"] == "source"
 
 
-def test_a_source_quarantine_ends_after_a_day(world: dict[str, Any]) -> None:
+def test_a_first_source_quarantine_ends_after_ten_minutes(
+    world: dict[str, Any],
+) -> None:
+    """0.115.0: 10 minutes the first time (it was a day before)."""
     controller, clock = world["controller"], world["clock"]
     controller.poll_once()
     wanted = _new_build(world, 2)
@@ -226,12 +229,13 @@ def test_a_source_quarantine_ends_after_a_day(world: dict[str, Any]) -> None:
     status = controller.status()
     held = status["controller"]["source_quarantine"]["builder-1"]["shop"]
     assert held["until"] == remote_builds._iso(
-        clock["now"] + remote_builds.SOURCE_QUARANTINE_SECONDS
+        clock["now"] + remote_builds.SOURCE_QUARANTINE_FIRST
     )
+    assert held["failures"] == 1
     assert "engine_backoff" not in status["controller"]
     alarm = observe(status, clock["now"], 600)["build-host-blocked:builder-1"]
     assert alarm.reason == "build-host-source-failed"
-    clock["now"] += remote_builds.SOURCE_QUARANTINE_SECONDS + 1
+    clock["now"] += remote_builds.SOURCE_QUARANTINE_FIRST + 1
     wanted = _new_build(world, 3)
     assert wanted is not None
     world["channel"].add_request(*build_claim_request(wanted["id"], "builder-1"))

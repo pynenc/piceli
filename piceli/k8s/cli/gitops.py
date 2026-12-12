@@ -2109,11 +2109,19 @@ def hosts(
         )
     for name, held in sorted(sources.items()):
         for source, item in sorted((held or {}).items()):
+            failures = item.get("failures")
             say(
                 f"{name:<16} host  SOURCE BLOCKED {source} since {item.get('at')}"
-                + (f" until {item.get('until')}" if item.get("until") else "")
-                + f": {item.get('reason')}; cause: source "
-                f"(piceli gitops release-host {name})"
+                # 0.115.0: failures in a row (each doubles the block).
+                + (f" ({failures} failure(s) in a row)" if failures else "")
+                + f": {item.get('reason')}; cause: source; "
+                # 0.115.0: when it tries again, and how to let it try now.
+                + (
+                    f"tries again at {item.get('until')}; "
+                    f"piceli gitops release-host {name} now"
+                    if item.get("until")
+                    else f"piceli gitops release-host {name}"
+                )
             )
     # 0.89.0: whether the in-cluster fallback waits for each host, and why not.
     from piceli.infra.build_host_status import liveness

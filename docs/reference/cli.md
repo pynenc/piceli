@@ -2332,7 +2332,7 @@ The health events, quarantine, source blocks and container-engine backoff the co
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.22.0. Read-only (controller.build_health in gitops status). 0.75.0: also each source block (controller.source_quarantine, with its end) and container-engine backoff or block (controller.engine_backoff), with reason, cause and times; --json adds source_quarantine and engine_backoff. 0.103.0: a host held with piceli dev hold (from its lease) shows HELD until T: REASON; liveness carries its hold and the state held.
+- **Notes:** 0.22.0. Read-only (controller.build_health in gitops status). 0.75.0: also each source block (controller.source_quarantine, with its end) and container-engine backoff or block (controller.engine_backoff), with reason, cause and times; --json adds source_quarantine and engine_backoff. 0.103.0: a host held with piceli dev hold (from its lease) shows HELD until T: REASON; liveness carries its hold and the state held. 0.115.0: a source block also shows its failures in a row (failures: the first one blocks 10 minutes, each next one twice as long, at most 24 h; a delivered build clears it) and the next step: tries again at UNTIL; piceli gitops release-host HOST now.
 
 (cli-gitops-rebuild)=
 ### `piceli gitops rebuild`

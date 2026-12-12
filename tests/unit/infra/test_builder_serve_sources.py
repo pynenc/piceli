@@ -3,6 +3,7 @@ identity (0.21.1)."""
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 from pathlib import Path
@@ -12,12 +13,16 @@ import pytest
 
 from piceli.infra.builder_serve import (
     BuildFailed,
+    UnreadableCheckout,
+    _clear_checkout,
+    _drop_broken,
     checkout_problem,
     corrupt_git,
     export_source,
     export_verified,
     fetch_env,
     fetch_urls,
+    make_readable,
 )
 
 URL = "https://git.example.invalid/org/product.git"
@@ -302,14 +307,176 @@ def test_a_tracked_file_missing_under_a_skip_worktree_flag_is_a_problem(
     )
 
 
-def test_a_checkout_chmod_cannot_finish_says_why(repo: Path, tmp_path: Path) -> None:
-    commit = _git(repo, "rev-parse", "HEAD")
-    said = b"chmod: cannot access 'c/.git/objects/pack/tmp_pack_x': No such file"
+# ------------------------------------- a checkout made readable (0.115.0)
+
+_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+_CHMOD = os.chmod  # the real one, while a test replaces it
+
+
+def _others_read(path: Path) -> bool:
+    return bool(os.lstat(path).st_mode & 0o004)
+
+
+def test_make_readable_gives_others_read_and_drops_git_temporary_entries(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "c"
+    pack = root / ".git" / "objects" / "pack"
+    loose = root / ".git" / "objects" / "ab"
+    incoming = root / ".git" / "objects" / "tmp_objdir-incoming-x"
+    for folder in (pack, loose, incoming, root / "sub"):
+        folder.mkdir(parents=True)
+    # What git's index-pack leaves behind when it is cut short: here a name
+    # whose target is gone.
+    (pack / ".tmp-1-pack-abc").symlink_to(tmp_path / "gone")
+    (loose / "tmp_obj_x").write_text("x")
+    (incoming / "tmp_obj_y").write_text("y")
+    (root / "a.txt").write_text("a")
+    (root / "run.sh").write_text("#!/bin/sh\n")
+    (root / "sub" / "b.txt").write_text("b")
+    (root / "link").symlink_to(tmp_path / "missing")
+    os.chmod(root / "a.txt", 0o600)
+    os.chmod(root / "run.sh", 0o700)
+    os.chmod(root / "sub" / "b.txt", 0o600)
+    os.chmod(root / "sub", 0o700)
+    if not _ROOT:  # root reads a mode-000 file anyway
+        os.chmod(loose / "tmp_obj_x", 0)
+        os.chmod(incoming / "tmp_obj_y", 0)
+        os.chmod(incoming, 0)
+
+    assert make_readable(root) == []
+    assert not os.path.lexists(pack / ".tmp-1-pack-abc")
+    assert not os.path.lexists(loose / "tmp_obj_x")
+    assert not os.path.lexists(incoming)
+    assert os.path.islink(root / "link")  # skipped, never followed
+    assert os.stat(root / "a.txt").st_mode & 0o777 == 0o644
+    assert os.stat(root / "run.sh").st_mode & 0o777 == 0o755
+    assert os.stat(root / "sub").st_mode & 0o777 == 0o755
+    assert os.stat(root / "sub" / "b.txt").st_mode & 0o777 == 0o644
+
+
+def _refuse_chmod(
+    monkeypatch: pytest.MonkeyPatch, names: dict[str, int], times: int = -1
+) -> None:
+    """``os.chmod`` fails with ``names[<file name>]`` (an errno) for those
+    files, the first ``times`` calls (always when negative)."""
+    real, left = os.chmod, [times]
+
+    def chmod(path: Any, mode: int, *args: Any, **kwargs: Any) -> None:
+        code = names.get(os.path.basename(path))
+        if code is not None and left[0] != 0:
+            left[0] -= 1
+            raise OSError(code, os.strerror(code), str(path))
+        real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+
+
+def test_make_readable_collects_what_it_cannot_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "c"
+    root.mkdir()
+    for name in ("denied.txt", "vanished.txt", "fine.txt"):
+        (root / name).write_text(name)
+        os.chmod(root / name, 0o600)
+    _refuse_chmod(
+        monkeypatch, {"denied.txt": errno.EPERM, "vanished.txt": errno.ENOENT}
+    )
+    assert make_readable(root) == [f"{root / 'denied.txt'}: {os.strerror(errno.EPERM)}"]
+    assert _others_read(root / "fine.txt")
+
+
+def _narrowing(run_dir: Path) -> Any:
+    """``git``, then ``kept.rs`` of the checkout made private after its ``gc``,
+    so making it readable has a change to make."""
 
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        if argv[0] == "chmod":
-            return subprocess.CompletedProcess(argv, 1, b"", said)
-        return subprocess.run(argv, **kwargs)
+        done = subprocess.run(argv, **kwargs)
+        if "gc" in argv:
+            _CHMOD(run_dir / "kept.rs", 0o600)
+        return done
 
-    with pytest.raises(BuildFailed, match=r"made readable .*tmp_pack_x.*No such file"):
-        export_source(str(repo), commit, tmp_path / "c", tmp_path / "git", run)
+    return run
+
+
+def test_leftover_git_entries_do_not_fail_the_export(
+    repo: Path, tmp_path: Path
+) -> None:
+    url, mirrors = str(repo), tmp_path / "git"
+    commit = _git(repo, "rev-parse", "HEAD")
+    into = tmp_path / "checkouts" / "product"
+    assert export_source(url, commit, into, mirrors) is None
+    pack = into / ".git" / "objects" / "pack"
+    pack.mkdir(exist_ok=True)
+    (pack / ".tmp-1-pack-abc").symlink_to(tmp_path / "gone")
+    (into / ".git" / "dangling").symlink_to(tmp_path / "missing")
+    loose = into / ".git" / "objects" / "ab"
+    loose.mkdir(exist_ok=True)
+    (loose / "tmp_obj_x").write_text("x")
+    if not _ROOT:
+        os.chmod(loose / "tmp_obj_x", 0)
+
+    assert export_source(url, commit, into, mirrors, _narrowing(into)) is None
+    assert not os.path.lexists(pack / ".tmp-1-pack-abc")
+    assert not os.path.lexists(loose / "tmp_obj_x")
+    assert _git(into, "rev-parse", "HEAD") == commit
+    assert all(_others_read(p) for p in into.rglob("*") if not p.is_symlink())
+
+
+def test_an_unreadable_checkout_is_cloned_again_once(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, mirrors = str(repo), tmp_path / "git"
+    commit = _git(repo, "rev-parse", "HEAD")
+    into = tmp_path / "checkouts" / "product"
+    into.parent.mkdir()
+    (into.parent / "product.broken-old").mkdir()  # moved aside earlier
+    _refuse_chmod(monkeypatch, {"kept.rs": errno.EPERM}, times=1)
+
+    repaired = export_source(url, commit, into, mirrors, _narrowing(into))
+    (mirror,) = mirrors.iterdir()
+    assert repaired == {
+        "mirror": mirror.name,
+        "error": f"{into / 'kept.rs'}: {os.strerror(errno.EPERM)}",
+        "check": "readable",
+    }
+    assert _git(into, "rev-parse", "HEAD") == commit
+    assert _others_read(into / "kept.rs")
+    assert not (into.parent / "product.broken-old").exists()
+
+
+def test_a_checkout_unreadable_twice_fails_naming_the_path(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, mirrors = str(repo), tmp_path / "git"
+    commit = _git(repo, "rev-parse", "HEAD")
+    into = tmp_path / "c"
+    calls: list[list[str]] = []
+    narrowing = _narrowing(into)
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(argv))
+        return narrowing(argv, **kwargs)
+
+    _refuse_chmod(monkeypatch, {"kept.rs": errno.EPERM})
+    with pytest.raises(BuildFailed, match=r"made readable \(.*kept\.rs: ") as raised:
+        export_source(url, commit, into, mirrors, run)
+    assert isinstance(raised.value, UnreadableCheckout)
+    assert str(into / "kept.rs") in raised.value.tail
+    assert sum(argv[:4] == ["git", "-C", str(into), "init"] for argv in calls) == 2
+
+
+def test_a_checkout_that_cannot_be_removed_is_moved_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    into = tmp_path / "checkouts" / "product"
+    (into / ".git").mkdir(parents=True)
+    monkeypatch.setattr("piceli.infra.builder_serve._remove", lambda _path: None)
+    _clear_checkout(into)
+    assert not into.exists()
+    (aside,) = into.parent.iterdir()
+    assert aside.name.startswith("product.broken-")
+    monkeypatch.undo()
+    _drop_broken(into)
+    assert list(into.parent.iterdir()) == []

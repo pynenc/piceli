@@ -5464,7 +5464,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "build-host-source-failed",
         "Build host could not fetch a source",
-        "A build host could not fetch a source of a build before its first command (0.29.0): it hands the build over and claims no build that needs that source. 0.75.0: the block ends after 24 hours, when the host tries the source again; `piceli gitops hosts` shows it, and `piceli gitops alarms` raises `build-host-blocked`.",
+        "A build host could not fetch a source of a build before its first command (0.29.0): it hands the build over and claims no build that needs that source. 0.75.0: the block ends after 24 hours, when the host tries the source again; `piceli gitops hosts` shows it, and `piceli gitops alarms` raises `build-host-blocked`. 0.115.0: the first block lasts 10 minutes, each next failure in a row twice as long (at most 24 hours); a build the host delivers clears the count.",
         "Check that the host reaches the source's repository (its URL, its credentials, its local mirror), then `piceli gitops release-host HOST`.",
         True,
         "composition",
@@ -5472,7 +5472,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "build-host-fallback-only",
         "Every image build went to the in-cluster fallback",
-        'The last image builds of an environment all went to the in-cluster fallback (0.75.0, `Alarms(fallback_after=3, fallback_for="6h")`): no build host built them. The hosts may be offline, blocked or on another Piceli version.',
+        'The last image builds of an environment all went to the in-cluster fallback (0.75.0, `Alarms(fallback_after=3, fallback_for="6h")`): no build host built them. The hosts may be offline, blocked or on another Piceli version. 0.115.0: the alarm says the cost (the last build times in the cluster and on a host, when known) and names each blocked host, until when, and `piceli gitops release-host HOST`.',
         "Run `piceli gitops hosts` and `piceli builder status` to see why the hosts do not build, fix it, and the alarm resolves with the next build a host delivers.",
         True,
         "composition",

@@ -124,10 +124,12 @@ Importing this module is side-effect free.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 from collections import deque
@@ -395,27 +397,148 @@ def export_source(
     is incremental), with ``origin`` the source's URL. ``into`` is kept
     between builds: files a commit does not change keep their times, so
     incremental builds (cargo) see exactly what changed. Everything is
-    readable by others: the builder container's user reads it.
+    readable by others (:func:`make_readable`): the builder container's
+    user reads it.
 
     0.71.0: when Git finds the mirror or the checkout corrupt
     (:data:`CORRUPT_GIT`), both are removed and the source is fetched once
     more from scratch. The repair is returned (``{"mirror", "error"}``);
     ``None`` when none was needed.
 
+    0.115.0: a checkout that cannot be made readable is removed (or moved
+    aside when it cannot be) and checked out once more; the repair then
+    also carries ``"check": "readable"``.
+
     :raises BuildFailed: the commit cannot be fetched or checked out.
     """
     mirror = mirrors / f"{_slug(url)}.git"
+    _drop_broken(into)
+    unreadable: str | None = None
     try:
         _export(url, commit, into, mirror, run)
         return None
+    except UnreadableCheckout as error:
+        unreadable = error.first
     except BuildFailed as error:
         found = corrupt_git(error.tail)
         if found is None:
             raise
+    if unreadable is not None:
+        _clear_checkout(into)
+        _export(url, commit, into, mirror, run)
+        return {"mirror": mirror.name, "error": unreadable, "check": "readable"}
     shutil.rmtree(mirror, ignore_errors=True)
     shutil.rmtree(into, ignore_errors=True)
     _export(url, commit, into, mirror, run)
     return {"mirror": mirror.name, "error": found}
+
+
+class UnreadableCheckout(BuildFailed):
+    """0.115.0: the checkout has entries others cannot be given read access
+    to; ``problems`` lists them (``<path>: <why>``), ``first`` says the first
+    (and how many more)."""
+
+    def __init__(self, url: str, problems: Sequence[str]) -> None:
+        more = f" +{len(problems) - 1} more" if len(problems) > 1 else ""
+        self.problems = list(problems)
+        self.first = f"{problems[0]}{more}"
+        super().__init__(
+            f"checkout of {url} cannot be made readable ({self.first})",
+            "\n".join(problems)[-4000:],
+        )
+
+
+#: 0.115.0: how Git names its temporary entries under ``.git/objects``
+#: (``.tmp-<pid>-pack-<hex>``, ``tmp_obj_*``, ``tmp_pack_*``, ``tmp_idx_*``,
+#: ``tmp_objdir-*``).
+_GIT_TEMP = (".tmp-", "tmp_")
+
+
+def _remove(path: str) -> None:
+    """Remove a file or a tree, whatever its modes; errors are ignored."""
+
+    def retry(function: Callable[..., Any], failed: str, _: BaseException) -> None:
+        # A directory without write or list access to its owner: give it
+        # back; the second pass below then lists and removes it.
+        try:
+            for folder in (os.path.dirname(failed), failed):
+                found = os.lstat(folder)
+                if stat.S_ISDIR(found.st_mode):  # owner bits only, others kept
+                    os.chmod(folder, stat.S_IMODE(found.st_mode) | 0o700)
+            if function in (os.rmdir, os.unlink, os.remove):
+                function(failed)
+        except OSError:
+            pass
+
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, onexc=retry)
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def make_readable(root: Path) -> list[str]:
+    """Give others read access under ``root``, as ``chmod -R a+rX`` (0.115.0):
+    read to files, read and execute to directories, execute to files with an
+    execute bit. Symbolic links are skipped, never followed.
+
+    Git's temporary entries under ``.git/objects`` (:data:`_GIT_TEMP`) are
+    garbage once ``git gc`` ran: they are removed, never a failure. An entry
+    that vanished is skipped. Returns the others that could not be changed,
+    as ``<path>: <why>``."""
+    problems: list[str] = []
+    objects = os.path.join(root, ".git", "objects") + os.sep
+    pending = [str(root)]
+    while pending:
+        path = pending.pop()
+        if path.startswith(objects) and os.path.basename(path).startswith(_GIT_TEMP):
+            _remove(path)
+            continue
+        try:
+            found = os.lstat(path)
+            if stat.S_ISLNK(found.st_mode):
+                continue
+            folder = stat.S_ISDIR(found.st_mode)
+            mode = stat.S_IMODE(found.st_mode)
+            wanted = mode | 0o444 | (0o111 if folder or mode & 0o111 else 0)
+            if wanted != mode:
+                os.chmod(path, wanted)
+            if folder:
+                with os.scandir(path) as entries:
+                    pending.extend(entry.path for entry in entries)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            problems.append(f"{path}: {error.strerror or error}")
+    return problems
+
+
+def _clear_checkout(into: Path) -> None:
+    """0.115.0: remove a checkout; when an entry stays, the checkout is moved
+    aside (``<name>.broken-<id>``) so the next one starts empty."""
+    _remove(str(into))
+    if not os.path.lexists(into):
+        return
+    aside = into.with_name(f"{into.name}.broken-{os.urandom(6).hex()}")
+    try:
+        os.rename(into, aside)
+    except OSError:
+        return
+    _remove(str(aside))
+
+
+def _drop_broken(into: Path) -> None:
+    """0.115.0: checkouts moved aside earlier (:func:`_clear_checkout`) go,
+    as far as they can."""
+    try:
+        aside = list(into.parent.glob(f"{glob.escape(into.name)}.broken-*"))
+    except OSError:
+        return
+    for path in aside:
+        _remove(str(path))
 
 
 def checkout_problem(checkout: Path, commit: str, name: str) -> str | None:
@@ -573,7 +696,7 @@ def _export(
         git("init", "--quiet")
     git("remote", "remove", "origin")
     git("remote", "add", "origin", url)
-    # Files whose recorded times went stale (the chmod below changes their
+    # Files whose recorded times went stale (make_readable below changes their
     # ctime) but whose content did not change are left as they are: without
     # the refresh, the forced checkout rewrites every file.
     git("update-index", "-q", "--refresh")
@@ -592,13 +715,11 @@ def _export(
     # Earlier commits' objects go: the checkout holds one commit.
     git("reflog", "expire", "--expire=now", "--all")
     git("gc", "--quiet", "--prune=now")
-    readable = run(["chmod", "-R", "a+rX", str(into)], check=False, capture_output=True)
-    if readable.returncode != 0:
-        # 0.111.0: chmod's words (the path it could not change and why).
-        raise BuildFailed(
-            f"checkout of {url} cannot be made readable ({_tail(readable)})",
-            _stderr(readable),
-        )
+    # 0.115.0: in Python, not ``chmod -R``: a leftover Git temporary entry
+    # failed every fetch; the paths that remain and why are said.
+    problems = make_readable(into)
+    if problems:
+        raise UnreadableCheckout(url, problems)
 
 
 def job_argv(wanted: Mapping[str, Any], parallel: int = 1) -> list[str]:
@@ -1127,11 +1248,17 @@ class BuilderServe:
             blocked = sorted(set(self.blocked) & set(_commits(entry)))
             if blocked:  # 0.29.0: it could not fetch one of them
                 record = self.blocked[blocked[0]] or {}
+                until = record.get("until_at") or record.get("until")
                 self._skip(
                     str(entry.get("id")),
                     f"this host could not fetch source {blocked[0]} "
-                    f"({record.get('reason')}); piceli gitops release-host "
-                    f"{self.host} lets it try again",
+                    f"({record.get('reason')}); "
+                    + (  # 0.115.0: the block ends by itself
+                        f"it tries again at {until}, or piceli gitops "
+                        f"release-host {self.host} now"
+                        if until
+                        else f"piceli gitops release-host {self.host} lets it try again"
+                    ),
                 )
                 continue
             claimed = entry.get("claimed") or {}
@@ -1613,10 +1740,12 @@ class BuilderServe:
                     url, commit, checkout, self.root / "git", self.git
                 )
                 if repaired is not None:
-                    line(
-                        f"builder: the mirror of source {source} was corrupt "
-                        f"({repaired['error']}); re-cloned it"
+                    what = (
+                        f"the checkout of source {source} could not be made readable"
+                        if repaired.get("check") == "readable"
+                        else f"the mirror of source {source} was corrupt"
                     )
+                    line(f"builder: {what} ({repaired['error']}); re-cloned it")
                 pointed = (
                     nix_releases.tag_commit(
                         url, str(plan["tag"]), self.root / "git", self.git
@@ -1949,10 +2078,13 @@ class BuilderServe:
                     ) from None
                 if repaired is not None:
                     self.repaired[name] = repaired
-                    what = (
-                        f"source {name} did not verify on the host"
-                        if repaired.get("check") == "identity"
-                        else f"the mirror of source {name} was corrupt"
+                    what = {
+                        "identity": f"source {name} did not verify on the host",
+                        "readable": f"the checkout of source {name} could not "
+                        "be made readable",
+                    }.get(
+                        str(repaired.get("check")),
+                        f"the mirror of source {name} was corrupt",
                     )
                     said = f"builder: {what} ({repaired['error']}); re-cloned it"
                     tail.append(said)

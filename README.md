@@ -66,12 +66,13 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.114
+## What's new in 0.115
 
-- **Faster multi-platform deploys.** A build host with free slots builds an
-  image's platforms at once, and an environment with `early_apply=True`
-  deploys as soon as its nodes' platform is built.
-- **Retries say why.** `piceli gitops wait` names each retry's cause.
+- **A bad checkout heals.** The builder removes Git's leftover temporary
+  files and clones a checkout again once before giving up; a host that
+  still cannot fetch a source is blocked 10 minutes at first, not a day.
+- **The fallback alarm says the cost.** `builds-fallback` names the blocked
+  host and how much slower cluster builds are.
 
 ## Web UI
 

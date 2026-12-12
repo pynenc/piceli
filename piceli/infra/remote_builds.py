@@ -52,6 +52,16 @@ starts clears the count. A source quarantine ends after
 to the in-cluster fallback in a row are counted (:data:`FALLBACKS_KEY`,
 ``controller.builds_fallback``) for the ``builds-fallback`` alarm.
 
+0.115.0: a source quarantine backs off like the engine one. A host's first
+failure for a source quarantines it for :data:`SOURCE_QUARANTINE_FIRST`,
+each next failure in a row twice as long, at most
+:data:`SOURCE_QUARANTINE_SECONDS` (``failures`` in the record; one an
+older controller wrote counts as 1). A build the host delivers forgets its
+records for that build's sources, so one transient failure no longer sends
+a day of builds to the fallback. Each environment keeps how long its last
+host build and its last fallback build took, from the request to the images
+(:data:`BUILD_SECONDS_KEY`), so the ``builds-fallback`` alarm says the cost.
+
 0.114.0, early apply (``Environment(early_apply=True)``, see
 ``docs/gitops.md``): the wanted build of such an environment names its
 nodes' platform (``early_platform``, built first). The host answers that
@@ -177,11 +187,17 @@ HOSTS_KEY = "build_hosts"
 HOSTS_KEPT = 32
 #: 0.29.0: sources a host could not fetch, ``{host: {source: {reason, at,
 #: build}}}``: its claims of builds that need them are refused until
-#: ``piceli gitops release-host``.
+#: ``piceli gitops release-host``. 0.115.0: each record also holds
+#: ``failures`` (in a row) and its end (``until``, ``until_at``).
 SOURCE_QUARANTINE_KEY = "host_sources_quarantined"
 #: 0.75.0: a source quarantine ends this long after it began (the host
 #: tries the source again then; ``release-host`` ends it sooner).
+#: 0.115.0: the longest one (see :data:`SOURCE_QUARANTINE_FIRST`).
 SOURCE_QUARANTINE_SECONDS = 24 * 3600.0
+#: 0.115.0: a host's first failure for a source quarantines it this long,
+#: each next one in a row twice as long, at most
+#: :data:`SOURCE_QUARANTINE_SECONDS`; a delivered build clears the count.
+SOURCE_QUARANTINE_FIRST = 600.0
 #: 0.75.0: hosts whose container engine could not start a build,
 #: ``{host: {failures, reason, at, since, build, until, until_at, blocked}}``;
 #: cleared by the host's next build that started.
@@ -199,6 +215,10 @@ CAUSES = ("engine", "source")
 #: fallback in a row, ``{env: {builds, since, since_epoch, last_at}}``;
 #: cleared when a host delivers one of its builds.
 FALLBACKS_KEY = "builds_fallback"
+#: 0.115.0: per environment, how long its last image build took from the
+#: request to the images, on a host and in the in-cluster fallback,
+#: ``{env: {host, host_at, cluster, cluster_at}}`` (seconds, when).
+BUILD_SECONDS_KEY = "build_seconds"
 #: 0.29.0: after a host handed a build over, how long the in-cluster
 #: fallback leaves it to another declared host that may take it.
 HANDOVER_SECONDS = 60.0
@@ -434,6 +454,66 @@ def _source_until(record: Mapping[str, Any]) -> float | None:
     return None if began is None else began + SOURCE_QUARANTINE_SECONDS
 
 
+def source_failures(record: Any) -> int:
+    """0.115.0: how many failures in a row a source quarantine record counts;
+    one an older controller wrote (no ``failures``) counts as 1, none as 0."""
+    if not isinstance(record, Mapping):
+        return 0
+    try:
+        return max(int(record.get("failures") or 1), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def source_wait(failures: int) -> float:
+    """0.115.0: how long the ``failures``-th failure in a row of a host for a
+    source quarantines it: :data:`SOURCE_QUARANTINE_FIRST`, doubled at each
+    next one, at most :data:`SOURCE_QUARANTINE_SECONDS`."""
+    steps = min(max(failures, 1) - 1, 32)  # 2**32 is far past the cap
+    return min(SOURCE_QUARANTINE_FIRST * 2**steps, SOURCE_QUARANTINE_SECONDS)
+
+
+def source_failed(
+    state: dict[str, Any],
+    host: str,
+    source: str,
+    reason: str,
+    build: str,
+    now: float,
+) -> dict[str, Any]:
+    """0.115.0: one more failure of ``host`` for ``source`` in a row: its
+    quarantine lasts :func:`source_wait` of the count. A previous record
+    counts even when it has ended (only a delivered build or
+    ``release-host`` forgets it)."""
+    held = state.setdefault(SOURCE_QUARANTINE_KEY, {}).setdefault(host, {})
+    failures = source_failures(held.get(source)) + 1
+    wait = source_wait(failures)
+    held[source] = record = {
+        "reason": reason,
+        "cause": "source",
+        "failures": failures,
+        "at": _iso(now),
+        "build": build,
+        "until": now + wait,
+        "until_at": _iso(now + wait),
+    }
+    return record
+
+
+def forget_sources(state: dict[str, Any], host: str, entry: Mapping[str, Any]) -> bool:
+    """0.115.0: ``host`` built ``entry``, so it fetched its sources: their
+    quarantine records of that host are forgotten (the count starts again).
+    Returns whether one was."""
+    found = state.get(SOURCE_QUARANTINE_KEY) or {}
+    held = found.get(host)
+    if not isinstance(held, dict):
+        return False
+    gone = [source for source in sources_of(entry) if held.pop(source, None)]
+    if not held:
+        found.pop(host, None)
+    return bool(gone)
+
+
 def _source_held(record: Any, now: float | None) -> bool:
     if not isinstance(record, Mapping):
         return False
@@ -588,22 +668,72 @@ def fell_back(state: dict[str, Any], owner: str | None, now: float) -> None:
     }
 
 
-def host_delivered(state: dict[str, Any], host: str, owner: str | None) -> None:
+def host_delivered(
+    state: dict[str, Any],
+    host: str,
+    owner: str | None,
+    entry: Mapping[str, Any] | None = None,
+    now: float | None = None,
+) -> None:
     """A host delivered ``owner``'s build (0.75.0): its engine works and the
-    environment's run of fallback builds ends."""
+    environment's run of fallback builds ends. 0.115.0: with the wanted
+    ``entry``, the host's quarantine records for its sources are forgotten;
+    with ``now`` too, the build's time is kept (:func:`build_took`)."""
     engine_started(state, host)
+    if entry is not None:
+        forget_sources(state, host, entry)
     if owner:
         (state.get(FALLBACKS_KEY) or {}).pop(owner, None)
+        if entry is not None and now is not None:
+            build_took(state, owner, "host", entry, now)
+
+
+def build_took(
+    state: dict[str, Any],
+    owner: str | None,
+    where: str,
+    entry: Mapping[str, Any],
+    now: float,
+) -> None:
+    """0.115.0: ``owner``'s image build ``entry`` gave its images ``now``,
+    built ``where`` (``host`` or ``cluster``): its time from the request is
+    kept as the environment's last one there (:data:`BUILD_SECONDS_KEY`)."""
+    try:
+        requested = float(entry.get("requested_epoch") or 0)
+    except (TypeError, ValueError):
+        return
+    if not owner or requested <= 0 or now < requested:
+        return
+    found = state.setdefault(BUILD_SECONDS_KEY, {}).setdefault(str(owner), {})
+    found[where] = round(now - requested, 1)
+    found[f"{where}_at"] = _iso(now)
 
 
 def public_fallbacks(state: Mapping[str, Any]) -> dict[str, Any]:
     """``controller.builds_fallback`` in the status (0.75.0): per
     environment, how many image builds in a row went to the in-cluster
-    fallback and since when."""
+    fallback and since when. 0.115.0: with its last build times on a host
+    and in the cluster (``host_seconds``, ``cluster_seconds``) when known."""
+    times = state.get(BUILD_SECONDS_KEY) or {}
     return {
-        owner: {k: v for k, v in item.items() if k != "since_epoch"}
+        owner: {
+            **{k: v for k, v in item.items() if k != "since_epoch"},
+            **_build_seconds(times.get(owner)),
+        }
         for owner, item in sorted((state.get(FALLBACKS_KEY) or {}).items())
         if isinstance(item, Mapping)
+    }
+
+
+def _build_seconds(item: Any) -> dict[str, float]:
+    """0.115.0: an environment's last host and fallback build times, as
+    ``host_seconds`` and ``cluster_seconds`` (each only when known)."""
+    if not isinstance(item, Mapping):
+        return {}
+    return {
+        f"{where}_seconds": float(item[where])
+        for where in ("host", "cluster")
+        if isinstance(item.get(where), int | float)
     }
 
 
@@ -653,7 +783,8 @@ def public_source_quarantine(
 ) -> dict[str, Any]:
     """``controller.source_quarantine`` in the status (0.29.0); with ``now``
     (0.75.0) only the quarantines that have not ended, each with its end
-    (``until``) and ``cause``."""
+    (``until``) and ``cause``. 0.115.0: and ``failures`` (in a row; 1 for a
+    record an older controller wrote)."""
     found: dict[str, Any] = {}
     for host, held in sorted((state.get(SOURCE_QUARANTINE_KEY) or {}).items()):
         items = {}
@@ -664,6 +795,7 @@ def public_source_quarantine(
             items[source] = {
                 **{k: v for k, v in item.items() if k not in ("until", "until_at")},
                 "cause": "source",
+                "failures": source_failures(item),
                 **({"until": _iso(until)} if until is not None else {}),
             }
         if items:
@@ -1307,6 +1439,9 @@ class HostBuilds:
         except BaseException:
             self._drop_fallback(found)
             raise
+        entry = self._wanted().get(found)
+        if entry is not None:  # 0.115.0: its time, for builds-fallback
+            build_took(self.state, self.owner(), "cluster", entry, self.clock())
         self._drop_fallback(found)
         return result
 
@@ -1538,7 +1673,8 @@ def failed(
 
     0.75.0: by its ``cause`` (:func:`early_cause`). ``source``: the host is
     quarantined for ``source`` (every source of the build when it names
-    none) for :data:`SOURCE_QUARANTINE_SECONDS`. ``engine``: no source is
+    none), 0.115.0: for :func:`source_wait` of its failures in a row
+    (:func:`source_failed`). ``engine``: no source is
     quarantined; the host is backed off (:func:`engine_failed`). A failure
     after the first command proves the engine works (:func:`engine_started`)."""
     entry = (state.get(STATE_KEY) or {}).get(str(body.get("id")))
@@ -1554,13 +1690,8 @@ def failed(
             source = body.get("source")
             sources = sources_of(entry)
             quarantined = [str(source)] if source in sources else sorted(sources)
-            held = state.setdefault(SOURCE_QUARANTINE_KEY, {}).setdefault(host, {})
             for name in quarantined:
-                held[name] = {
-                    "reason": reason, "cause": "source", "at": _iso(now),
-                    "build": entry["id"], "until": now + SOURCE_QUARANTINE_SECONDS,
-                    "until_at": _iso(now + SOURCE_QUARANTINE_SECONDS),
-                }  # fmt: skip
+                source_failed(state, host, name, reason, str(entry["id"]), now)
         if (entry.get("claimed") or {}).get("host") == host:
             entry.pop("claimed", None)
             entry.pop("progress", None)
@@ -1881,6 +2012,8 @@ def platform_built(
         "host": host[:64],
         "at": _iso(now),
     }
+    # 0.115.0: the host fetched the build's sources: their quarantine ends.
+    forget_sources(state, host, entry)
     return entry
 
 

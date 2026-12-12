@@ -1954,7 +1954,10 @@ class CompositionController:
         images = remote_builds.delivered(self.state, body, self._in_registry)
         host = str(body.get("host"))
         # 0.75.0: its engine works; the environment's fallback run ends.
-        remote_builds.host_delivered(self.state, host, asked.get("owner"))
+        # 0.115.0: its quarantine for the build's sources ends; its time kept.
+        remote_builds.host_delivered(
+            self.state, host, asked.get("owner"), asked, self.clock()
+        )
         receipt = body.get("receipt")
         receipt = receipt if isinstance(receipt, Mapping) else {}
         self._host_build_times(asked, receipt, host)

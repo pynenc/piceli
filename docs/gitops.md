@@ -749,7 +749,9 @@ its claim, **quarantines the host for that source** and hands the build on:
 
 A quarantined host's claims of builds that need that source are refused,
 and its `builder serve` skips them and says why. The quarantine lasts until
-`piceli gitops release-host HOST` (the status shows it under
+`piceli gitops release-host HOST` (it also ends by itself,
+{ref}`after 10 minutes at first <build-host-source-backoff>`; the status
+shows it under
 `controller.source_quarantine`; the waiting environment says `handed over
 by HOST (reason)`). A failure after the build started (a compiler error)
 still fails the step, as before.
@@ -775,6 +777,22 @@ a source still unreachable is handed over again. An older builder sends no
 cause: an early failure that names a source counts as `source`, one that
 names none as `engine`. A builder at 0.75.0 under an older controller is
 quarantined for every source, as before.
+
+(build-host-source-backoff)=
+**A source block starts short (0.115.0).** One failed checkout no longer
+blocks a host for a day:
+
+- the first failure of a host for a source blocks it for **10 minutes**,
+  each next failure in a row twice as long (20, 40 minutes...), at most
+  **24 hours**;
+- a build the host delivers clears its blocks for that build's sources,
+  and the count starts again; `piceli gitops release-host HOST` clears
+  them all at once;
+- before handing a build over, `builder serve` re-clones once a checkout
+  it cannot read, so most passing failures never reach the controller.
+
+`piceli gitops hosts` shows each block's failures in a row and its next
+step: `tries again at UNTIL; piceli gitops release-host HOST now`.
 
 `piceli gitops hosts` lists each source block and engine backoff or block
 with its reason, cause and times (`source_quarantine` and `engine_backoff`
@@ -2044,7 +2062,7 @@ After every poll the controller sends an alarm when:
 | `node-disk-pressure` (0.35.0) | a node of the cluster reports `DiskPressure`: pods are evicted and nothing new starts there | `piceli dev cache clear; piceli gitops cache clear` |
 | `cache-over-budget` (0.35.0) | a build cache is still over its budget after eviction, or its disk is nearly full (below) | `piceli dev cache clear` or `piceli gitops cache clear` |
 | `build-host-blocked` (0.75.0) | a build host claims no image build until `release-host`: its container engine failed 3 builds in a row (`build-host-engine-failed`), or it could not fetch a source (`build-host-source-failed`); see {ref}`engine backoff <build-host-engine-backoff>` | `check ... on HOST, then piceli gitops release-host HOST` |
-| `builds-fallback` (0.75.0) | `fallback_after` (3) image builds in a row of an environment went to the in-cluster fallback, or at least two did over `fallback_for` (`6h`): no build host built them (`build-host-fallback-only`) | `piceli gitops hosts; piceli builder status` |
+| `builds-fallback` (0.75.0) | `fallback_after` (3) image builds in a row of an environment went to the in-cluster fallback, or at least two did over `fallback_for` (`6h`): no build host built them (`build-host-fallback-only`). 0.115.0: it says the cost (`builds take ~45 min in the cluster instead of ~15 on a host`, from the last build of each kind) and names each blocked build host, until when, with `piceli gitops release-host HOST` | `piceli gitops hosts; piceli builder status` |
 
 Each message is short and names the environment or host, the reason code
 and the next command:
