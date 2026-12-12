@@ -133,7 +133,12 @@ jobs:
 
   publish:
     needs: build
-    if: needs.build.outputs.publish == 'true'
+    # always(): `build` runs after a skipped `tested` (every run but a push);
+    # without it a skipped ancestor skips this job and nothing is uploaded.
+    if: >-
+      always()
+      && needs.build.result == 'success'
+      && needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
