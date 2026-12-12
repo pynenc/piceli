@@ -52,6 +52,14 @@ starts clears the count. A source quarantine ends after
 to the in-cluster fallback in a row are counted (:data:`FALLBACKS_KEY`,
 ``controller.builds_fallback``) for the ``builds-fallback`` alarm.
 
+0.114.0, early apply (``Environment(early_apply=True)``, see
+``docs/gitops.md``): the wanted build of such an environment names its
+nodes' platform (``early_platform``, built first). The host answers that
+platform alone with ``build-platform`` (:func:`platform_built`): the entry
+stays wanted and keeps it under ``early``; that environment's next step
+deploys those single-platform images (:class:`EarlyBuilt`) and the build
+goes on with the other platforms until ``built`` or ``build-failed``.
+
 0.76.0: a host's ``built`` and ``build-failed`` answers carry ``steps``,
 each command's seconds as its build container's receipt lists them (a
 ``build-failed`` only when the build ran commands: the steps that ran).
@@ -324,6 +332,31 @@ class BuildPending(Exception):
     def __init__(self, message: str, retry_at: float | None = None) -> None:
         super().__init__(message)
         self.retry_at = retry_at
+
+
+class EarlyBuilt(BuildPending):
+    """0.114.0: the build still runs, but the platform of the environment's
+    nodes is pushed (``build-platform``): the step that asked may deploy
+    ``images`` (``{name: BuiltImage}``, single-platform references) now.
+    Anything that does not know early apply takes it as :class:`BuildPending`.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        build: str,
+        platform: str,
+        images: Mapping[str, Any],
+        left: Sequence[str],
+        host: str | None,
+    ) -> None:
+        super().__init__(message)
+        self.build = build
+        self.platform = platform
+        self.images = dict(images)
+        self.left = list(left)
+        self.host = host
 
 
 def _iso(seconds: float) -> str:
@@ -737,6 +770,10 @@ class HostBuilds:
         self.order = tuple(order)
         self.host_wait = host_wait
         self.clock = clock
+        #: 0.114.0: the platform of the nodes of the environment whose step
+        #: asks, when it applies early (set by the controller for one spec
+        #: build); ``None``: it waits for every platform.
+        self.early_platform: str | None = None
 
     # The controller labels the in-cluster Jobs through these.
     @property
@@ -804,6 +841,7 @@ class HostBuilds:
         stopped_jobs: Sequence[str] = (),
         platforms: Sequence[str] = (),
         placed: Sequence[str] | None = None,
+        early_platform: str | None = None,
     ) -> dict[str, Any]:
         """The wanted entry for this build (new, or the one already asked);
         raises the failure a host reported, or returns for the fallback.
@@ -818,7 +856,14 @@ class HostBuilds:
         0.68.0: ``platforms`` (default: every enabled one) are the platforms
         built, and ``placed`` the nodes the pods can run on (``None``: every
         node): only those get the images, and only their platforms must be
-        enabled."""
+        enabled.
+
+        0.114.0: ``early_platform``, the platform of the nodes of an
+        environment that applies early (one of ``platforms``): an entry no
+        host claimed yet builds it first and names it (``early_platform``,
+        ``early_owner``), so the host answers it alone with
+        ``build-platform``. The id stays that of ``platforms`` in their
+        order, so another environment asking the same build finds it."""
         wanted = self._wanted()
         body, built, found = self._named(kind, body, platforms, placed)
         now = self.clock()
@@ -870,6 +915,22 @@ class HostBuilds:
         entry["asked_epoch"] = now
         if owner is not None:
             entry["owner"] = owner
+        if (
+            early_platform is not None
+            and owner is not None
+            and early_platform in entry.get("platforms", ())
+            and len(entry.get("platforms", ())) > 1
+            and not entry.get("early_platform")
+            and not entry.get("claimed")
+            and not entry.get("deliver")
+        ):
+            # 0.114.0: its nodes' platform first; the host answers it alone.
+            entry["platforms"] = [
+                early_platform,
+                *(item for item in entry["platforms"] if item != early_platform),
+            ]
+            entry["early_platform"] = early_platform
+            entry["early_owner"] = owner
         if (
             entry.get("handed_over")
             and "cluster" not in self.order
@@ -1149,6 +1210,7 @@ class HostBuilds:
         names: list[str],
         method: str,
         fallback: Callable[[], Any],
+        early_platform: str | None = None,
         **placement: Any,
     ) -> Any:
         jobs = self._jobs()
@@ -1165,7 +1227,17 @@ class HostBuilds:
                 if not taken:
                     return result
             stopped = jobs.supersede(kind, work)
-        entry = self._ask(kind, body, names, stopped_jobs=stopped, **placement)
+        entry = self._ask(
+            kind,
+            body,
+            names,
+            stopped_jobs=stopped,
+            early_platform=early_platform,
+            **placement,
+        )
+        early = self._early(entry, early_platform, names)
+        if early is not None:
+            raise early
         if self._fallback_due(entry, method):
             now = self.clock()
             # 0.75.0: counted, so a run of fallback builds raises an alarm.
@@ -1178,6 +1250,48 @@ class HostBuilds:
         raise BuildPending(
             self.waiting(entry, method, names),
             retry_at=self._fallback_at(entry, method),
+        )
+
+    def _early(
+        self,
+        entry: Mapping[str, Any],
+        platform: str | None,
+        names: Sequence[str],
+    ) -> EarlyBuilt | None:
+        """0.114.0: the images of ``entry``'s early platform, when this
+        environment asked for that platform and the host pushed it."""
+        from piceli.infra.builders import BuiltImage
+
+        found = entry.get("early")
+        if (
+            platform is None
+            or entry.get("early_platform") != platform
+            or entry.get("early_owner") != self.owner()
+            or not isinstance(found, Mapping)
+            or found.get("platform") != platform
+        ):
+            return None
+        images = dict(found.get("images") or {})
+        if sorted(images) != sorted(names):
+            return None
+        host = found.get("host")
+        built = {
+            name: BuiltImage(
+                str(ref),
+                str(ref).rpartition("@")[2],
+                {"host": host, "early_platform": platform},
+            )
+            for name, ref in sorted(images.items())
+        }
+        left = [item for item in entry.get("platforms") or () if item != platform]
+        return EarlyBuilt(
+            f"{platform} of {', '.join(names)} built on {host}; "
+            f"{', '.join(left) or 'nothing'} still building",
+            build=str(entry["id"]),
+            platform=platform,
+            images=built,
+            left=left,
+            host=str(host) if host else None,
         )
 
     def _fallen_back(self, found: str, fallback: Callable[[], Any]) -> Any:
@@ -1254,6 +1368,8 @@ class HostBuilds:
             # 0.68.0: the environment's platforms and nodes (pipelines.placement).
             platforms=tuple(getattr(request, "platforms", ()) or ()),
             placed=getattr(request, "nodes", None),
+            # 0.114.0: the platform it applies early, if any.
+            early_platform=self.early_platform,
         )
 
     def build(self, items: Sequence[Any], checkout: Any) -> dict[str, Any]:
@@ -1304,11 +1420,19 @@ def _failure_error(failure: Mapping[str, Any], build: str = "") -> CompositionEr
     return error
 
 
-def settle(state: dict[str, Any], owner: str) -> list[str]:
+def settle(state: dict[str, Any], owner: str, keep: Sequence[str] = ()) -> list[str]:
     """``owner``'s step ended without waiting for a build (deployed, failed,
-    stopped): the builds it asked for are no longer wanted (0.22.0)."""
+    stopped): the builds it asked for are no longer wanted (0.22.0).
+    0.114.0: but those in ``keep``, builds it applied early, and those
+    another environment applied early (their other platforms still build)."""
     wanted = state.get(STATE_KEY) or {}
-    gone = [key for key, item in wanted.items() if item.get("owner") == owner]
+    gone = [
+        key
+        for key, item in wanted.items()
+        if item.get("owner") == owner
+        and key not in keep
+        and not (item.get("early") and item.get("early_owner") != owner)
+    ]
     for key in gone:
         del wanted[key]
     return gone
@@ -1501,7 +1625,7 @@ def seen(
     host = str(body.get("host") or "")[:64]
     if not host or kind not in (
         *_OUTCOMES, "build-progress", "build-standby", "build-host-version",
-        "build-host-lease",
+        "build-host-lease", "build-platform",
     ):  # fmt: skip
         return
     hosts = state.setdefault(HOSTS_KEY, {})
@@ -1686,6 +1810,84 @@ def delivered(
         }
     del wanted[entry["id"]]
     return found
+
+
+def platform_built(
+    state: dict[str, Any],
+    body: Mapping[str, Any],
+    present: Callable[[str], bool],
+    now: float,
+) -> dict[str, Any]:
+    """0.114.0: check a ``build-platform`` request against its wanted build,
+    as :func:`delivered` checks ``built``: the build is wanted and asked for
+    that platform early, the host is the one that claimed it, the images are
+    those asked for, each one pinned by its digest and in the registry.
+    The entry stays wanted (its other platforms still build); it keeps the
+    images under ``early``. Returns the entry.
+
+    :raises GitOpsError: ``gitops-request-invalid``.
+    """
+    wanted = state.get(STATE_KEY) or {}
+    entry = wanted.get(str(body.get("id")))
+    if entry is None:
+        raise GitOpsError("gitops-request-invalid", "no such wanted build")
+    host = str(body.get("host") or "")
+    claimed = live_claim(entry, now) or entry.get("claimed") or {}
+    if claimed.get("host") != host:
+        raise GitOpsError(
+            "gitops-request-invalid", f"build host {host[:64]} did not claim it"
+        )
+    platform = body.get("platform")
+    if not entry.get("early_platform") or platform != entry.get("early_platform"):
+        raise GitOpsError(
+            "gitops-request-invalid", f"the build did not ask for {platform} early"
+        )
+    if entry.get("deliver") is not None:
+        raise GitOpsError(
+            "gitops-request-invalid",
+            "the build delivers into the nodes, not through the registry",
+        )
+    images = body.get("images")
+    if not isinstance(images, Mapping) or sorted(images) != sorted(entry["images"]):
+        raise GitOpsError(
+            "gitops-request-invalid", "the build does not hold the images asked for"
+        )
+    keys = entry.get("keys") or {}
+    found: dict[str, str] = {}
+    for name, ref in sorted(images.items()):
+        ref = str(ref)
+        repository, _, digest = ref.partition("@")
+        if not _DIGEST.fullmatch(digest):
+            raise GitOpsError(
+                "gitops-request-invalid", f"image {name}: not pinned by its digest"
+            )
+        wanted_repository = str((keys.get(name) or {}).get("repository") or "")
+        if wanted_repository and not (
+            repository == wanted_repository
+            or repository.endswith("/" + wanted_repository)
+        ):
+            raise GitOpsError(
+                "gitops-request-invalid", f"image {name}: another repository"
+            )
+        if not present(ref):
+            raise GitOpsError(
+                "gitops-request-invalid",
+                f"image {name}: {digest} is not in the registry",
+            )
+        found[str(name)] = ref
+    entry["early"] = {
+        "platform": str(platform),
+        "images": found,
+        "host": host[:64],
+        "at": _iso(now),
+    }
+    return entry
+
+
+def failure_error(failure: Mapping[str, Any], build: str = "") -> CompositionError:
+    """0.114.0: :func:`_failure_error` for the controller (an early-applied
+    build that failed after its environment deployed)."""
+    return _failure_error(failure, build)
 
 
 def _node_delivered(

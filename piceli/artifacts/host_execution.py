@@ -21,6 +21,18 @@ gets ``SIGTERM``, then ``SIGKILL`` after a grace period (a runner that takes
 ``cancel``, as the default one does), its step is recorded ``cancelled``,
 and the build fails with the failing command's error, its step last.
 
+0.114.0: with ``group`` (a
+:class:`~piceli.artifacts.multi_platform.PlatformGroup`) this platform runs
+beside the other platforms of its build. The group holds the stage lock, so
+this run does not take it; one platform at a time stages (only the first:
+the others find the stage ready, and never restage it under a running
+build) and installs toolchains. A platform that does not run the shared
+commands waits for them before its own commands (with
+``shared_commands_alongside``: before assembling its images only). The
+group's ``stop`` stops this platform's running command (a runner that takes
+``cancel``); the step is recorded ``cancelled`` and the build fails
+``cancelled``.
+
 Each step records ``start_seconds`` (0.78.0): when it started, in seconds
 from the start of the whole build, so a reader sees which steps overlapped.
 
@@ -50,6 +62,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -329,6 +342,8 @@ class _SharedSide:
                 with self.condition:
                     self.done = index
                     self.condition.notify_all()
+            if self.execution.group is not None:  # 0.114.0
+                self.execution.group.shared_done.set()
         except BaseException as error:
             with self.condition:
                 self.error = error
@@ -367,6 +382,7 @@ class HostExecution:
         client_factory: Callable[[str], Any] | None = None,
         run_shared: bool = True,
         build_start: float | None = None,
+        group: Any = None,
     ) -> None:
         self.plan = plan
         self.spec: HostBuildSpec = plan.spec
@@ -401,7 +417,9 @@ class HostExecution:
         #: 0.78.0: the whole build's start (``time.time()``), for ``start_seconds``.
         self.build_start = time.time() if build_start is None else build_start
         #: 0.78.0: overlapped shared commands: set to stop the other side.
-        self.stop = threading.Event()
+        #: 0.114.0: with ``group``, the group's ``stop`` (every platform's).
+        self.group = group
+        self.stop = threading.Event() if group is None else group.stop
         self.failing: str | None = None  # the first failing command's label
         self.overlap = bool(
             self.spec.shared_commands_alongside and run_shared and plan.shared_commands
@@ -443,15 +461,20 @@ class HostExecution:
             self.cache,
             [self.stage, self.target, self.shared_target, self.cache / "blobs"],
         )
-        guard = lock_file(self.cache / "stage" / f"{self.spec.name}.lock")
+        # 0.114.0: a group holds the stage lock for all its platforms.
+        guard = (
+            lock_file(self.cache / "stage" / f"{self.spec.name}.lock")
+            if self.group is None
+            else None
+        )
         try:
-            changed = self._stage()
-            self.log.say(f"[piceli] stage: {changed} file(s) changed since last build")
-            self.target.mkdir(parents=True, exist_ok=True)
-            environment = self._environment()
-            shared = self._environment(shared=True)
-            before = dict(environment)
-            self._toolchains(environment)
+            with self.group.prepare if self.group is not None else nullcontext():
+                self._stage_once()
+                self.target.mkdir(parents=True, exist_ok=True)
+                environment = self._environment()
+                shared = self._environment(shared=True)
+                before = dict(environment)
+                self._toolchains(environment)
             # The shared commands get the same toolchain selection.
             shared.update(
                 (key, value)
@@ -465,16 +488,22 @@ class HostExecution:
                 )
             else:
                 self._shared_commands(cwd, shared)
+                alongside = self.spec.shared_commands_alongside
+                if not alongside:
+                    self._wait_shared()  # 0.114.0: they may read its outputs
                 for index, command in enumerate(self.plan.commands, start=1):
                     self._command(index, command, cwd, environment)
                 self._collectors(environment)
+                if alongside:
+                    self._wait_shared()  # 0.114.0: its images copy their outputs
                 files, details, images = self._outputs(output_dir, None)
         except LayerError as error:
             raise BuildSpecError(
                 error.code, str(error), steps=tuple(self.steps)
             ) from None
         finally:
-            guard.close()
+            if guard is not None:
+                guard.close()
         outputs: dict[str, Any] = {"files": files, "images": images}
         if details:
             outputs["file_details"] = details
@@ -688,6 +717,34 @@ class HostExecution:
             )
         return files, details
 
+    def _stage_once(self) -> None:
+        """Stage the contexts; in a group (0.114.0) only the first platform
+        does: the others' contexts are the same, and restaging could remove
+        what a running platform's commands wrote into the stage."""
+        if self.group is not None and self.group.staged:
+            text = "[piceli] stage: staged by another platform of this build"
+            self.log.line(text)
+            self.log.say(text)
+            return
+        changed = self._stage()
+        if self.group is not None:
+            self.group.staged = True
+        self.log.say(f"[piceli] stage: {changed} file(s) changed since last build")
+
+    def _wait_shared(self) -> None:
+        """0.114.0: in a group, a platform that does not run the shared
+        commands waits until the platform that runs them succeeded."""
+        if self.group is None or self.run_shared or not self.plan.shared_commands:
+            return
+        if not self.group.shared_done.is_set():
+            text = f"[piceli] {self.plan.platform}: waiting for the shared command(s)"
+            self.log.line(text)
+            self.log.say(text)
+        if not self.group.wait_shared():
+            raise BuildSpecError(
+                "cancelled", "build cancelled", steps=tuple(self.steps)
+            )
+
     def _stage(self) -> int:
         self.stage.mkdir(parents=True, exist_ok=True)
         wanted = {item.target or item.name for item in self.spec.contexts}
@@ -722,6 +779,8 @@ class HostExecution:
         self.shared_target.mkdir(parents=True, exist_ok=True)
         for index, command in enumerate(self.plan.shared_commands, start=1):
             self._command(index, command, cwd, env, shared=True)
+        if self.group is not None:  # 0.114.0: the other platforms go on
+            self.group.shared_done.set()
 
     def _environment(self, shared: bool = False) -> dict[str, str]:
         environment = {
@@ -852,8 +911,10 @@ class HostExecution:
             tail.feed(block)
 
         # 0.78.0: overlapped, the other side's failure stops this command.
+        # 0.114.0: in a group, so does another platform's failure.
+        stoppable = self.overlap or self.group is not None
         stop: dict[str, Any] = (
-            {"cancel": self.stop} if self.overlap and self._runner_stops else {}
+            {"cancel": self.stop} if stoppable and self._runner_stops else {}
         )
         start = self._offset()
         receipt, stdout, stderr = self.runner(
@@ -888,6 +949,14 @@ class HostExecution:
             log.line(f"### {text}")
             log.say(text)
             raise _Stopped()
+        if self.group is not None and self.stop.is_set() and state == "cancelled":
+            # 0.114.0: another platform failed (or the build was cancelled).
+            text = f"[piceli] {label}: stopped after {seconds}s"
+            log.line(f"### {text}")
+            log.say(text)
+            raise BuildSpecError(
+                "cancelled", "build cancelled", steps=tuple(self.steps)
+            )
         log.line(f"### {label} {state} {seconds}s")
         log.say(f"[piceli] {label}: {state} in {seconds}s")
         if state != "succeeded":

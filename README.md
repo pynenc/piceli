@@ -66,13 +66,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.113
+## What's new in 0.114
 
-- **Fewer overrides.** Typed `public=` on `app.config`, `topology_spread=`
-  and `pre_stop=` on workloads.
-- **Network-policy probe.** A chart can check after install whether the
-  cluster enforces its NetworkPolicies, and says so without failing the
-  install.
+- **Faster multi-platform deploys.** A build host with free slots builds an
+  image's platforms at once, and an environment with `early_apply=True`
+  deploys as soon as its nodes' platform is built.
+- **Retries say why.** `piceli gitops wait` names each retry's cause.
 
 ## Web UI
 

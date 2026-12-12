@@ -55,10 +55,41 @@ def last_error(record: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def retry_cause(view: Mapping[str, Any]) -> str | None:
+    """``cause <reason> (stage <stage>): <detail>`` of an environment's last
+    failed attempt (0.114.0), for the ``retrying`` lines of ``piceli gitops
+    wait``; ``None`` without one. The detail is what the build host said
+    (``failure.reason``), else the last line of the failed Job's scrubbed log,
+    else the failing checks; one line, at most 200 characters."""
+    error = _dict(view.get("last_error"))
+    reason = error.get("reason")
+    if not reason:
+        return None
+    failure = _dict(error.get("failure"))
+    lines = str(failure.get("log_tail") or "").strip().splitlines()
+    checks = [
+        str(item.get("name"))
+        for item in view.get("failed_checks") or ()
+        if isinstance(item, Mapping) and item.get("name")
+    ]
+    detail = (
+        failure.get("reason")
+        or (lines[-1] if lines else None)
+        or ("failing checks: " + ", ".join(checks) if checks else None)
+    )
+    stage = error.get("stage") or failure.get("stage")
+    text = f"cause {reason}" + (f" (stage {stage})" if stage else "")
+    if isinstance(detail, str) and detail.strip():
+        text += ": " + " ".join(detail.split())
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
 def summary(document: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
     """Per environment: ``state``, ``commit``, ``revision``, ``stage``,
     ``attempt``, ``next_retry_at``, ``last_error``, ``deployed_commit``,
-    ``failed_checks`` (0.19.0)."""
+    ``failed_checks`` (0.19.0), ``completing`` (0.114.0: an early apply's
+    build still running, ``{build, platform, platforms_left, since}``, else
+    ``None``)."""
     found: dict[str, dict[str, Any]] = {}
     for name, value in sorted(_dict(_dict(document).get("envs")).items()):
         record = _dict(value)
@@ -78,8 +109,24 @@ def summary(document: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
             "health": record.get("health"),
             "updated_at": record.get("updated_at"),
             "failed_checks": failed_checks(record),
+            "completing": completing(record),
         }
     return found
+
+
+def completing(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """0.114.0: what an environment that applied early still waits for: its
+    build's id, the platform it applied, the platforms still building and
+    since when; ``None`` when nothing is left (or before 0.114.0)."""
+    found = _dict(record.get("completing"))
+    if not found.get("build"):
+        return None
+    return {
+        "build": found.get("build"),
+        "platform": found.get("platform"),
+        "platforms_left": list(found.get("platforms_left") or ()),
+        "since": found.get("since"),
+    }
 
 
 def failed_checks(record: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -120,7 +167,12 @@ def _names(commit: str, *values: Any) -> bool:
 
 
 def outcome(
-    document: Mapping[str, Any] | None, env: str, commit: str, *, seen: bool
+    document: Mapping[str, Any] | None,
+    env: str,
+    commit: str,
+    *,
+    seen: bool,
+    complete: bool = False,
 ) -> tuple[str | None, dict[str, Any]]:
     """``(state, body)``: a :data:`FINAL` state, or ``None`` to keep waiting.
 
@@ -132,6 +184,12 @@ def outcome(
     :data:`GIT_FAILED_POLLS` polls (0.19.0): the commit cannot arrive, so
     the wait fails at once, ``stage: fetch``, with Git's masked
     message under ``controller_error`` (also attached to any other outcome).
+
+    ``complete`` (0.114.0, ``gitops wait --complete``): an environment that
+    applied early is ``deployed`` only once its build ends (``completing``
+    is gone); a build that fails then fails the environment, so the wait
+    ends ``failed``. Without it the early apply is ``deployed`` at once,
+    and ``completing`` in the body says what still builds.
     """
     record = _dict(_dict(_dict(document).get("envs")).get(env))
     view = summary({"envs": {env: record}}).get(env, {})
@@ -150,6 +208,8 @@ def outcome(
     body["seen"] = seen or wanted
     state = record.get("state")
     if running and (state == "deployed" or not wanted):
+        if complete and body.get("completing"):
+            return None, body  # 0.114.0: its other platforms still build
         return "deployed", body
     if wanted:
         if state == "failed":

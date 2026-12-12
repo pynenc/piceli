@@ -467,6 +467,8 @@ def _env_dict(item: EnvItem, home: Cluster | None = None) -> dict[str, Any]:
             "kind": "environment",
             **common,
             **({"stopped": True} if item.stopped else {}),
+            # 0.114.0, only when declared: other environments keep their hash.
+            **({"early_apply": True} if item.early_apply else {}),
         }
     return {
         "kind": "branches",
@@ -573,7 +575,12 @@ def _env_from(
             down_when_merged=item.get("down_when_merged") is True,
             **common,
         )
-    return Environment(item["name"], stopped=item.get("stopped") is True, **common)
+    return Environment(
+        item["name"],
+        stopped=item.get("stopped") is True,
+        early_apply=item.get("early_apply") is True,
+        **common,
+    )
 
 
 def _source_dict(source: Source) -> dict[str, Any]:

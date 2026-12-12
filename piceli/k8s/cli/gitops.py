@@ -1358,6 +1358,12 @@ def status(
             line += f" ({env['reason']})"
         if env.get("waiting_for"):  # 0.27.1: what a waiting build waits for
             line += f"; {env['waiting_for']}"
+        completing = env.get("completing") or {}
+        if completing.get("build"):  # 0.114.0: applied early, the rest builds
+            line += (
+                f"; applied {completing.get('platform')} early, completing "
+                + ", ".join(completing.get("platforms_left") or ("?",))
+            )
         if env.get("blocked"):  # 0.27.1: nothing steps (no composition)
             line += f"; not stepped: {env['blocked']}"
         verification = env.get("verification") or {}
@@ -1475,6 +1481,14 @@ def wait(
         float,
         typer.Option("--interval", help="Seconds between two status reads", min=1),
     ] = 10.0,
+    complete: Annotated[
+        bool,
+        typer.Option(
+            "--complete",
+            help="An environment that applies early (early_apply): wait also "
+            "until its build ends (its other platforms); fail if it fails",
+        ),
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
     """Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or
@@ -1489,6 +1503,7 @@ def wait(
         Unnamed,
         approval_pending,
         outcome,
+        retry_cause,
     )
 
     if not COMMIT.fullmatch(commit):
@@ -1516,13 +1531,19 @@ def wait(
                     stall and now - unread_since >= stall
                 ):
                     raise
-                say(f"{env}: status read failed ({type(error).__name__}); retrying")
+                # 0.114.0: the error's own words, so a slow wait can be explained.
+                said = " ".join(str(error).split())[:160]
+                say(
+                    f"{env}: status read failed ({type(error).__name__}"
+                    + (f": {said}" if said else "")
+                    + "); retrying"
+                )
                 time.sleep(
                     min(interval, max(0.0, timeout - waited)) if timeout else interval
                 )
                 continue
             unread_since = None
-            state, body = outcome(document, env, commit, seen=seen)
+            state, body = outcome(document, env, commit, seen=seen, complete=complete)
             if state == "approval-required":
                 # 0.102.0: an approval already sent, not served yet, is waited for.
                 try:
@@ -1538,7 +1559,17 @@ def wait(
             if state is None:
                 stalled = deadline.observe(document, env, time.monotonic())
             seen = bool(body.get("seen"))
-            line = (body.get("state"), body.get("stage"), body.get("attempt"))
+            # 0.114.0: a retrying line names the last attempt's cause and detail.
+            cause = retry_cause(body) if body.get("state") == "retrying" else None
+            # 0.114.0: an early apply names the platforms still building.
+            left = (body.get("completing") or {}).get("platforms_left")
+            line = (
+                body.get("state"),
+                body.get("stage"),
+                body.get("attempt"),
+                cause,
+                tuple(left or ()),
+            )
             if line != last:
                 last = line
                 say(
@@ -1550,6 +1581,8 @@ def wait(
                         if body.get("next_retry_at")
                         else ""
                     )
+                    + (f"; {cause}" if cause else "")
+                    + (f"; completing {', '.join(left)}" if left else "")
                 )
             waited = time.monotonic() - started
             if state is not None or stalled or (timeout and waited >= timeout):
@@ -1570,6 +1603,13 @@ def wait(
         + (
             f" in stage {result.get('stage')} ({result.get('cause')})"
             if result["state"] == "failed"
+            else ""
+        )
+        + (
+            # 0.114.0: applied early; the other platforms still build.
+            f"; completing {', '.join(result['completing']['platforms_left'])}"
+            if result["state"] == "deployed"
+            and (result.get("completing") or {}).get("platforms_left")
             else ""
         )
         + (

@@ -4,6 +4,32 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.114.0
+
+Faster GitOps deploys of multi-platform images ({doc}`host_builds`,
+{doc}`gitops`).
+
+- **Platforms at once.** A build host with free slots builds a
+  multi-platform image's platforms at the same time instead of one after
+  another (`builder serve` passes `build job-run --parallel N`, N the
+  host's free slots, at most the platform count; `build-spec run
+  --parallel N` locally). A host with one slot builds as before. Shared
+  commands still finish before another platform reads them; log lines
+  carry their platform; one failing platform stops the others. The
+  platforms share the machine's CPUs, so the gain depends on the host.
+- **Early apply.** `Environment(..., early_apply=True)` deploys as soon as
+  the platform of its nodes is built, with that platform's digest; the
+  other platforms keep building. When the build ends, the build record and
+  every other environment get the index digest (the early environment keeps
+  its digest until its next change: no extra rollout). If the rest of the
+  build fails, the environment fails. `piceli gitops status` shows the
+  platforms still building; `piceli gitops wait --complete` waits for them.
+- **A retry says why.** `piceli gitops wait` prints the cause of each
+  retry (`cause component-build-failed (stage build): <what the build
+  said>`) and the error of a failed status read.
+- The release workflow uploads to PyPI after a skipped `tested` job (it
+  skipped the upload of 0.113.0 at first).
+
 ## Version 0.113.0
 
 Four typed options that replace raw overrides ({doc}`typed_apps`,

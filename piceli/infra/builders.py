@@ -891,18 +891,20 @@ class ArchiveRecorder:
             index = json.loads(member.read())
         digest = str(index["manifests"][0]["digest"])
         relative = path.relative_to(self.out)
-        self.archives.append(
-            {
-                "archive": relative.as_posix(),
-                "platform": relative.parts[0].replace("-", "/", 1),
-                "repository": str(target.repository),
-                "image_id": str(grant.approved_digest),
-                "digest": digest,
-            }
-        )
+        record = {
+            "archive": relative.as_posix(),
+            "platform": relative.parts[0].replace("-", "/", 1),
+            "repository": str(target.repository),
+            "image_id": str(grant.approved_digest),
+            "digest": digest,
+        }
+        self.archives.append(record)
         return {
             "state": "succeeded",
             "pull_ref": f"archive.local/{target.repository}@{digest}",
+            # 0.114.0: the receipt's record of it, for an early platform's
+            # marker (run_spec_build(early_platforms=True)).
+            "archived": dict(record),
         }
 
 
@@ -1079,11 +1081,18 @@ def job_run_spec(
     say: Callable[[str], None] = lambda _: None,
     deliver: Any = None,
     archives_only: bool = False,
+    parallel: int = 1,
+    early_platforms: bool = False,
 ) -> dict[str, Any]:
     """What a pipeline image build Job runs: the spec at ``sources/<repo>/<path>``.
 
     ``archives_only`` (0.21.0, a build host): push nothing; the receipt's
     ``archives`` lists each image's OCI archive per platform.
+    ``parallel`` (0.114.0): how many platforms build at once
+    (:func:`piceli.infra.pipelines.run_spec_build`; default 1).
+    ``early_platforms`` (0.114.0): print a ``PICELI-PLATFORM-BUILT`` line
+    once each platform is built and delivered (the build host pushes it at
+    once).
 
     ``spec`` is ``<repo source>/<path>``; each fetched source is
     ``sources/<name>``. Pushes each of ``images`` (``{"image",
@@ -1150,6 +1159,8 @@ def job_run_spec(
         deliver=push,
         say=say,
         index=None if recorder is not None else index,
+        parallel=parallel,
+        early_platforms=early_platforms,
     )
     if recorder is not None:
         receipt["archives"] = recorder.archives

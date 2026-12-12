@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from piceli.gitops.wait import outcome, summary
+from piceli.gitops.wait import outcome, retry_cause, summary
 from piceli.k8s.cli import app as cli
 
 OLD, NEW, NEWER = "a" * 40, "b" * 40, "c" * 40
@@ -273,7 +273,9 @@ def test_a_timed_out_status_read_is_retried(
     )  # fmt: skip
     assert result.exit_code == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["state"] == "deployed"
-    assert "status read failed (ReadTimeoutError); retrying" in result.stderr
+    # 0.114.0: the error's own words too
+    assert "status read failed (ReadTimeoutError: " in result.stderr
+    assert "read timed out); retrying" in result.stderr
 
 
 # ------------------------------------------------ progress, not total time (0.102.0)
@@ -430,3 +432,73 @@ def test_the_wait_command_waits_for_a_sent_approval(tmp_path: Path) -> None:
     body = json.loads(result.stdout)
     assert body["state"] == "timed-out" and body["approval_pending"] is True
     assert result.exit_code == 1
+
+
+# ------------------------------------------------ a retry says why (0.114.0)
+
+
+def _retrying(**record: Any) -> dict[str, Any]:
+    return _doc(
+        state="retrying",
+        reason="component-build-failed",
+        failed_stage="build",
+        attempts=2,
+        next_attempt_at=1_790_000_060.0,
+        **record,
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "said"),
+    [
+        (
+            {"reason": "scanner: database download failed", "log_tail": "x\ny"},
+            "cause component-build-failed (stage build): scanner: database "
+            "download failed",
+        ),
+        (
+            {"log_tail": "compiling web\nerror: linker `cc` not found\n"},
+            "cause component-build-failed (stage build): error: linker `cc` not found",
+        ),
+        (None, "cause component-build-failed (stage build)"),
+    ],
+)
+def test_a_retry_names_its_cause_and_detail(failure: Any, said: str) -> None:
+    _, body = outcome(_retrying(failure=failure), "main", NEW[:7], seen=True)
+    assert retry_cause(body) == said
+
+
+def test_a_retry_cause_is_one_bounded_line() -> None:
+    _, body = outcome(
+        _retrying(failure={"log_tail": "error: " + "x " * 300}),
+        "main",
+        NEW[:7],
+        seen=True,
+    )
+    text = retry_cause(body)
+    assert text is not None and len(text) <= 200 and "\n" not in text
+    assert text.endswith("...")
+
+
+def test_no_cause_without_a_failed_attempt() -> None:
+    _, body = outcome(_doc(state="pending"), "main", NEW[:7], seen=True)
+    assert retry_cause(body) is None
+
+
+def test_the_wait_prints_why_it_is_retrying(tmp_path: Path) -> None:
+    _write_status(
+        tmp_path,
+        _retrying(failure={"stage": "build", "log_tail": "error: out of disk"}),
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "gitops", "wait", "main", NEW[:7], "--state-dir", str(tmp_path),
+            "--timeout", "1", "--interval", "1", "--stall", "0", "--json",
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert (
+        "main: retrying, attempt 2, next retry 2026-09-21T14:14:20Z; "
+        "cause component-build-failed (stage build): error: out of disk"
+    ) in result.stderr

@@ -80,6 +80,8 @@ REQUEST_KINDS = (
     "nix-rehearsed",
     # 0.99.0: a build host ran a candidate's step (committed its records)
     "candidate-step-done",
+    # 0.114.0: one platform of a wanted build is pushed (early apply)
+    "build-platform",
 )  # fmt: skip
 #: Env states a status may carry.
 ENV_STATES = (
@@ -494,6 +496,55 @@ def built_request(
         images={name: dict(item) for name, item in images.items()},
         receipt=dict(receipt),
         **_steps_field(steps),
+    )
+
+
+#: 0.114.0: a platform a ``build-platform`` request names (``linux/arm64``).
+_PLATFORM = re.compile(r"[a-z0-9]+/[a-z0-9_]+(?:/[a-z0-9]+)?")
+#: 0.114.0: a single-platform image reference: ``repository@sha256:<64 hex>``.
+_PINNED = re.compile(r"[a-z0-9][a-z0-9._:/-]{0,254}@sha256:[0-9a-f]{64}")
+
+
+def build_platform_request(
+    *,
+    build: str,
+    host: str,
+    platform: str,
+    images: Mapping[str, str],
+    at: float,
+) -> tuple[str, dict[str, Any]]:
+    """0.114.0: one platform of the wanted build ``build`` is pushed (early
+    apply, see ``docs/gitops.md``): ``images`` maps each image name to that
+    platform's manifest, ``repository@sha256:<digest>``; ``at`` is when
+    (seconds since the epoch). The build goes on with its other platforms
+    and still ends with ``built`` (or ``build-failed``).
+
+    :raises GitOpsError: ``gitops-request-invalid``."""
+    if not isinstance(platform, str) or not _PLATFORM.fullmatch(platform):
+        raise GitOpsError("gitops-request-invalid", "not a platform (os/arch)")
+    if not isinstance(images, Mapping) or not images or len(images) > 64:
+        raise GitOpsError(
+            "gitops-request-invalid", "images maps 1 to 64 image names to references"
+        )
+    found: dict[str, str] = {}
+    for name, ref in images.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][-a-z0-9_.]*", name):
+            raise GitOpsError("gitops-request-invalid", "not an image name")
+        if not isinstance(ref, str) or not _PINNED.fullmatch(ref):
+            raise GitOpsError(
+                "gitops-request-invalid",
+                f"image {name[:64]}: not repository@sha256:<64 hex>",
+            )
+        found[name[:64]] = ref
+    if isinstance(at, bool) or not isinstance(at, int | float):
+        raise GitOpsError("gitops-request-invalid", "at is seconds since the epoch")
+    return request(
+        "build-platform",
+        id=_build_id(build),
+        host=str(host)[:64],
+        platform=platform,
+        images=dict(sorted(found.items())),
+        at=round(float(at), 3),
     )
 
 

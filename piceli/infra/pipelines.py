@@ -51,6 +51,9 @@ from piceli.infra import CompositionError, Source
 from piceli.infra.composition import Composition, EnvItem, load_composition
 
 IMAGE_KEY_REVISION = "piceli.image-key.v1"
+#: 0.114.0: the line ``build job-run --early-platforms`` prints once a
+#: platform's images are built and delivered (:func:`run_spec_build`).
+PLATFORM_MARKER = "PICELI-PLATFORM-BUILT "
 
 
 def _invalid(message: str) -> CompositionError:
@@ -690,6 +693,39 @@ def inputs_for(build: Any, roots: Mapping[str, Path]) -> Any:
     )
 
 
+def platform_marker(platform: str, images: Mapping[str, Mapping[str, Any]]) -> str:
+    """0.114.0: the ``PICELI-PLATFORM-BUILT`` line of one built and
+    delivered platform (:func:`run_spec_build`), without its line end."""
+    import json
+
+    body = {
+        "platform": platform,
+        "images": {name: dict(item) for name, item in sorted(images.items())},
+    }
+    return PLATFORM_MARKER + json.dumps(body, sort_keys=True, separators=(",", ":"))
+
+
+def read_platform_marker(text: str) -> tuple[str, dict[str, dict[str, Any]]] | None:
+    """0.114.0: ``(platform, {image: delivery})`` of a ``PICELI-PLATFORM-BUILT``
+    line, else ``None`` (another line, or one that does not parse)."""
+    import json
+
+    if not text.startswith(PLATFORM_MARKER):
+        return None
+    try:
+        body = json.loads(text[len(PLATFORM_MARKER) :])
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or not isinstance(body.get("platform"), str):
+        return None
+    images = body.get("images")
+    if not isinstance(images, dict) or not all(
+        isinstance(item, dict) for item in images.values()
+    ):
+        return None
+    return body["platform"], {str(k): dict(v) for k, v in images.items()}
+
+
 def run_spec_build(
     request: SpecBuildRequest,
     roots: Mapping[str, Path],
@@ -700,6 +736,8 @@ def run_spec_build(
     deliver: Any,
     say: Any = lambda _: None,
     index: Any = None,
+    parallel: int = 1,
+    early_platforms: bool = False,
 ) -> dict[str, Any]:
     """Build ``request``'s spec from checkouts (``roots``) and push its changed images.
 
@@ -722,11 +760,31 @@ def run_spec_build(
     lists them (``platform``, ``kind``, ``tool``, ``state``, ``exit_code``,
     ``seconds``). A failed build's error carries the steps that ran in its
     ``steps``.
+
+    ``parallel`` (0.114.0, ``build job-run --parallel``, given by the build
+    host from its free slots): build up to that many platforms at once
+    (:func:`piceli.artifacts.multi_platform.run_together`; the first platform
+    still runs the shared commands, the others wait for them). Delivery and
+    the result stay in the order of ``platforms``, after every platform is
+    built; the first failure stops the others and is raised. Default 1: one
+    platform after another, each delivered before the next is built.
+
+    ``early_platforms`` (0.114.0, ``build job-run --early-platforms``): once
+    a platform's images are built and delivered, print one line
+    ``PICELI-PLATFORM-BUILT {"platform", "images": {name: ...}}`` to
+    stdout, each image's delivery as the receipt's ``archives`` name it
+    (``archive``, ``platform``, ``repository``, ``image_id``, ``digest``;
+    a pushing build: ``pull_ref`` and ``manifest_digest``). A build host
+    pushes that platform at once. With ``parallel``, the first platform is
+    delivered as soon as it is built, not after the others; the result is
+    the same.
     """
+    import contextlib
     import time
 
     from piceli.artifacts.build_spec import BuildSpecError
     from piceli.artifacts.host_build import HostBuildGrant, HostBuildSpec
+    from piceli.artifacts.multi_platform import PlatformGroup, run_together
     from piceli.artifacts.node_facts import NodeFacts
     from piceli.infra.builders import _pinned
 
@@ -740,7 +798,13 @@ def run_spec_build(
     ran_steps: list[dict[str, Any]] = []
     declared = NodeFacts.from_dict(request.facts) if request.facts else None
     build_start = time.time()  # 0.78.0: every step's start_seconds counts from it
-    for platform in platforms:
+    #: 0.114.0: each platform's steps once built (a failure lists them).
+    built_steps: dict[str, list[dict[str, Any]]] = {}
+
+    def build(
+        position: int, group: PlatformGroup | None
+    ) -> tuple[Path, dict[str, Any]]:
+        platform = platforms[position]
         facts = (
             declared
             if declared is not None and declared.platform == platform
@@ -754,19 +818,26 @@ def run_spec_build(
             plan = spec.plan(inputs)
             grant = HostBuildGrant(plan.plan_hash, time.time() + 7200)
             directory = out / platform.replace("/", "-") / spec.name
-            say(f"[build] {spec.name} for {platform}")
+            (say if group is None else group.locked(say))(
+                f"[build] {spec.name} for {platform}"
+            )
+            # 0.114.0: platforms at once share one group.
+            together: dict[str, Any] = {} if group is None else {"together": group}
             receipt = spec.run(
                 grant,
                 directory,
                 inputs=inputs,
                 progress=say,
                 # The shared commands run with the first platform only.
-                shared=platform == platforms[0],
+                shared=position == 0,
                 build_start=build_start,
+                **together,
             ).to_dict()
         except BuildSpecError as error:
             from piceli.infra.builders import build_failed, refusal_detail
 
+            if group is not None and group.stop.is_set() and error.code == "cancelled":
+                raise  # 0.114.0: stopped by another platform's failure
             # 0.26.3: a context error names the context and its path (in the
             # Job: /work/src/<source>/...); the code alone said too little.
             # 0.79.0: a source refusal names the source and the failed check.
@@ -775,12 +846,31 @@ def run_spec_build(
                 f"build {request.spec}: host build failed ({error.code}){detail}",
                 error,
             )
-            # 0.75.0: the steps that ran, the failing one last.
+            # 0.75.0: the steps that ran, the failing one last (0.114.0:
+            # those of the platforms built, in the order of `platforms`).
             failed.steps = [  # type: ignore[attr-defined]
-                *ran_steps,
+                *(
+                    dict(item)
+                    for name in platforms
+                    for item in built_steps.get(name, ())
+                ),
                 *(dict(item) for item in error.steps if isinstance(item, dict)),
             ]
             raise failed from None
+        built_steps[platform] = [
+            item for item in receipt.get("steps") or () if isinstance(item, dict)
+        ]
+        return directory, receipt
+
+    def take(
+        platform: str,
+        directory: Path,
+        receipt: dict[str, Any],
+        group: PlatformGroup | None = None,
+    ) -> None:
+        nonlocal commands, shared
+        #: 0.114.0: what the marker names, each image's delivery.
+        marked: dict[str, dict[str, Any]] = {}
         if receipt.get("toolchains"):  # 0.22: the versions, for provenance
             from piceli.dev.toolchains import versions
 
@@ -830,6 +920,15 @@ def run_spec_build(
                 wanted["repository"],
             )
             image = _pinned(delivered, name)
+            archived = delivered.get("archived")
+            marked[name] = (
+                dict(archived)
+                if isinstance(archived, Mapping)
+                else {
+                    "pull_ref": image.pull_ref,
+                    "manifest_digest": image.manifest_digest,
+                }
+            )
             per_platform.setdefault(name, {})[platform] = image.manifest_digest
             results.setdefault(
                 name,
@@ -847,6 +946,40 @@ def run_spec_build(
                     },
                 },
             )
+        if early_platforms:
+            # One whole line; beside another platform, under its output lock.
+            lock: Any = group.output if group is not None else contextlib.nullcontext()
+            with lock:
+                sys.stdout.write("\n" + platform_marker(platform, marked) + "\n")
+                sys.stdout.flush()
+
+    #: 0.114.0: positions already delivered while the others still build.
+    taken: set[int] = set()
+
+    def build_early(
+        position: int, group: PlatformGroup | None
+    ) -> tuple[Path, dict[str, Any]]:
+        """A platform's build; with ``early_platforms``, the first platform
+        is delivered (and its marker printed) as soon as it is built."""
+        directory, receipt = build(position, group)
+        if early_platforms and position == 0:
+            take(platforms[0], directory, receipt, group)
+            taken.add(position)
+        return directory, receipt
+
+    if parallel <= 1 or len(platforms) <= 1:
+        # One platform after another, each delivered before the next builds.
+        for position, platform in enumerate(platforms):
+            take(platform, *build(position, None))
+    else:
+        # 0.114.0: built at once, then delivered in the order of `platforms`
+        # (with `early_platforms`, the first one at once, see build_early).
+        built_all = run_together(len(platforms), build_early, parallel=parallel)
+        for position, (platform, (directory, receipt)) in enumerate(
+            zip(platforms, built_all, strict=True)
+        ):
+            if position not in taken:
+                take(platform, directory, receipt)
     if index is not None and len(platforms) > 1:
         for name, entry in results.items():
             digests = per_platform[name]

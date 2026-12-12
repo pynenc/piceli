@@ -395,6 +395,14 @@ class Environment:
         and neither plans nor deploys it until the declaration is removed.
         A declared stop wins over ``piceli env start`` (see
         ``docs/gitops.md``).
+    :param early_apply: 0.114.0: apply as soon as the platform of the
+        environment's nodes is built; the other platforms keep building and
+        the build still ends with its image index (``piceli gitops status``
+        shows ``completing`` until then; a failure of the rest fails the
+        environment). Only for builds delivered through a registry, on the
+        home cluster, when the environment's pods are placed on nodes of
+        one platform; otherwise it waits for every platform, as before (see
+        ``docs/gitops.md``).
 
     Example::
 
@@ -437,6 +445,8 @@ class Environment:
     #: 0.19: how people reach its services (``Access(tailnet=True)``);
     #: ``None``: the cluster's ``access``, else port-forward only.
     access: Any = field(default=None, compare=False)
+    #: 0.114.0: apply once its nodes' platform is built (see ``early_apply``).
+    early_apply: bool = False
     #: ``follow={Source: rule}`` normalised: ``((source, rules), ...)``.
     sources: tuple[tuple[Any, tuple[Any, ...]], ...] = field(
         init=False, default=(), compare=False, repr=False
@@ -500,6 +510,8 @@ class Environment:
             raise EnvError("env-config-invalid", "auto_approve is True or False")
         if not isinstance(self.stopped, bool):
             raise EnvError("env-config-invalid", "stopped is True or False")
+        if not isinstance(self.early_apply, bool):
+            raise EnvError("env-config-invalid", "early_apply is True or False")
         _check_clusters(self, f"environment {self.name!r}")
 
     def _check_composition(self) -> None:
@@ -646,6 +658,8 @@ class Environment:
                 else {}
             ),
             **({"access": self.access.describe()} if self.access is not None else {}),
+            # 0.114.0: only when declared, so existing hashes stay equal.
+            **({"early_apply": True} if self.early_apply else {}),
         }
 
 
