@@ -19,6 +19,11 @@ hooks ``pre-install``:
   line with the newest warning event and the other storage classes, and
   fails the install.
 
+The pod copies the scheduling and the user of the app's workload that mounts
+a claim. 0.116.0: when several workloads mount claims and differ in
+scheduling or user, there is one Job per distinct placement, each with its
+own pod, and every line it prints names its workloads.
+
 Every object, and the pod the script creates, passes the bundle's safety
 gate. Chart only: a kustomize bundle has no hook to run it before the app.
 
@@ -29,7 +34,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -69,6 +74,8 @@ DEFAULT_IMAGE = (
 )  # 0.96.0
 _DIGEST = re.compile(r"@sha256:[a-f0-9]{64}$")
 _SIZE = re.compile(r"^[0-9]+(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$")
+#: A Kubernetes object name: safe inside the scripts' quoted strings.
+_OBJECT_NAME = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
 _SMALL = {
     "requests": {"cpu": "10m", "memory": "16Mi"},
     "limits": {"cpu": "100m", "memory": "64Mi"},
@@ -463,6 +470,11 @@ class StorageProbe:
     ``storageProbe.timeoutSeconds`` turn it off and change the wait. Only for
     an app with at least one claim.
 
+    The pod runs where the workload that mounts a claim runs, as its user.
+    0.116.0: every workload that mounts a claim is checked: one Job and pod
+    per distinct scheduling and user among them, each line naming its
+    workloads (one such workload renders as before).
+
     :param image: An image with ``sh`` and ``curl``, pinned by digest like
         every image of a chart (usually the app's own). 0.97.0: empty (the
         default): :data:`DEFAULT_IMAGE`, Piceli's controller image, runs
@@ -484,12 +496,13 @@ class StorageProbe:
         """The image the probe runs: ``image``, else :data:`DEFAULT_IMAGE`."""
         return self.image or DEFAULT_IMAGE
 
-    def command(self) -> list[str]:
+    def command(self, workloads: Sequence[str] = ()) -> list[str]:
         """The Job's command: the ``sh`` script in a given image, the Python
-        one in :data:`DEFAULT_IMAGE` (0.97.0)."""
+        one in :data:`DEFAULT_IMAGE` (0.97.0). 0.116.0: with ``workloads``,
+        its lines name them (:func:`named`)."""
         if self.image:
-            return ["/bin/sh", "-c", SCRIPT]
-        return ["python3", "-I", "-B", "-c", PYTHON_SCRIPT]
+            return ["/bin/sh", "-c", named(SCRIPT, workloads)]
+        return ["python3", "-I", "-B", "-c", named(PYTHON_SCRIPT, workloads)]
 
     def checked(self) -> StorageProbe:
         """``self``, or :class:`~piceli.bundle.build.BundleError` ``bundle-invalid``."""
@@ -526,8 +539,9 @@ def _pod(manifest: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return found[0] if found else None
 
 
-def claim_owner(objects: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    """0.98.0: the first workload that mounts a claim (its whole manifest)."""
+def claim_owners(objects: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """0.116.0: every workload that mounts a claim (whole manifests), in order."""
+    owners = []
     for manifest in objects:
         pod = _pod(manifest)
         if pod is None:
@@ -538,14 +552,71 @@ def claim_owner(objects: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | Non
             for volume in pod.get("volumes") or ()
         )
         if templates or claims:
-            return manifest
-    return None
+            owners.append(manifest)
+    return owners
+
+
+def claim_owner(objects: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """0.98.0: the first workload that mounts a claim (its whole manifest)."""
+    owners = claim_owners(objects)
+    return owners[0] if owners else None
 
 
 def claim_workload(objects: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     """The pod spec of the first workload that mounts a claim, if any."""
     owner = claim_owner(objects)
     return None if owner is None else _pod(owner)
+
+
+@dataclass(frozen=True)
+class Placement:
+    """0.116.0: one volume pod of the probe: the claim workloads that share
+    its scheduling and user (the first one's pod spec stands for them)."""
+
+    workloads: tuple[str, ...]
+    pod: Mapping[str, Any] | None
+    #: The chart's scheduling values reach these workloads (and the pod).
+    placed: bool = False
+
+
+def placements(
+    objects: Sequence[Mapping[str, Any]],
+    placed: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> list[Placement]:
+    """0.116.0: one :class:`Placement` per distinct scheduling, user and
+    ``placed`` among the claim workloads, in order; one with no pod when no
+    workload mounts a claim."""
+    groups: dict[tuple[str, tuple[int, int], bool], list[Mapping[str, Any]]] = {}
+    for owner in claim_owners(objects):
+        pod = _pod(owner)
+        key = (
+            as_json(scheduling(pod)),
+            _user(pod),
+            bool(placed and placed(owner)),
+        )
+        groups.setdefault(key, []).append(owner)
+    if not groups:
+        return [Placement((), None)]
+    return [
+        Placement(
+            tuple(str((o.get("metadata") or {}).get("name") or "") for o in owners),
+            _pod(owners[0]),
+            key[2],
+        )
+        for key, owners in groups.items()
+    ]
+
+
+def named(script: str, workloads: Sequence[str]) -> str:
+    """0.116.0: ``script`` whose lines name ``workloads`` (``storage probe of
+    web:``, ``on the nodes of web``); with none, ``script`` as it is."""
+    shown = [name for name in workloads if _OBJECT_NAME.fullmatch(name)]
+    if not shown:
+        return script
+    label = " and ".join(shown)
+    return script.replace("storage probe:", f"storage probe of {label}:").replace(
+        "these nodes", f"the nodes of {label}"
+    )
 
 
 def first_claim(objects: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
@@ -685,8 +756,20 @@ class Names:
     storage_class: str
     pull_secrets: str
     #: 0.97.0: the ``PROBE_POD`` value when the chart templates it (its
-    #: scheduling values); ``None``: the pod's JSON as it is.
-    pod: Any = None
+    #: scheduling values); ``None``: the pod's JSON as it is. 0.116.0: one
+    #: per placement, by index (missing: ``None``).
+    pods: tuple[Any, ...] = ()
+    #: 0.116.0: the name of the Job (its claim and pod) of each placement
+    #: after the first; the first one's is ``name``.
+    jobs: tuple[Any, ...] = ()
+
+    def job(self, index: int) -> Any:
+        """The Job name of placement ``index``."""
+        return self.name if index == 0 else self.jobs[index - 1]
+
+    def pod(self, index: int) -> Any:
+        """The templated ``PROBE_POD`` of placement ``index``, or ``None``."""
+        return self.pods[index] if index < len(self.pods) else None
 
 
 def hook_objects(
@@ -695,11 +778,12 @@ def hook_objects(
     probe: StorageProbe,
     objects: Sequence[Mapping[str, Any]],
     names: Names,
+    where: Sequence[Placement] | None = None,
 ) -> list[dict[str, Any]]:
     """ServiceAccount, Role, ClusterRole, their bindings, the NetworkPolicy
-    and the Job, in hook order."""
-    pod = claim_workload(objects)
-    user, group = _user(pod)
+    and the Jobs, in hook order. 0.116.0: one Job per placement (``where``,
+    by default :func:`placements` of ``objects``)."""
+    where = list(where) if where is not None else placements(objects)
 
     def meta(kind: str, name: str) -> dict[str, Any]:
         return {
@@ -718,10 +802,22 @@ def hook_objects(
         "name": names.name,
         "namespace": names.namespace,
     }
-    job_meta = meta("Job", names.name)
-    job_meta["annotations"]["helm.sh/hook-output-log-policy"] = "hook-failed"
     claim = claim_manifest(bundle, annotation, probe.size)
-    probe_pod = pod_manifest(bundle, annotation, pod)
+    workloads = len(where) > 1
+    jobs = [
+        _job(
+            meta,
+            probe,
+            names,
+            index,
+            placement,
+            as_json(claim),
+            pod_manifest(bundle, annotation, placement.pod),
+            placement.workloads if workloads else (),
+            _labels(bundle, JOB_COMPONENT),
+        )
+        for index, placement in enumerate(where)
+    ]
     return [
         {
             "apiVersion": "v1",
@@ -793,70 +889,94 @@ def hook_objects(
                 ],
             },
         },
-        {
-            "apiVersion": "batch/v1",
-            "kind": "Job",
-            "metadata": job_meta,
-            "spec": {
-                "activeDeadlineSeconds": names.deadline,
-                "backoffLimit": 0,
-                "template": {
-                    "metadata": {"labels": _labels(bundle, JOB_COMPONENT)},
-                    "spec": {
-                        "automountServiceAccountToken": True,
-                        "containers": [
-                            {
-                                "command": probe.command(),
-                                "env": [
-                                    {"name": "PROBE_NAME", "value": names.name},
-                                    {"name": "PROBE_IMAGE", "value": names.image},
-                                    {
-                                        "name": "PROBE_CLASS",
-                                        "value": names.storage_class,
-                                    },
-                                    {"name": "PROBE_TIMEOUT", "value": names.timeout},
-                                    {
-                                        "name": "PROBE_PULL_SECRETS",
-                                        "value": names.pull_secrets,
-                                    },
-                                    {"name": "PROBE_CLAIM", "value": as_json(claim)},
-                                    {
-                                        "name": "PROBE_POD",
-                                        "value": as_json(probe_pod)
-                                        if names.pod is None
-                                        else names.pod,
-                                    },
-                                ],
-                                "image": probe.pinned,
-                                "name": "probe",
-                                "resources": json.loads(json.dumps(_SMALL)),
-                                "securityContext": json.loads(
-                                    json.dumps(_CONTAINER_SECURITY)
-                                ),
-                                "terminationMessagePolicy": "FallbackToLogsOnError",
-                                "volumeMounts": [{"mountPath": "/tmp", "name": "tmp"}],
-                            }
-                        ],
-                        "restartPolicy": "Never",
-                        "securityContext": _pod_security(user, group),
-                        "serviceAccountName": names.name,
-                        "volumes": [
-                            {
-                                "name": "tmp",
-                                "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"},
-                            }
-                        ],
-                        **scheduling(pod),
-                    },
-                },
-            },
-        },
+        *jobs,
     ]
 
 
-def literal_names(bundle: str, namespace: str, probe: StorageProbe) -> Names:
-    """The names of a release named like the bundle, for the safety gate."""
+def _job(
+    meta: Callable[[str, str], dict[str, Any]],
+    probe: StorageProbe,
+    names: Names,
+    index: int,
+    placement: Placement,
+    claim: str,
+    probe_pod: Mapping[str, Any],
+    workloads: Sequence[str],
+    labels: Mapping[str, str],
+) -> dict[str, Any]:
+    """The Job of one placement: its pod runs where the placement's
+    workloads run, as their user."""
+    user, group = _user(placement.pod)
+    job_meta = meta("Job", names.job(index))
+    job_meta["annotations"]["helm.sh/hook-output-log-policy"] = "hook-failed"
+    templated = names.pod(index)
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": job_meta,
+        "spec": {
+            "activeDeadlineSeconds": names.deadline,
+            "backoffLimit": 0,
+            "template": {
+                "metadata": {"labels": dict(labels)},
+                "spec": {
+                    "automountServiceAccountToken": True,
+                    "containers": [
+                        {
+                            "command": probe.command(workloads),
+                            "env": [
+                                {"name": "PROBE_NAME", "value": names.job(index)},
+                                {"name": "PROBE_IMAGE", "value": names.image},
+                                {
+                                    "name": "PROBE_CLASS",
+                                    "value": names.storage_class,
+                                },
+                                {"name": "PROBE_TIMEOUT", "value": names.timeout},
+                                {
+                                    "name": "PROBE_PULL_SECRETS",
+                                    "value": names.pull_secrets,
+                                },
+                                {"name": "PROBE_CLAIM", "value": claim},
+                                {
+                                    "name": "PROBE_POD",
+                                    "value": as_json(probe_pod)
+                                    if templated is None
+                                    else templated,
+                                },
+                            ],
+                            "image": probe.pinned,
+                            "name": "probe",
+                            "resources": json.loads(json.dumps(_SMALL)),
+                            "securityContext": json.loads(
+                                json.dumps(_CONTAINER_SECURITY)
+                            ),
+                            "terminationMessagePolicy": "FallbackToLogsOnError",
+                            "volumeMounts": [{"mountPath": "/tmp", "name": "tmp"}],
+                        }
+                    ],
+                    "restartPolicy": "Never",
+                    "securityContext": _pod_security(user, group),
+                    "serviceAccountName": names.name,
+                    "volumes": [
+                        {
+                            "name": "tmp",
+                            "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"},
+                        }
+                    ],
+                    **scheduling(placement.pod),
+                },
+            },
+        },
+    }
+
+
+def literal_names(
+    bundle: str, namespace: str, probe: StorageProbe, count: int = 1
+) -> Names:
+    """The names of a release named like the bundle, for the safety gate
+    (0.116.0: ``count`` placements)."""
     return Names(
+        jobs=tuple(f"{bundle}-storage-probe-{n}" for n in range(2, count + 1)),
         name=f"{bundle}-storage-probe",
         cluster=f"{namespace}:{bundle}:storage-probe",
         namespace=namespace,
@@ -881,9 +1001,12 @@ def gate(
     """
     from piceli.bundle.safety import check, first_code
 
-    names = literal_names(bundle, namespace, probe)
-    manifests = hook_objects(bundle, annotation, probe, objects, names)
-    manifests.append(pod_manifest(bundle, annotation, claim_workload(objects)))
+    where = placements(objects)
+    names = literal_names(bundle, namespace, probe, len(where))
+    manifests = hook_objects(bundle, annotation, probe, objects, names, where)
+    manifests.extend(
+        pod_manifest(bundle, annotation, placement.pod) for placement in where
+    )
     violations = check(manifests)
     if violations:
         raise BundleError(

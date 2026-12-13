@@ -66,13 +66,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.115
+## What's new in 0.116
 
-- **A bad checkout heals.** The builder removes Git's leftover temporary
-  files and clones a checkout again once before giving up; a host that
-  still cannot fetch a source is blocked 10 minutes at first, not a day.
-- **The fallback alarm says the cost.** `builds-fallback` names the blocked
-  host and how much slower cluster builds are.
+- **The storage probe checks every workload with a claim.** Each distinct
+  placement (node pool, user) gets its own pre-install probe, and its
+  message names the workloads. A chart whose claim workloads run alike
+  renders as before.
 
 ## Web UI
 

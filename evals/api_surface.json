@@ -11534,7 +11534,9 @@
    ],
    "methods": {
     "checked": [],
-    "command": []
+    "command": [
+     "workloads"
+    ]
    },
    "returns": {
     "checked": "StorageProbe"
@@ -18783,5 +18785,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.115.0"
+ "version": "0.116.0"
 }

@@ -747,6 +747,14 @@ chart = HelmChart(
   values when it has them, below). Once the pod runs, it deletes
   both and prints how long it took. Every object passes the
   [safety gate](#the-safety-gate).
+- **Several workloads with claims (0.116.0).** Each one is checked where
+  it runs, as its user: there is one Job per distinct placement (node
+  selector, tolerations, node affinity, user, and whether the scheduling
+  values reach it). The first Job keeps the name `<release>-storage-probe`;
+  the next ones are `<release>-storage-probe-2`, `-3`, and so on. Their
+  lines name the workloads, for example `storage class "standard" cannot
+  attach on the nodes of db (...)`. Workloads that run alike share one
+  Job, and such a chart renders exactly as before.
 - **The message.** When the pod does not run within
   `storageProbe.timeoutSeconds`, the Job reads the newest warning event of
   the claim and the pod and fails the install with one line:
@@ -843,7 +851,9 @@ helm install shop ./chart --set nodeSelector.pool=data \
 Since 0.98.0, `HelmChart(scheduling=["web"])` gives the values only to
 the named workloads. A DaemonSet that must run on every node (a log reader)
 keeps its own scheduling. The storage probe's Job and pod get the values
-when the workload whose claim it probes is one of them. A name that is not
+when the workload whose claim it probes is one of them (0.116.0: each
+workload with a claim has its own probe Job, so a named workload's
+probe gets them and another's does not). A name that is not
 a workload of the bundle, or an empty list, is refused (`bundle-invalid`).
 
 So on a class that binds a volume only when a pod is scheduled
