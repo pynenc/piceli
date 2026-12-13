@@ -61,7 +61,8 @@ kustomize base and ``prepare.sh``:
   added), and so do the storage probe's Job and pod (of ``affinity`` only
   ``nodeAffinity``). Since 0.98.0 ``scheduling=["web"]`` gives them only to
   the named workloads (a DaemonSet that runs on every node keeps its own),
-  and to the probe when its claim is one of theirs.
+  and to the probe when its claim is one of theirs (0.116.0: one probe Job
+  per distinct placement of the workloads with claims).
 - **Priority class** (0.106.0). ``HelmChart(priority_class=
   HelmPriorityClass(...))`` adds the value ``priorityClassName`` (an
   existing class such as ``system-node-critical``) that every named workload
@@ -500,7 +501,8 @@ class HelmChart:
         Helm ``pre-install`` hooks check that the chart's storage class
         attaches on the cluster's nodes before the app installs (values
         ``storageProbe.enabled`` and ``storageProbe.timeoutSeconds``). Only
-        for an app with at least one claim.
+        for an app with at least one claim. 0.116.0: every workload that
+        mounts a claim is checked where it runs, as its user.
     :param requires: 0.95.0: boolean value name (a toggle or optional value)
         → the boolean values it needs. When the first is true and a needed
         one is not, the install fails with Helm's ``fail`` and the message
@@ -514,8 +516,9 @@ class HelmChart:
         ``affinity``, only ``nodeAffinity``: the app's pods do not exist
         yet). 0.98.0: a list of workload names instead of ``True`` gives the
         values only to those workloads, and to the storage probe when the
-        workload whose claim it probes is one of them; a name that is not a
-        workload of the bundle is refused.
+        workload whose claim it probes is one of them (0.116.0: each
+        distinct placement of the workloads with claims has its own probe
+        Job); a name that is not a workload of the bundle is refused.
     :param priority_class: 0.106.0: a :class:`HelmPriorityClass`: the value
         ``priorityClassName`` for the named workloads, and with ``create=``
         the value ``priorityClass.create`` that installs a PriorityClass.
@@ -3181,30 +3184,38 @@ SCHEDULING = {
 }
 
 
-def _probe_pod(bundle: Bundle, annotation: Mapping[str, str]) -> str:
+def _probe_pod(
+    bundle: Bundle,
+    annotation: Mapping[str, str],
+    workload: Mapping[str, Any] | None,
+    index: int = 0,
+) -> str:
     """0.97.0: the probe pod's JSON (``PROBE_POD``) with the scheduling
     values set the way :meth:`_Templater.schedule` sets a workload's; of
-    ``affinity`` only ``nodeAffinity`` (the app's pods do not exist yet)."""
-    from piceli.bundle.probe import as_json, claim_workload, pod_manifest
+    ``affinity`` only ``nodeAffinity`` (the app's pods do not exist yet).
+    0.116.0: the pod of ``workload`` (a pod spec), the template variables
+    numbered after the first placement."""
+    from piceli.bundle.probe import as_json, pod_manifest
 
-    pod = pod_manifest(
-        bundle.name, annotation, claim_workload([o.manifest for o in bundle.objects])
-    )
+    pod = pod_manifest(bundle.name, annotation, workload)
     node = _value("affinity.nodeAffinity")
+    suffix = str(index + 1) if index else ""
+    pod_var, spec_var = f"$probePod{suffix}", f"$probeSpec{suffix}"
     return (
         # No left trim on the first action: it would eat the space after
         # ``value:``.
-        f"{{{{ $probePod := fromJson {_literal(as_json(pod))} -}}}}"
-        "{{- $probeSpec := $probePod.spec -}}"
+        f"{{{{ {pod_var} := fromJson {_literal(as_json(pod))} -}}}}"
+        f"{{{{- {spec_var} := {pod_var}.spec -}}}}"
         f"{{{{- with (merge (deepCopy ({_value('nodeSelector')} | default dict)) "
-        "($probeSpec.nodeSelector | default dict)) -}}"
-        '{{- $_ := set $probeSpec "nodeSelector" . -}}{{- end -}}'
-        "{{- with (concat ($probeSpec.tolerations | default list) "
+        f"({spec_var}.nodeSelector | default dict)) -}}}}"
+        f'{{{{- $_ := set {spec_var} "nodeSelector" . -}}}}{{{{- end -}}}}'
+        f"{{{{- with (concat ({spec_var}.tolerations | default list) "
         f"({_value('tolerations')} | default list)) -}}}}"
-        '{{- $_ := set $probeSpec "tolerations" . -}}{{- end -}}'
+        f'{{{{- $_ := set {spec_var} "tolerations" . -}}}}{{{{- end -}}}}'
         f"{{{{- with {node} -}}}}"
-        '{{- $_ := set $probeSpec "affinity" (dict "nodeAffinity" .) -}}{{- end -}}'
-        "{{ $probePod | toJson | toJson }}"
+        f'{{{{- $_ := set {spec_var} "affinity" (dict "nodeAffinity" .) -}}}}'
+        "{{- end -}}"
+        f"{{{{ {pod_var} | toJson | toJson }}}}"
     )
 
 
@@ -3243,23 +3254,39 @@ def _probe_template(bundle: Bundle, probe: StorageProbe, templater: _Templater) 
     annotation = {
         bundle.naming.key(BUNDLE_ANNOTATION): f"{bundle.name}@{bundle.version}"
     }
-    from piceli.bundle.probe import claim_owner
+    from piceli.bundle.probe import placements
 
-    owner = claim_owner(manifests)
-    placed = owner is not None and templater.schedules(owner)
-    if placed:
-        names = replace(names, pod=templater.scalar(_probe_pod(bundle, annotation)))
-    templater.place_probe = placed
+    # 0.116.0: one Job per distinct scheduling and user among the claim
+    # workloads; after the first, its name numbered (within 63 characters).
+    where = placements(manifests, templater.schedules)
+    include = f'(include "{bundle.name}.storageProbe" $ | trunc 60 | trimSuffix "-")'
+    names = replace(
+        names,
+        pods=tuple(
+            templater.scalar(_probe_pod(bundle, annotation, placement.pod, index))
+            if placement.placed
+            else None
+            for index, placement in enumerate(where)
+        ),
+        jobs=tuple(
+            templater.scalar(f'{{{{ printf "%s-{n}" {include} | toJson }}}}')
+            for n in range(2, len(where) + 1)
+        ),
+    )
+    documents = []
+    jobs = iter(where)
     try:
-        documents = [
-            "---\n"
-            + templater.text(
-                templater.manifest(BundleObject("storage-probe.yaml", manifest))
+        for manifest in hook_objects(
+            bundle.name, annotation, probe, manifests, names, where
+        ):
+            if manifest["kind"] == "Job":
+                templater.place_probe = next(jobs).placed
+            documents.append(
+                "---\n"
+                + templater.text(
+                    templater.manifest(BundleObject("storage-probe.yaml", manifest))
+                )
             )
-            for manifest in hook_objects(
-                bundle.name, annotation, probe, manifests, names
-            )
-        ]
     finally:
         templater.place_probe = False
     header = (

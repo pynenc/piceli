@@ -4,6 +4,24 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.116.0
+
+The storage probe checks every workload that mounts a claim, each where
+it runs ({doc}`client_delivery`).
+
+- **One probe per placement.** Before, the probe copied the scheduling and
+  user of the first workload with a claim, so a second one on another node
+  pool was never checked. Now each distinct placement (node selector,
+  tolerations, node affinity, user, and whether the chart's scheduling
+  values reach it) gets its own `pre-install` Job and volume pod:
+  `<release>-storage-probe`, then `<release>-storage-probe-2`, and so on.
+  They share one set of RBAC (role-based access control) objects.
+- **The line names the workload.** With more than one placement, each
+  Job's lines say whose nodes they checked: `storage class "standard"
+  cannot attach on the nodes of db (...)`.
+- **Nothing changes for one placement.** A chart whose claim workloads all
+  run alike renders byte for byte as in 0.115.0.
+
 ## Version 0.115.0
 
 A build host heals a bad checkout instead of being blocked for a day

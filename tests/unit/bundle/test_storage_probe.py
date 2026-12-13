@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 import yaml
 
-from piceli import App, PodDefaults, Resources, Security
+from piceli import App, ClaimTemplate, PodDefaults, Resources, Security
 from piceli.bundle.build import BundleError, build_bundle
 from piceli.bundle.helm import HelmChart, StorageProbe, build_helm, write_helm
 from piceli.bundle.probe import (
@@ -39,6 +39,8 @@ from piceli.bundle.probe import (
     claim_manifest,
     hook_objects,
     literal_names,
+    named,
+    placements,
     pod_manifest,
     scheduling,
 )
@@ -200,6 +202,83 @@ def test_the_probe_pod_runs_where_the_claim_workload_runs() -> None:
     )
 
 
+def _claim_set(name: str, pod: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": name},
+        "spec": {
+            "template": {"spec": {"containers": [{"name": name}], **pod}},
+            "volumeClaimTemplates": [{"spec": {"storageClassName": "fast"}}],
+        },
+    }
+
+
+def test_every_claim_workload_gets_a_volume_pod_where_it_runs() -> None:
+    """0.116.0: one Job per distinct scheduling and user, each naming its
+    workloads; workloads that share both share one."""
+    queue = _claim_set("queue", {"securityContext": {"runAsUser": 1000}})
+    twin = _claim_set("twin", {"securityContext": {"runAsUser": 1000}})
+    state = _claim_set(
+        "state",
+        {
+            "nodeSelector": {"pool": "state"},
+            "securityContext": {"runAsUser": 2000, "runAsGroup": 3000},
+        },
+    )
+    where = placements([queue, twin, state])
+    assert [placement.workloads for placement in where] == [
+        ("queue", "twin"),
+        ("state",),
+    ]
+    names = literal_names("agent", "agent", PROBE, len(where))
+    objects = hook_objects("agent", {}, PROBE, [queue, twin, state], names, where)
+    jobs = [item for item in objects if item["kind"] == "Job"]
+    assert [job["metadata"]["name"] for job in jobs] == [
+        "agent-storage-probe",
+        "agent-storage-probe-2",
+    ]
+    for job, user, selector, label in zip(
+        jobs,
+        [(1000, 1000), (2000, 3000)],
+        [None, {"pool": "state"}],
+        ["queue and twin", "state"],
+        strict=True,
+    ):
+        spec = job["spec"]["template"]["spec"]
+        env = {item["name"]: item["value"] for item in spec["containers"][0]["env"]}
+        assert env["PROBE_NAME"] == job["metadata"]["name"]
+        pod = json.loads(env["PROBE_POD"])["spec"]
+        for target in (spec, pod):
+            security = target["securityContext"]
+            assert (security["runAsUser"], security["runAsGroup"]) == user
+            assert target.get("nodeSelector") == selector
+        script = spec["containers"][0]["command"][-1]
+        assert f"cannot attach on the nodes of {label}" in script
+        assert f"storage probe of {label}:" in script
+    # One set of RBAC objects for every Job.
+    assert [item["kind"] for item in objects].count("ServiceAccount") == 1
+
+
+def test_one_placement_keeps_the_script_and_the_name() -> None:
+    """Several claim workloads that run alike render the probe as before."""
+    queue = _claim_set("queue", {})
+    state = _claim_set("state", {})
+    where = placements([queue, state])
+    assert [placement.workloads for placement in where] == [("queue", "state")]
+    names = literal_names("agent", "agent", PROBE, len(where))
+    (job,) = [
+        item
+        for item in hook_objects("agent", {}, PROBE, [queue, state], names, where)
+        if item["kind"] == "Job"
+    ]
+    assert job["metadata"]["name"] == "agent-storage-probe"
+    assert job["spec"]["template"]["spec"]["containers"][0]["command"][-1] == SCRIPT
+    assert named(SCRIPT, ()) == SCRIPT
+    # A name that is not a Kubernetes name is never put in the script.
+    assert named(SCRIPT, ['web"; rm -rf /']) == SCRIPT
+
+
 def test_an_app_without_a_claim_is_refused() -> None:
     from piceli.app.render import rendered
 
@@ -317,6 +396,75 @@ def test_helm_values_reach_the_probe(helm: str, tmp_path: Path) -> None:
     assert env["PROBE_IMAGE"].startswith("mirror.example/m/acme/agent@sha256:")
     assert json.loads(env["PROBE_PULL_SECRETS"]) == [{"name": "pull-1"}]
     assert objects[("Job", NAME)]["spec"]["activeDeadlineSeconds"] == 90
+
+
+def _two_claim_chart() -> Any:
+    """Two StatefulSets with claims; the scheduling values reach only one."""
+    from piceli.app.render import rendered
+
+    app = App(
+        "pair",
+        pod_defaults=PodDefaults(
+            security=Security.restricted(
+                user=10001, group=10001, read_only_root_filesystem=True
+            )
+        ),
+    )
+    for name in ("queue", "state"):
+        app.stateful_set(
+            name,
+            image=helm_app.AGENT_IMAGE,
+            resources=helm_app.RESOURCES,
+            volumes={f"/var/lib/{name}": ClaimTemplate(name, size="1Gi")},
+            replicas=1,
+            headless=False,
+        )
+    bundle = build_bundle(
+        rendered(app.render("pair"), {}),
+        name="pair",
+        version="1.0.0",
+        namespace="pair",
+        generators={},
+    )
+    return build_helm(
+        bundle,
+        declaration=HelmChart(app, storage_probe=PROBE, scheduling=["state"]),
+    )
+
+
+def test_helm_places_each_claim_workloads_probe(helm: str, tmp_path: Path) -> None:
+    """0.116.0: the nodeSelector value reaches the probe of the workload it
+    places, not the other one's."""
+    out = tmp_path / "chart"
+    write_helm(out, _two_claim_chart())
+    result = subprocess.run(
+        [helm, "template", "agent", str(out), "-n", "edge",
+         "--set", "nodeSelector.pool=state"],
+        capture_output=True, text=True, timeout=120,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    objects = {
+        (item["kind"], item["metadata"]["name"]): item
+        for item in yaml.safe_load_all(result.stdout)
+        if item
+    }
+    jobs = {name: item for (kind, name), item in objects.items() if kind == "Job"}
+    assert sorted(jobs) == ["agent-storage-probe", "agent-storage-probe-2"]
+    selectors = {}
+    for name, job in jobs.items():
+        spec = job["spec"]["template"]["spec"]
+        env = {item["name"]: item["value"] for item in spec["containers"][0]["env"]}
+        assert env["PROBE_NAME"] == name
+        pod = json.loads(env["PROBE_POD"])["spec"]
+        assert pod.get("nodeSelector") == spec.get("nodeSelector")
+        selectors[name] = spec.get("nodeSelector")
+    assert selectors == {
+        "agent-storage-probe": None,
+        "agent-storage-probe-2": {"pool": "state"},
+    }
+    state = objects[("StatefulSet", "state")]["spec"]["template"]["spec"]
+    assert state["nodeSelector"] == {"pool": "state"}
 
 
 def test_helm_with_the_probe_disabled_renders_none(helm: str, tmp_path: Path) -> None:
@@ -511,6 +659,7 @@ def _run(
     storage_class: str,
     timeout: str,
     runner: str = "sh",
+    workloads: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
     fake, bin_dir, account = tmp_path / "fake", tmp_path / "bin", tmp_path / "sa"
     for directory in (fake, bin_dir, account):
@@ -539,12 +688,16 @@ def _run(
     }
     if runner == "sh":
         result = subprocess.run(
-            ["sh", "-c", SCRIPT], env=env, capture_output=True, text=True, timeout=60
+            ["sh", "-c", named(SCRIPT, workloads)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
     else:
         with _api_server(fake) as url:
             result = subprocess.run(
-                [sys.executable, "-I", "-B", "-c", PYTHON_SCRIPT],
+                [sys.executable, "-I", "-B", "-c", named(PYTHON_SCRIPT, workloads)],
                 env={**env, "PROBE_API": url},
                 capture_output=True, text=True, timeout=60,
             )  # fmt: skip
@@ -640,6 +793,32 @@ def test_the_script_names_the_attach_failure_and_other_classes(
         f"/api/v1/namespaces/edge/events?fieldSelector=involvedObject.name%3D{NAME}"
     )
     _cleaned_up(calls)
+
+
+def test_a_named_probe_says_whose_nodes_failed(tmp_path: Path, runner: str) -> None:
+    """0.116.0: with several placements, each line names its workloads."""
+    scenario = {
+        "phases": ["Pending"],
+        "events": _list(
+            "EventList",
+            [_event("FailedAttachVolume", ATTACH, "Warning", last="2026-11-27T10:01:30Z")],
+        ),
+        "classes": _list("StorageClassList", [_class("standard")]),
+    }  # fmt: skip
+    result, _calls = _run(
+        tmp_path,
+        scenario,
+        storage_class="standard",
+        timeout="0",
+        runner=runner,
+        workloads=("state",),
+    )
+    assert result.returncode == 1
+    assert result.stdout == (
+        'storage class "standard" cannot attach on the nodes of state '
+        f"(FailedAttachVolume: {ATTACH}): ask the cluster's administrator for "
+        "a class the nodes of state can attach\n"
+    )
 
 
 def test_the_script_names_the_default_class(tmp_path: Path, runner: str) -> None:
