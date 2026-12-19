@@ -4,6 +4,17 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.116.1
+
+Platforms built at once no longer fail with `File exists (os error 17)`.
+
+- **One `cargo-zigbuild` cache per platform.** `cargo-zigbuild` links its
+  wrappers in a cache folder when it starts, and two platforms starting it
+  together shared that folder: one failed in under a second. Each target
+  directory now holds its own (`CARGO_ZIGBUILD_CACHE_DIR`), also for the
+  shared commands. No spec change; a `build.env` value still overrides it.
+  The first build after the upgrade may link again.
+
 ## Version 0.116.0
 
 The storage probe checks every workload that mounts a claim, each where

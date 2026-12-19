@@ -305,6 +305,31 @@ def test_a_parallel_build_runs_both_platforms_at_once_and_gives_the_same_receipt
     assert together["platforms"] == [FIRST, SECOND]
 
 
+def test_nothing_running_at_once_shares_a_cargo_zigbuild_cache(
+    project: Path, tmp_path: Path
+) -> None:
+    """cargo-zigbuild links its wrappers in that cache when it starts, and two
+    starting together fail with "File exists"."""
+    add_shared_commands(project)
+    runner = Together()
+    caches: set[tuple[str, str]] = set()
+
+    def record(argv, cwd, limits, environment, expires_at, /, **options):  # type: ignore[no-untyped-def]
+        cache = environment["CARGO_ZIGBUILD_CACHE_DIR"]
+        assert Path(cache).parent == Path(environment["CARGO_TARGET_DIR"])
+        caches.add((target_of(environment), cache))
+        return runner(argv, cwd, limits, environment, expires_at, **options)
+
+    multi(
+        HostBuildSpec.from_toml(project).with_cache_dir(tmp_path / "cache"),
+        tmp_path / "out",
+        runner=record,
+        parallel=2,
+    )
+    assert {target for target, _ in caches} == {"shared", "arm64-4096", "amd64-4096"}
+    assert len({cache for _, cache in caches}) == 3
+
+
 def test_parallel_one_keeps_the_platforms_one_after_another(
     project: Path, tmp_path: Path
 ) -> None:

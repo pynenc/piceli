@@ -51,7 +51,9 @@ local Docker engine. A spec written for one builder is refused by the other
 3. **Compile.** Each command runs on the host with a minimal environment:
    `PATH` holds only the directories of the declared tools and the system
    default, `CARGO_TARGET_DIR` is `<cache>/target`, **one target directory
-   shared by every host build of the cache**, and `SOURCE_DATE_EPOCH`. From
+   shared by every host build of the cache**, and `SOURCE_DATE_EPOCH`.
+   `CARGO_ZIGBUILD_CACHE_DIR` is `.zigbuild-cache` inside that target
+   directory, so two `cargo zigbuild` running at once never share it. From
    the caller's environment only locators pass (`HOME`, `USER`, `TMPDIR`,
    `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `SSL_CERT_FILE`,
    `NIX_SSL_CERT_FILE`). A tool whose binary changes during the build fails
