@@ -793,6 +793,11 @@ class HostExecution:
         environment["PATH"] = os.pathsep.join([*directories, os.defpath])
         target = self.shared_target if shared else self.target
         environment["CARGO_TARGET_DIR"] = str(target)
+        # 0.116.1: cargo-zigbuild links its `ar` and `lib` wrappers in one
+        # cache folder when it starts, and two that start together fail
+        # ("File exists"). One folder per target directory: platforms built
+        # at once, and shared commands alongside, never share it.
+        environment["CARGO_ZIGBUILD_CACHE_DIR"] = str(target / ".zigbuild-cache")
         environment["SOURCE_DATE_EPOCH"] = str(self.spec.source_date_epoch)
         # 0.68.0: declared, even when this build runs none of them (they are
         # for other images): its commands may read their earlier outputs.
