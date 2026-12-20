@@ -4907,6 +4907,7 @@
     "patched_values",
     "policy_probe",
     "priority_class",
+    "protect_from_eviction",
     "required",
     "requirements",
     "requires",
@@ -4930,6 +4931,7 @@
     "optional_inputs",
     "policy_probe",
     "priority_class",
+    "protect_from_eviction",
     "required",
     "requires",
     "retired",
@@ -11521,6 +11523,7 @@
   "StorageProbe": {
    "attrs": [
     "checked",
+    "choose",
     "command",
     "image",
     "pinned",
@@ -11528,6 +11531,7 @@
     "timeout_seconds"
    ],
    "init": [
+    "choose",
     "image",
     "size",
     "timeout_seconds"
@@ -18785,5 +18789,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.116.1"
+ "version": "0.117.0"
 }

@@ -66,12 +66,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.116
+## What's new in 0.117
 
-- **The storage probe checks every workload with a claim.** Each distinct
-  placement (node pool, user) gets its own pre-install probe, and its
-  message names the workloads. A chart whose claim workloads run alike
-  renders as before.
+- **A client chart picks its storage class.** `StorageProbe(choose=True)`
+  tries the cluster's classes and installs with the first that attaches.
+- **Single replicas stay put.** `HelmChart(protect_from_eviction=True)` keeps
+  the cluster autoscaler from evicting a single replica with a disk.
 
 ## Web UI
 

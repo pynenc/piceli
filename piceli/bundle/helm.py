@@ -151,6 +151,30 @@ LIVE_NOTE = " (applies without a restart)"
 _SCALAR = re.compile(r"'?__piceli_helm_(\d+)__'?")
 _KEY = re.compile(r"^(?P<indent> *)'?~~piceli_helm_(?P<site>\d+)'?: null$", re.M)
 _TOKEN = re.compile(r"\{\{|\}\}|\{(?:secret:)?([a-z][a-z0-9_.-]{0,190})\}")
+#: 0.117.0: ``"false"``: the cluster autoscaler does not scale the node away.
+SAFE_TO_EVICT = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+
+
+def _protected(bundle: Bundle) -> frozenset[str]:
+    """0.117.0: the StatefulSets with one replica that mount a claim (and no
+    autoscaler that could add a second)."""
+    from piceli.bundle.probe import claim_owners
+
+    manifests = [item.manifest for item in bundle.objects]
+    scaled = {
+        str(item["spec"]["scaleTargetRef"].get("name"))
+        for item in manifests
+        if item.get("kind") == "HorizontalPodAutoscaler"
+        and item["spec"].get("maxReplicas", 1) > 1
+    }
+    return frozenset(
+        str((item.get("metadata") or {}).get("name"))
+        for item in claim_owners(manifests)
+        if item.get("kind") == "StatefulSet"
+        and (item.get("spec") or {}).get("replicas", 1) == 1
+    ) - frozenset(scaled)
+
+
 _POD_PATHS = {
     "Deployment": ("spec", "template", "spec"),
     "StatefulSet": ("spec", "template", "spec"),
@@ -564,6 +588,7 @@ class HelmChart:
     allowed: Mapping[str, Sequence[Any]] = field(default_factory=dict)
     setting_objects: Mapping[str, Sequence[Any]] = field(default_factory=dict)
     policy_probe: PolicyProbe | None = None
+    protect_from_eviction: bool = False
 
     def requirements(self) -> dict[str, tuple[str, ...]]:
         """0.95.0: value name → the values it needs (checked for shape).
@@ -970,8 +995,11 @@ class _Templater:
         scheduling: bool | frozenset[str] = False,
         priority: bool | frozenset[str] = False,
         priority_created: str | None = None,
+        protected: frozenset[str] = frozenset(),
     ) -> None:
         self.name = name
+        #: 0.117.0: the StatefulSets the cluster autoscaler must not evict.
+        self.protected = protected
         #: 0.97.0: workloads read nodeSelector, tolerations and affinity;
         #: 0.98.0: ``True`` every workload, a set of names only those.
         self.scheduling = scheduling
@@ -1183,6 +1211,8 @@ class _Templater:
             self.schedule(pod)
         if self.prioritizes(manifest):
             self.prioritize(pod)
+        if manifest.get("kind") == "StatefulSet" and owner in self.protected:
+            self.protect(manifest, owner)
         if "imagePullSecrets" not in pod:
             self.optional(
                 pod,
@@ -1192,6 +1222,23 @@ class _Templater:
                 '{{ $names = append $names (dict "name" .) }}{{ end }}'
                 "{{ toJson $names }}",
             )
+
+    def protect(self, manifest: dict[str, Any], owner: str) -> None:
+        """0.117.0: the pod annotation that keeps the cluster autoscaler from
+        evicting it, under ``protectFromEviction.enabled``; where a value sets
+        the replicas, only while there is one."""
+        test = _flag("protectFromEviction.enabled", True, True)
+        for parts, value, _number in self.values_at.get(f"StatefulSet/{owner}", ()):
+            if parts == ["spec", "replicas"]:
+                default = int(self.value_defaults.get(value, 1))
+                test = (
+                    f"and {_group(test)} (eq (int (toString ({_value(value)} "
+                    f"| default {default}))) 1)"
+                )
+        meta = manifest["spec"]["template"].setdefault("metadata", {})
+        annotations = meta.get("annotations") or {}
+        meta["annotations"] = annotations
+        self.optional(annotations, SAFE_TO_EVICT, test, '"false"')
 
     def digests(self, annotations: dict[str, Any], pod: Mapping[str, Any]) -> None:
         """The pod template's digests cover only what this pod reads (0.99.2).
@@ -1824,6 +1871,8 @@ class HelmBundle:
     allowed: tuple[tuple[str, tuple[Any, ...]], ...] = ()
     #: 0.107.0: value or setting name → the objects it renders when set.
     set_objects: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: 0.117.0: the StatefulSets ``protectFromEviction.enabled`` covers.
+    protected: tuple[str, ...] = ()
     #: 0.113.0: the network-policy probe the chart runs after install, if any.
     policy_probe: PolicyProbe | None = None
 
@@ -1884,6 +1933,10 @@ class HelmBundle:
                 "timeout_seconds": self.storage_probe.timeout_seconds,
                 "size": self.storage_probe.size,
             }
+        if self.storage_probe is not None and self.storage_probe.choose:
+            result["storage_probe"]["choose"] = True
+        if self.protected:
+            result["protect_from_eviction"] = list(self.protected)
         if self.policy_probe is not None:
             result["policy_probe"] = {
                 "timeout_seconds": self.policy_probe.timeout_seconds
@@ -2322,6 +2375,21 @@ def build_helm(
             "already names",
         )
     probe = _storage_probe(bundle, declared.storage_probe, names, paths)
+    protected: frozenset[str] = frozenset()
+    if declared.protect_from_eviction:
+        protected = _protected(bundle)
+        if not protected:
+            raise BundleError(
+                "bundle-invalid",
+                "protect_from_eviction needs a StatefulSet with one replica and "
+                "a claim: the app declares none",
+            )
+        if "protectFromEviction" in names or any(
+            parts[0] == "protectFromEviction" for parts in paths
+        ):
+            raise BundleError(
+                "bundle-invalid", "the value protectFromEviction is named twice"
+            )
     policy = _policy_probe(bundle, declared.policy_probe, names, paths)
     # 0.31.0: an existing Secret holds every key of the app's Secrets; two
     # Secrets with one key name could not share it, so it is not offered.
@@ -2362,6 +2430,7 @@ def build_helm(
         if priority is None
         else (True if priority.workloads is None else priority.workloads),
         priority_created=priority.created_name if priority and priority.created else None,
+        protected=protected,
         value_defaults={
             name: _value_default(item, targets, by_key)
             for name, (_parts, item, targets) in placed_values.items()
@@ -2601,7 +2670,14 @@ def build_helm(
 
     if probe is not None:
         files[f"templates/{naming.product}-storage-probe.yaml"] = _probe_template(
-            bundle, probe, templater
+            bundle,
+            probe,
+            templater,
+            {
+                base[file].name: gate(name)
+                for file, name in gated.items()
+                if file in base and base[file].kind == "StatefulSet"
+            },
         ).encode()
     if policy is not None:
         files[f"templates/{naming.product}-policy-probe.yaml"] = _policy_template(
@@ -2826,6 +2902,24 @@ def build_helm(
             "# deleteDataOnUninstall: helm uninstall also deletes the data claims "
             "(default: they stay)"
         )
+    if templater.protected:
+        pods = ", ".join(sorted(templater.protected))
+        values["protectFromEviction"] = {"enabled": True}
+        schema["protectFromEviction"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Keep the cluster autoscaler from evicting "
+                    f"the pod of {pods} (its node is not scaled away)",
+                }
+            },
+        }
+        comments.append(
+            "# protectFromEviction.enabled: the cluster autoscaler does not "
+            f"evict the pod of {pods}"
+        )
     if probe is not None:
         values["storageProbe"] = {
             "enabled": True,
@@ -2971,6 +3065,7 @@ def build_helm(
         retired=retired,
         naming=naming,
         storage_probe=probe,
+        protected=tuple(sorted(protected)),
         policy_probe=policy,
         notes=notes,
         scheduling=scheduled is None or bool(scheduled),
@@ -3219,9 +3314,23 @@ def _probe_pod(
     )
 
 
-def _probe_template(bundle: Bundle, probe: StorageProbe, templater: _Templater) -> str:
-    """0.94.0: the probe's hook objects, rendered when ``storageProbe.enabled``."""
-    from piceli.bundle.probe import Names, first_claim, hook_objects
+def _probe_template(
+    bundle: Bundle,
+    probe: StorageProbe,
+    templater: _Templater,
+    gates: Mapping[str, str],
+) -> str:
+    """0.94.0: the probe's hook objects, rendered when ``storageProbe.enabled``.
+
+    0.117.0: ``gates``: the test under which each optional StatefulSet renders,
+    so ``choose`` creates no claims for one left out."""
+    from piceli.bundle.probe import (
+        CANDIDATES,
+        CHOICE_ANNOTATION,
+        Names,
+        first_claim,
+        hook_objects,
+    )
 
     manifests = [item.manifest for item in bundle.objects]
     claim = first_claim(manifests) or {}
@@ -3240,7 +3349,11 @@ def _probe_template(bundle: Bundle, probe: StorageProbe, templater: _Templater) 
         namespace=bundle.namespace,
         image=templater.scalar(templater.image(probe.pinned)),
         timeout=templater.scalar(f"{{{{ {timeout} | toString | toJson }}}}"),
-        deadline=templater.scalar(f"{{{{ add {timeout} 60 }}}}"),
+        deadline=templater.scalar(
+            f"{{{{ add (mul {timeout} {CANDIDATES}) 60 }}}}"
+            if probe.choose
+            else f"{{{{ add {timeout} 60 }}}}"
+        ),
         storage_class=templater.scalar(
             f"{{{{ {storage_class} | toString | toJson }}}}"
         ),
@@ -3254,6 +3367,21 @@ def _probe_template(bundle: Bundle, probe: StorageProbe, templater: _Templater) 
     annotation = {
         bundle.naming.key(BUNDLE_ANNOTATION): f"{bundle.name}@{bundle.version}"
     }
+    if probe.choose:
+        skipped = "".join(
+            f"{{{{ if not ({test}) }}}}{{{{ $skip = append $skip {_literal(name)} }}}}"
+            "{{ end }}"
+            for name, test in sorted(gates.items())
+        )
+        size = _value("storage.size")
+        names = replace(
+            names,
+            size=templater.scalar(f'{{{{ {size} | default "" | toString | toJson }}}}'),
+            skip=templater.scalar(
+                "{{ $skip := list }}" + skipped + "{{ $skip | toJson | toJson }}"
+            ),
+            note=bundle.naming.key(CHOICE_ANNOTATION),
+        )
     from piceli.bundle.probe import placements
 
     # 0.116.0: one Job per distinct scheduling and user among the claim
@@ -3621,6 +3749,21 @@ def _readme(
             f"{probe.timeout_seconds}): how long the probe waits for its pod; "
             "keep it under `helm install --timeout` (5 minutes by default)",
         ]
+    if probe is not None and probe.choose:
+        lines.append(
+            "- With `storageClass` empty, the storage probe tries the cluster's "
+            "classes (the default first) and creates the data claims with the "
+            "first that attaches. Each claim's annotation "
+            "`storage-class-choice` says which and why the others failed. Keep "
+            "`helm install --timeout` above the classes tried times "
+            "`storageProbe.timeoutSeconds`"
+        )
+    if chart.protected:
+        lines.append(
+            "- `protectFromEviction.enabled` (true or false, default true): the "
+            "cluster autoscaler does not evict the pod of "
+            f"{', '.join(chart.protected)}, so its node is not scaled away"
+        )
     policy = chart.policy_probe
     if policy is not None:
         lines += [

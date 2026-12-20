@@ -240,3 +240,78 @@ def test_helm_installs_the_published_chart_with_a_values_file(
     finally:
         helm("uninstall", release, "--namespace", namespace, "--wait", check=False)
         kubectl("delete", "namespace", namespace, "--wait=false", check=False)
+
+
+CHOOSING = f"""
+from piceli import (
+    App, ClaimTemplate, HelmChart, Pipeline, PodDefaults, Resources, Security,
+    StorageProbe, Target,
+)
+
+app = App(
+    "kept",
+    pod_defaults=PodDefaults(
+        security=Security.restricted(
+            user=10001, group=10001, fs_group=10001, read_only_root_filesystem=True
+        )
+    ),
+)
+app.stateful_set(
+    "store", image="{BUSYBOX}", command=["sh", "-c", "sleep 3600"],
+    volumes={{"/data": ClaimTemplate("data", size="16Mi")}},
+    resources=Resources(
+        cpu="10m", memory="16Mi", cpu_limit="100m", memory_limit="64Mi"
+    ),
+)
+pipeline = Pipeline(app, Target.profile("client", namespace="kept"), owner="kept")
+chart = HelmChart(
+    pipeline,
+    storage_probe=StorageProbe(choose=True),
+    protect_from_eviction=True,
+)
+"""
+
+
+def test_the_probe_chooses_a_class_and_the_statefulset_adopts_its_claim(
+    tmp_path: Path,
+) -> None:
+    """0.117.0: the claim the probe creates is the one the StatefulSet uses."""
+    from piceli.bundle.build import build_bundle
+    from piceli.bundle.helm import build_helm, write_helm
+    from piceli.k8s.cli.render import _render_pipeline
+
+    _storage_class()  # skip without a default class
+    module: dict[str, Any] = {}
+    exec(compile(textwrap.dedent(CHOOSING), "kept", "exec"), module)
+
+    def refuse(code: str, message: str) -> Any:
+        raise AssertionError(f"{code}: {message}")
+
+    components = _render_pipeline(module["pipeline"], None, None, refuse)[1]
+    bundle = build_bundle(
+        components, name="kept", version="1.0.0", namespace="kept", generators={}
+    )
+    write_helm(tmp_path / "chart", build_helm(bundle, declaration=module["chart"]))
+    namespace = "choose-" + uuid.uuid4().hex[:8]
+    kubectl("create", "namespace", namespace)
+    try:
+        helm(
+            "install", "kept", str(tmp_path / "chart"), "--namespace", namespace,
+            "--wait", "--timeout", "600s",
+        )  # fmt: skip
+        claim = json.loads(
+            kubectl("-n", namespace, "get", "pvc", "data-store-0", "-o", "json")
+        )
+        notes = claim["metadata"]["annotations"]
+        (answer,) = [v for k, v in notes.items() if k.endswith("/storage-class-choice")]
+        assert answer.startswith("chose " + claim["spec"]["storageClassName"])
+        assert claim["status"]["phase"] == "Bound"
+        store = json.loads(
+            kubectl("-n", namespace, "get", "statefulset", "store", "-o", "json")
+        )
+        assert store["status"].get("readyReplicas") == 1
+        marks = store["spec"]["template"]["metadata"]["annotations"]
+        assert marks["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "false"
+    finally:
+        helm("uninstall", "kept", "--namespace", namespace, "--wait", check=False)
+        kubectl("delete", "namespace", namespace, "--wait=false", check=False)

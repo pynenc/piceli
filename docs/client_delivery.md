@@ -712,6 +712,19 @@ printed only when the value's objects render (the value and every one in
 `helm install` prints it after the status lines, and the chart's README
 lists it next to the value. A note is one line of at most 500 characters.
 
+### Protect single replicas from the autoscaler (0.117.0)
+
+A cluster autoscaler removes a node it finds little used, and a workload
+with one replica and a disk is down while it moves.
+`HelmChart(pipeline, protect_from_eviction=True)` puts
+`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` on the pods of
+each StatefulSet that has one replica and a claim. The node then stays, and
+is paid for. The person installing turns it off with
+`--set protectFromEviction.enabled=false`; changing it restarts those pods
+once. StatefulSets with more replicas are not covered. Without the argument
+charts render as before. An app with no such StatefulSet is refused
+(`bundle-invalid`).
+
 ### Storage probe before install (0.94.0)
 
 A claim in a storage class the cluster's nodes cannot attach (a disk type
@@ -747,6 +760,17 @@ chart = HelmChart(
   values when it has them, below). Once the pod runs, it deletes
   both and prints how long it took. Every object passes the
   [safety gate](#the-safety-gate).
+- **Choose the class (0.117.0).** `StorageProbe(choose=True)` picks a
+  class when `storageClass` is empty (and the app declares none): it tries
+  the cluster's default class, then the others, at most five, each for up to
+  `storageProbe.timeoutSeconds`, on the claim workload's nodes. With the
+  first that attaches it creates the claims the StatefulSet will adopt
+  (`<template>-<statefulset>-<ordinal>`), then the install goes on. Each
+  claim's annotation `<domain>/storage-class-choice` says which class it
+  chose and why each earlier one failed; read it with `kubectl -n NAMESPACE
+  get pvc NAME -o yaml`. A claim that exists is kept. It covers claim
+  templates, not plain claims, and needs the default image (no `image=`).
+  Keep `helm install --timeout` above the classes tried times the wait.
 - **Several workloads with claims (0.116.0).** Each one is checked where
   it runs, as its user: there is one Job per distinct placement (node
   selector, tolerations, node affinity, user, and whether the scheduling
