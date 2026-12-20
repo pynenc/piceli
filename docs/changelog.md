@@ -4,6 +4,12 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.118.0
+
+- **The values say the probe picks the class.** With
+  `StorageProbe(choose=True)`, the texts of `storageClass` and
+  `storageProbe.enabled` in `values.yaml` and the schema now say so.
+
 ## Version 0.117.0
 
 A client chart can pick its storage class and keep single replicas where

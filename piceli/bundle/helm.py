@@ -2844,12 +2844,15 @@ def build_helm(
     )
     comments.append("# image.pullSecrets: names of existing image pull Secrets")
     values["storageClass"] = bundle.storage_class or ""
+    chooses = _chooses(bundle, probe)
     schema["storageClass"] = {
         "type": "string",
-        "description": "Storage class of every claim; empty for the cluster's default",
+        "description": "Storage class of every claim; empty for the cluster's default"
+        + (f"; {_CHOSEN}" if chooses else ""),
     }
     comments.append(
-        "# storageClass: storage class of every claim (empty: the cluster's default)"
+        "# storageClass: storage class of every claim (empty: the cluster's default"
+        + (f"; {_CHOSEN})" if chooses else ")")
     )
     if scheduled is None or scheduled:
         # 0.97.0: where every workload (and the storage probe) runs; 0.98.0:
@@ -2933,7 +2936,7 @@ def build_helm(
                     "type": "boolean",
                     "description": "Before install, check that storageClass "
                     f"attaches on the cluster's nodes (a {probe.size} claim, "
-                    "deleted after)",
+                    "deleted after)" + (f"; {_CHOOSES}" if chooses else ""),
                 },
                 "timeoutSeconds": {
                     "type": "integer",
@@ -2947,6 +2950,7 @@ def build_helm(
         comments.append(
             "# storageProbe.enabled: before install, check that storageClass "
             f"attaches on these nodes (a {probe.size} claim, deleted after)"
+            + (f"; {_CHOOSES}" if chooses else "")
         )
         comments.append(
             "# storageProbe.timeoutSeconds: how long the probe waits (under "
@@ -3312,6 +3316,22 @@ def _probe_pod(
         "{{- end -}}"
         f"{{{{ {pod_var} | toJson | toJson }}}}"
     )
+
+
+#: 0.118.0: what a ``choose`` probe adds to the texts of the values.
+_CHOSEN = "for claim templates the storage probe picks a class that attaches"
+_CHOOSES = "with storageClass empty it picks a class for the claim templates"
+
+
+def _chooses(bundle: Bundle, probe: StorageProbe | None) -> bool:
+    """Whether the probe picks the class when ``storageClass`` is empty: it
+    was asked to, and the app declares no class of its own."""
+    from piceli.bundle.probe import first_claim
+
+    if probe is None or not probe.choose:
+        return False
+    claim = first_claim([item.manifest for item in bundle.objects]) or {}
+    return not (claim.get("storageClassName") or bundle.storage_class)
 
 
 def _probe_template(
