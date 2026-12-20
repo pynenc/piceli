@@ -19,6 +19,10 @@ hooks ``pre-install``:
   line with the newest warning event and the other storage classes, and
   fails the install.
 
+0.117.0: ``StorageProbe(choose=True)`` with no class set tries the cluster's
+classes, the default one first, and then creates the claims the StatefulSets
+will adopt with the class that attached (:data:`CHOOSE_SCRIPT`).
+
 The pod copies the scheduling and the user of the app's workload that mounts
 a claim. 0.116.0: when several workloads mount claims and differ in
 scheduling or user, there is one Job per distinct placement, each with its
@@ -72,6 +76,12 @@ DEFAULT_IMAGE = (
     "ghcr.io/pynenc/piceli-controller@sha256:"
     "fb997ba5d7493d8535883009b9f71d16278f1202ccdca15467f849ba703346f3"
 )  # 0.96.0
+#: 0.117.0: how many classes ``choose`` tries at most; the Job's deadline
+#: covers that many waits.
+CANDIDATES = 5
+#: 0.117.0: the annotation (under the bundle's domain) on each claim the probe
+#: created, saying which class it chose and why the earlier ones failed.
+CHOICE_ANNOTATION = "storage-class-choice"
 _DIGEST = re.compile(r"@sha256:[a-f0-9]{64}$")
 _SIZE = re.compile(r"^[0-9]+(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$")
 #: A Kubernetes object name: safe inside the scripts' quoted strings.
@@ -457,6 +467,110 @@ sys.exit(code)
 """
 
 
+#: 0.117.0: :data:`PYTHON_SCRIPT` for ``choose=True``: with ``PROBE_CLASS``
+#: empty it runs the check once per candidate class, then creates the claims of
+#: ``PROBE_ADOPT`` (their StatefulSets adopt them by name) with the one that
+#: passed. ``PROBE_SKIP`` names StatefulSets the release does not install,
+#: ``PROBE_SIZE`` (empty: as declared) is the claims' size and ``PROBE_NOTE``
+#: the annotation that holds the answer.
+_CHOOSER = r"""
+def adopted():
+    skip = json.loads(os.environ.get("PROBE_SKIP") or "[]")
+    size = os.environ.get("PROBE_SIZE") or ""
+    wanted = []
+    for item in json.loads(os.environ.get("PROBE_ADOPT") or "[]"):
+        if item["set"] in skip:
+            continue
+        claim = item["claim"]
+        if size:
+            claim["spec"]["resources"]["requests"]["storage"] = size
+        wanted.append(claim)
+    return wanted
+
+
+def keep(wanted, chosen, note):
+    for claim in wanted:
+        name_ = claim["metadata"]["name"]
+        claim["spec"]["storageClassName"] = chosen
+        marks = claim["metadata"].setdefault("annotations", {})
+        marks[os.environ.get("PROBE_NOTE") or "storage-class-choice"] = note
+        code, found = api("POST", claims, json.dumps(claim))
+        if not (200 <= code < 300 or code == 409):
+            say("storage probe: could not create the claim %s (HTTP %d: %s)"
+                % (name_, code, one_line(found.get("message"))))
+            return 1
+    say("storage probe: %d claim(s) created: %s" % (len(wanted), note))
+    return 0
+
+
+def check(candidate):
+    # One run of the check above; (passed, its last line).
+    global klass, start, say
+    klass, start, told, lines = candidate, int(time.time()), say, []
+    say = lines.append
+    try:
+        cleanup()
+        code = main()
+    except SystemExit:
+        code = 1
+    finally:
+        say = told
+        cleanup()
+    return code == 0, lines[-1] if lines else "the check gave no answer"
+
+
+def choose():
+    if klass:
+        cleanup()
+        return main()
+    wanted, missing, kept = adopted(), [], ""
+    for claim in wanted:
+        code, found = api("GET", claims + "/" + claim["metadata"]["name"])
+        if code == 404:
+            missing.append(claim)
+        elif 200 <= code < 300:
+            kept = kept or str((found.get("spec") or {}).get("storageClassName") or "")
+    if wanted and not missing:
+        say("storage probe: the claims exist already and are kept as they are")
+        return 0
+    names = classes()
+    candidates = [default] if default else []
+    candidates += [item for item in names if item != default]
+    if kept:
+        candidates = [kept]
+    if not candidates:
+        cleanup()
+        return main()
+    failed = []
+    for candidate in candidates[:CANDIDATES]:
+        passed, line = check(candidate)
+        say(line.split(": set storageClass to")[0])
+        if passed:
+            note = "chose " + candidate
+            if failed:
+                note += "; " + "; ".join(failed)
+            return keep(missing, candidate, note)
+        cause = line.split(": set storageClass to")[0].split("these nodes ", 1)[-1]
+        failed.append("%s: %s" % (candidate, cause.strip("()")))
+    say("storage probe: no storage class attaches on these nodes: " + "; ".join(failed))
+    return 1
+
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGHUP, stop)
+try:
+    code = choose()
+finally:
+    cleanup()
+sys.exit(code)
+"""
+CHOOSE_SCRIPT = (
+    PYTHON_SCRIPT.partition("signal.signal(signal.SIGTERM, stop)")[0]
+    + f"CANDIDATES = {CANDIDATES}\n"
+    + _CHOOSER
+)
+
+
 @dataclass(frozen=True)
 class StorageProbe:
     """Check before install that the chart's storage class attaches (0.94.0).
@@ -481,6 +595,12 @@ class StorageProbe:
         :data:`PYTHON_SCRIPT`.
     :param timeout_seconds: The default wait for the pod, 10 to 3600.
     :param size: The probe claim's size (a whole quantity, ``1Gi``).
+    :param choose: 0.117.0: when no storage class is set, try the cluster's
+        classes (the default one first, at most :data:`CANDIDATES`), each for
+        up to ``timeout_seconds``, and create the claims of the app's
+        StatefulSets with the first that attaches, before they are installed.
+        A claim that exists is kept. Only claim templates are covered, and
+        only with the default image (``image`` empty).
 
     Example::
 
@@ -490,6 +610,7 @@ class StorageProbe:
     image: str = ""
     timeout_seconds: int = 180
     size: str = "1Gi"
+    choose: bool = False
 
     @property
     def pinned(self) -> str:
@@ -502,7 +623,8 @@ class StorageProbe:
         its lines name them (:func:`named`)."""
         if self.image:
             return ["/bin/sh", "-c", named(SCRIPT, workloads)]
-        return ["python3", "-I", "-B", "-c", named(PYTHON_SCRIPT, workloads)]
+        script = CHOOSE_SCRIPT if self.choose else PYTHON_SCRIPT
+        return ["python3", "-I", "-B", "-c", named(script, workloads)]
 
     def checked(self) -> StorageProbe:
         """``self``, or :class:`~piceli.bundle.build.BundleError` ``bundle-invalid``."""
@@ -511,6 +633,11 @@ class StorageProbe:
                 "bundle-invalid",
                 "storage_probe image must be pinned by digest in a registry "
                 "(repository@sha256:...), like every image of a chart",
+            )
+        if self.choose and self.image:
+            raise BundleError(
+                "bundle-invalid",
+                "storage_probe choose=True runs Piceli's own image: leave image empty",
             )
         timeout = self.timeout_seconds
         if (
@@ -737,6 +864,47 @@ def claim_manifest(
     }
 
 
+def adopted_claims(
+    annotation: Mapping[str, str],
+    objects: Sequence[Mapping[str, Any]],
+    workloads: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """0.117.0: the claims the StatefulSets named in ``workloads`` (empty:
+    every one) would make for their claim templates, by the names they adopt:
+    ``{"set": name, "claim": manifest without a storage class}``."""
+    found = []
+    for manifest in objects:
+        if manifest.get("kind") != "StatefulSet":
+            continue
+        name = str((manifest.get("metadata") or {}).get("name"))
+        if workloads and name not in workloads:
+            continue
+        spec = manifest.get("spec") or {}
+        selector = (spec.get("selector") or {}).get("matchLabels") or {}
+        replicas = spec.get("replicas", 1)
+        for template in spec.get("volumeClaimTemplates") or ():
+            meta = template.get("metadata") or {}
+            body = json.loads(json.dumps(template.get("spec") or {}))
+            if body.pop("storageClassName", None):
+                continue  # its own class: nothing to choose
+            for ordinal in range(replicas):
+                claim = {
+                    "apiVersion": "v1",
+                    "kind": "PersistentVolumeClaim",
+                    "metadata": {
+                        "name": f"{meta.get('name')}-{name}-{ordinal}",
+                        "labels": {**(meta.get("labels") or {}), **selector},
+                        "annotations": {
+                            **(meta.get("annotations") or {}),
+                            **annotation,
+                        },
+                    },
+                    "spec": body,
+                }
+                found.append({"set": name, "claim": claim})
+    return found
+
+
 def as_json(manifest: Mapping[str, Any]) -> str:
     """Compact JSON, keys sorted (the claim's ``storageClassName`` comes last)."""
     return json.dumps(manifest, sort_keys=True, separators=(",", ":"))
@@ -762,6 +930,11 @@ class Names:
     #: 0.116.0: the name of the Job (its claim and pod) of each placement
     #: after the first; the first one's is ``name``.
     jobs: tuple[Any, ...] = ()
+    #: 0.117.0, ``choose``: the claims' size (``storage.size``), the
+    #: StatefulSets this release leaves out, and the answer's annotation.
+    size: Any = ""
+    skip: Any = "[]"
+    note: str = CHOICE_ANNOTATION
 
     def job(self, index: int) -> Any:
         """The Job name of placement ``index``."""
@@ -804,6 +977,19 @@ def hook_objects(
     }
     claim = claim_manifest(bundle, annotation, probe.size)
     workloads = len(where) > 1
+    chosen: list[list[dict[str, Any]]] = [
+        [
+            {"name": "PROBE_ADOPT", "value": json.dumps(
+                adopted_claims(annotation, objects, placement.workloads),
+                sort_keys=True, separators=(",", ":"))},
+            {"name": "PROBE_SIZE", "value": names.size},
+            {"name": "PROBE_SKIP", "value": names.skip},
+            {"name": "PROBE_NOTE", "value": names.note},
+        ]
+        if probe.choose
+        else []
+        for placement in where
+    ]  # fmt: skip
     jobs = [
         _job(
             meta,
@@ -815,6 +1001,7 @@ def hook_objects(
             pod_manifest(bundle, annotation, placement.pod),
             placement.workloads if workloads else (),
             _labels(bundle, JOB_COMPONENT),
+            chosen[index],
         )
         for index, placement in enumerate(where)
     ]
@@ -903,6 +1090,7 @@ def _job(
     probe_pod: Mapping[str, Any],
     workloads: Sequence[str],
     labels: Mapping[str, str],
+    extra: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """The Job of one placement: its pod runs where the placement's
     workloads run, as their user."""
@@ -943,6 +1131,7 @@ def _job(
                                     if templated is None
                                     else templated,
                                 },
+                                *extra,
                             ],
                             "image": probe.pinned,
                             "name": "probe",
@@ -982,7 +1171,7 @@ def literal_names(
         namespace=namespace,
         image=probe.pinned,
         timeout=str(probe.timeout_seconds),
-        deadline=probe.timeout_seconds + 60,
+        deadline=probe.timeout_seconds * (CANDIDATES if probe.choose else 1) + 60,
         storage_class="",
         pull_secrets="[]",
     )

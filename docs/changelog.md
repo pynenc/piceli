@@ -4,6 +4,20 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.117.0
+
+A client chart can pick its storage class and keep single replicas where
+they are ({doc}`client_delivery`). Both are off unless the chart asks.
+
+- **`StorageProbe(choose=True)`.** With no storage class set, the probe
+  tries the cluster's classes, the default first, and creates the
+  StatefulSet's claims with the first that attaches. An annotation on each
+  claim says which class and why the others failed.
+- **`HelmChart(protect_from_eviction=True)`.** StatefulSets with one
+  replica and a claim carry the annotation that stops the cluster autoscaler
+  from evicting them. The value `protectFromEviction.enabled` (default true)
+  turns it off.
+
 ## Version 0.116.1
 
 Platforms built at once no longer fail with `File exists (os error 17)`.
