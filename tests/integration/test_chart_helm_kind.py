@@ -244,14 +244,24 @@ def test_helm_installs_the_published_chart_with_a_values_file(
 
 CHOOSING = f"""
 from piceli import (
-    App, ClaimTemplate, HelmChart, Pipeline, Resources, StorageProbe, Target,
+    App, ClaimTemplate, HelmChart, Pipeline, PodDefaults, Resources, Security,
+    StorageProbe, Target,
 )
 
-app = App("kept")
+app = App(
+    "kept",
+    pod_defaults=PodDefaults(
+        security=Security.restricted(
+            user=10001, group=10001, fs_group=10001, read_only_root_filesystem=True
+        )
+    ),
+)
 app.stateful_set(
     "store", image="{BUSYBOX}", command=["sh", "-c", "sleep 3600"],
     volumes={{"/data": ClaimTemplate("data", size="16Mi")}},
-    resources=Resources(cpu="10m", memory="16Mi"),
+    resources=Resources(
+        cpu="10m", memory="16Mi", cpu_limit="100m", memory_limit="64Mi"
+    ),
 )
 pipeline = Pipeline(app, Target.profile("client", namespace="kept"), owner="kept")
 chart = HelmChart(
