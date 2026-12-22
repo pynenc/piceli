@@ -23,6 +23,12 @@ hooks ``pre-install``:
 classes, the default one first, and then creates the claims the StatefulSets
 will adopt with the class that attached (:data:`CHOOSE_SCRIPT`).
 
+0.119.0: the events are read on every poll and a final one ends the class at
+once; the test claim has the size of the app's claims; the Jobs of a release
+share their answers per class, size and placement (a ConfigMap, Python script
+only); the classes are tried in a stated order; and a pod that is lost before
+it gives an answer is run again by its Job.
+
 The pod copies the scheduling and the user of the app's workload that mounts
 a claim. 0.116.0: when several workloads mount claims and differ in
 scheduling or user, there is one Job per distinct placement, each with its
@@ -63,6 +69,7 @@ WEIGHTS = {
     "RoleBinding": "-20",
     "ClusterRoleBinding": "-20",
     "NetworkPolicy": "-15",
+    "ConfigMap": "-15",
     "Job": "-10",
 }
 HOOK_ANNOTATIONS = {
@@ -82,6 +89,45 @@ CANDIDATES = 5
 #: 0.117.0: the annotation (under the bundle's domain) on each claim the probe
 #: created, saying which class it chose and why the earlier ones failed.
 CHOICE_ANNOTATION = "storage-class-choice"
+#: 0.119.0: how often a Job runs again after a pod lost without an answer.
+RETRIES = 3
+#: 0.119.0: the size of the test claim when no claim's size is known.
+FALLBACK_SIZE = "1Gi"
+#: 0.119.0: which messages of a ``ProvisioningFailed`` or ``FailedAttachVolume``
+#: event are final (extended regular expressions, case ignored, for ``grep -E``
+#: and Python alike): the first must match, the second must not. Any other
+#: event waits for the timeout, since the cluster tries those again.
+FINAL_EVENT = (
+    "InvalidArgument|InvalidParameter|OutOfRange|PermissionDenied|Unimplemented"
+    "|Unsupported|not supported|cannot be used|incompatible|badRequest|Error 400"
+    "|quota|LimitExceeded|minimum|too small|storageclass.* not found"
+)
+RETRIED_EVENT = (
+    "timed? ?out|deadline|rate ?limit|too many requests|throttl|per minute"
+    "|unavailable|already exists|try again"
+)
+#: 0.119.0: disk types from cheap to dear, per provisioner: ``(provisioners,
+#: the parameters that name the type, the types)``. List prices per GiB; only
+#: the order counts.
+COST_ORDER = (
+    (
+        ("pd.csi.storage.gke.io", "kubernetes.io/gce-pd"),
+        ("type",),
+        ("pd-standard", "hyperdisk-throughput", "hyperdisk-balanced", "pd-balanced",
+         "pd-ssd", "pd-extreme", "hyperdisk-extreme"),
+    ),
+    (
+        ("ebs.csi.aws.com", "kubernetes.io/aws-ebs"),
+        ("type",),
+        ("sc1", "st1", "standard", "gp3", "gp2", "io1", "io2"),
+    ),
+    (
+        ("disk.csi.azure.com", "kubernetes.io/azure-disk"),
+        ("skuname", "storageaccounttype"),
+        ("standard_lrs", "standardssd_lrs", "standardssd_zrs", "premiumv2_lrs",
+         "premium_lrs", "premium_zrs", "ultrassd_lrs"),
+    ),
+)  # fmt: skip
 _DIGEST = re.compile(r"@sha256:[a-f0-9]{64}$")
 _SIZE = re.compile(r"^[0-9]+(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$")
 #: A Kubernetes object name: safe inside the scripts' quoted strings.
@@ -102,7 +148,10 @@ _CONTAINER_SECURITY = {
 #: ``PROBE_IMAGE``, ``PROBE_CLASS`` (empty: the default class),
 #: ``PROBE_TIMEOUT`` and ``PROBE_POLL`` (seconds), ``PROBE_CLAIM`` and
 #: ``PROBE_POD`` (JSON with the placeholders above), ``PROBE_PULL_SECRETS``
-#: (a JSON list); ``SERVICE_ACCOUNT_DIR`` for tests.
+#: (a JSON list), ``PROBE_SIZES`` (0.119.0: a JSON list, the sizes to check;
+#: empty: the claim's own); ``SERVICE_ACCOUNT_DIR`` for tests. Exit 1 is an
+#: answer (the class does not attach); any other failure is not, and the Job
+#: runs again.
 SCRIPT = r"""set -u
 sa="${SERVICE_ACCOUNT_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
 host="${KUBERNETES_SERVICE_HOST:?not in a pod}"
@@ -193,6 +242,33 @@ what() {
   fi
 }
 
+# final EVENTS: "REASON: MESSAGE" of an event that will not get better
+final() {
+  while IFS= read -r item; do
+    case "$(value reason "$item")" in ProvisioningFailed|FailedAttachVolume) ;; *) continue ;; esac
+    text="$(value message "$item")"
+    printf '%s' "$text" | grep -Eiq '@FINAL@' || continue
+    if printf '%s' "$text" | grep -Eiq '@RETRIED@'; then continue; fi
+    printf '%s: %s' "$(value reason "$item")" "$text"
+    return
+  done <<EOF
+$(items "$1")
+EOF
+}
+
+# ours EVENTS: the events of this run's claim and pod (their names are reused)
+ours() {
+  while IFS= read -r item; do
+    of="$(printf '%s\n' "$item" | sed -n 's/.*"involvedObject": *{[^}]*"uid": *"\([^"]*\)".*/\1/p')"
+    if [ -n "$of" ] && [ -n "$uids" ]; then
+      case "$uids" in *" $of "*) ;; *) continue ;; esac
+    fi
+    printf '%s\n' "$item"
+  done <<EOF
+$(items "$1")
+EOF
+}
+
 elapsed() { echo $(( $(date +%s) - start )); }
 
 cleanup() {
@@ -207,7 +283,7 @@ create() {
     case "$code" in
       2??) return 0 ;;
       409) ;;
-      000|"") printf '%s\n' "storage probe: cannot reach the API server at $base"; exit 1 ;;
+      000|"") printf '%s\n' "storage probe: cannot reach the API server at $base"; exit 2 ;;
       *) printf '%s\n' "storage probe: the cluster refused the $3 (HTTP $code: $(value message "$body"))"; exit 1 ;;
     esac
     if [ "$(elapsed)" -ge "$timeout" ]; then
@@ -218,44 +294,80 @@ create() {
   done
 }
 
-start="$(date +%s)"
-cleanup 2>/dev/null
+lost() {
+  printf '%s\n' "storage probe: the check did not finish: its pod was lost ($1); run the command again"
+  exit 2
+}
+
+# check [SIZE]: one claim and one pod; returns 0 when it attached, else sets $cause
+check() {
+  start="$(date +%s)"
+  cleanup 2>/dev/null
+  if [ -n "$class" ]; then
+    claim="$(printf '%s' "$PROBE_CLAIM" | sed "s|@NAME@|$name|g; s|@CLASS@|$class|g")"
+  else
+    claim="$(printf '%s' "$PROBE_CLAIM" | sed "s|@NAME@|$name|g; s|,\"storageClassName\":\"@CLASS@\"||")"
+  fi
+  if [ -n "$1" ]; then
+    claim="$(printf '%s' "$claim" | sed "s|\"storage\":\"[^\"]*\"|\"storage\":\"$1\"|")"
+  fi
+  pod="$(printf '%s' "$PROBE_POD" | sed "s|@NAME@|$name|g; s|@IMAGE@|$PROBE_IMAGE|g; s|\"@PULL@\"|${PROBE_PULL_SECRETS:-[]}|")"
+  create "$claims" "$claim" claim
+  [ -n "$class" ] || default="$(value storageClassName "$body")"
+  uids="$(value uid "$body")"
+  create "$pods" "$pod" pod
+  uid="$(value uid "$body")"
+  if [ -n "$uids" ] && [ -n "$uid" ]; then uids=" $uids $uid "; else uids=""; fi
+  at=""
+  [ -z "$1" ] || [ "$many" = 0 ] || at=" ($1)"
+  phase=Pending
+  while :; do
+    api GET "$pods/$name"
+    [ "$code" != 404 ] || lost deleted
+    phase="$(value phase "$body")"
+    waiting="$(printf '%s\n' "$body" | sed -n 's/.*"waiting": *{"reason": *"\([A-Za-z]*\)".*/\1/p')"
+    case "$phase" in
+      Running|Succeeded)
+        printf '%s\n' "storage probe: $(what) attached on these nodes in $(elapsed)s$at"
+        return 0 ;;
+      Failed)
+        gone="$(printf '%s\n' "$body" | sed -nE 's/.*"reason": *"(Evicted|NodeLost|NodeShutdown|Shutdown|Terminated|Preempting)".*/\1/p')"
+        [ -z "$gone" ] || lost "$gone" ;;
+    esac
+    case "$waiting" in
+      ""|ContainerCreating|PodInitializing) ;;
+      *) printf '%s\n' "storage probe: $(what) attached on these nodes in $(elapsed)s$at (the probe container did not start: $waiting)"
+         return 0 ;;
+    esac
+    api GET "/api/v1/namespaces/$ns/events?fieldSelector=involvedObject.name%3D$name"
+    events="$(ours "$body")"
+    cause="$(final "$events")"
+    [ -z "$cause" ] || break
+    if [ "$phase" = Failed ] || [ "$(elapsed)" -ge "$timeout" ]; then
+      [ "$phase" != Unknown ] || lost "its node does not answer"
+      cause="$(newest "$events")"
+      [ -n "$cause" ] || cause="no warning event: the probe pod stayed ${phase:-Pending} for ${timeout}s"
+      break
+    fi
+    sleep "$poll"
+  done
+  [ -z "$at" ] || cause="$1: $cause"
+  return 1
+}
+
+printf '%s\n' "storage probe: started; when this is the last line, the check did not finish: its pod was lost; run the command again" >&2
 trap 'cleanup 2>/dev/null' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 143' HUP INT TERM
 
-if [ -n "$class" ]; then
-  claim="$(printf '%s' "$PROBE_CLAIM" | sed "s|@NAME@|$name|g; s|@CLASS@|$class|g")"
-else
-  claim="$(printf '%s' "$PROBE_CLAIM" | sed "s|@NAME@|$name|g; s|,\"storageClassName\":\"@CLASS@\"||")"
-fi
-pod="$(printf '%s' "$PROBE_POD" | sed "s|@NAME@|$name|g; s|@IMAGE@|$PROBE_IMAGE|g; s|\"@PULL@\"|${PROBE_PULL_SECRETS:-[]}|")"
-
-create "$claims" "$claim" claim
-[ -n "$class" ] || default="$(value storageClassName "$body")"
-create "$pods" "$pod" pod
-phase=Pending
-while :; do
-  api GET "$pods/$name"
-  phase="$(value phase "$body")"
-  waiting="$(printf '%s\n' "$body" | sed -n 's/.*"waiting": *{"reason": *"\([A-Za-z]*\)".*/\1/p')"
-  case "$phase" in
-    Running|Succeeded)
-      printf '%s\n' "storage probe: $(what) attached on these nodes in $(elapsed)s"
-      exit 0 ;;
-    Failed) break ;;
-  esac
-  case "$waiting" in
-    ""|ContainerCreating|PodInitializing) ;;
-    *) printf '%s\n' "storage probe: $(what) attached on these nodes in $(elapsed)s (the probe container did not start: $waiting)"
-       exit 0 ;;
-  esac
-  [ "$(elapsed)" -lt "$timeout" ] || break
-  sleep "$poll"
+sizes="$(printf '%s' "${PROBE_SIZES:-}" | tr -d '[]" ' | tr ',' ' ')"
+many=0
+case "$sizes" in *" "*) many=1 ;; esac
+passed=1
+for size in ${sizes:-""}; do
+  check "$size" || { passed=0; break; }
 done
+[ "$passed" = 0 ] || exit 0
 
-api GET "/api/v1/namespaces/$ns/events?fieldSelector=involvedObject.name%3D$name"
-cause="$(newest "$body")"
-[ -n "$cause" ] || cause="no warning event: the probe pod stayed ${phase:-Pending} for ${timeout}s"
 classes
 chosen="${class:-$default}"
 others=""
@@ -269,14 +381,16 @@ else
 fi
 printf '%s\n' "$(what) cannot attach on these nodes ($cause): $hint"
 exit 1
-"""
+""".replace("@FINAL@", FINAL_EVENT).replace("@RETRIED@", RETRIED_EVENT)
 
 
 #: 0.97.0: :data:`SCRIPT` with Python's standard library, for an image with
 #: Python and no ``curl`` (:data:`DEFAULT_IMAGE`). Same environment, same
 #: API calls, same output lines; ``PROBE_API`` (a base URL) is for tests.
+#: 0.119.0: ``PROBE_ANSWERS`` (a ConfigMap; empty: none) is where the Jobs of a
+#: release share what they measured.
 PYTHON_SCRIPT = r"""
-import json, os, re, signal, ssl, sys, time, urllib.error, urllib.request
+import hashlib, json, os, re, signal, ssl, sys, time, urllib.error, urllib.request
 
 sa = os.environ.get("SERVICE_ACCOUNT_DIR") or "/var/run/secrets/kubernetes.io/serviceaccount"
 host = os.environ.get("KUBERNETES_SERVICE_HOST") or sys.exit("not in a pod")
@@ -294,7 +408,11 @@ pods = "/api/v1/namespaces/" + ns + "/pods"
 claims = "/api/v1/namespaces/" + ns + "/persistentvolumeclaims"
 context = None if base.startswith("http://") else ssl.create_default_context(cafile=sa + "/ca.crt")
 default = ""
+uids = set()
+found_classes = []
 start = int(time.time())
+FINAL, RETRIED = re.compile("@FINAL@", re.I), re.compile("@RETRIED@", re.I)
+LOST = ("Evicted", "NodeLost", "NodeShutdown", "Shutdown", "Terminated", "Preempting")
 
 
 def say(line):
@@ -307,7 +425,8 @@ def api(method, path, body=None):
     headers = {"Authorization": "Bearer " + token}
     data = None
     if body is not None:
-        headers["Content-Type"] = "application/json"
+        headers["Content-Type"] = (
+            "application/merge-patch+json" if method == "PATCH" else "application/json")
         data = body.encode()
     request = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:
@@ -350,13 +469,34 @@ def newest(events):
     return best
 
 
+def ours(events):
+    # The events of this run's claim and pod: their names are reused.
+    kept = []
+    for item in events.get("items") or ():
+        uid = (item.get("involvedObject") or {}).get("uid")
+        if not uids or not uid or uid in uids:
+            kept.append(item)
+    return {"items": kept}
+
+
+def final(events):
+    # An event that will not get better, as "REASON: MESSAGE".
+    for item in events.get("items") or ():
+        text = one_line(item.get("message"))
+        if (item.get("reason") in ("ProvisioningFailed", "FailedAttachVolume")
+                and FINAL.search(text) and not RETRIED.search(text)):
+            return one_line(item.get("reason")) + ": " + text
+    return ""
+
+
 def classes():
-    global default
+    global default, found_classes
     names = []
     code, found = api("GET", "/apis/storage.k8s.io/v1/storageclasses")
     if not 200 <= code < 300:
         return names
-    for item in found.get("items") or ():
+    found_classes = found.get("items") or []
+    for item in found_classes:
         meta = item.get("metadata") or {}
         if not meta.get("name"):
             continue
@@ -391,7 +531,7 @@ def create(path, body, kind):
             return found
         if code == 0:
             say("storage probe: cannot reach the API server at " + base)
-            sys.exit(1)
+            sys.exit(2)
         if code != 409:
             say("storage probe: the cluster refused the %s (HTTP %d: %s)"
                 % (kind, code, one_line(found.get("message"))))
@@ -403,26 +543,44 @@ def create(path, body, kind):
 
 
 def stop(*_):
-    sys.exit(1)
+    sys.exit(143)
 
 
-def main():
-    global default
+def lost(why):
+    say("storage probe: the check did not finish: its pod was lost (%s); run the command again" % why)
+    sys.exit(2)
+
+
+def measure(size):
+    # One claim of size and one pod: (attached, "in 5s" or the cause).
+    global default, start
+    start = int(time.time())
+    cleanup()
     claim = os.environ["PROBE_CLAIM"].replace("@NAME@", name)
     if klass:
         claim = claim.replace("@CLASS@", klass)
     else:
         claim = claim.replace(',"storageClassName":"@CLASS@"', "")
+    if size:
+        claim = json.loads(claim)
+        claim["spec"]["resources"]["requests"]["storage"] = size
+        claim = json.dumps(claim)
     pod = (os.environ["PROBE_POD"].replace("@NAME@", name)
            .replace("@IMAGE@", os.environ.get("PROBE_IMAGE") or "")
            .replace('"@PULL@"', os.environ.get("PROBE_PULL_SECRETS") or "[]"))
     made = create(claims, claim, "claim")
     if not klass:
         default = str((made.get("spec") or {}).get("storageClassName") or "")
-    create(pods, pod, "pod")
+    both = {(made.get("metadata") or {}).get("uid"),
+            (create(pods, pod, "pod").get("metadata") or {}).get("uid")}
+    uids.clear()
+    if None not in both:
+        uids.update(both)
     phase = "Pending"
     while True:
-        _code, found = api("GET", pods + "/" + name)
+        code, found = api("GET", pods + "/" + name)
+        if code == 404:
+            lost("deleted")
         status = found.get("status") or {}
         phase = str(status.get("phase") or "")
         waiting = ""
@@ -432,30 +590,70 @@ def main():
                 waiting = str(reason)
                 break
         if phase in ("Running", "Succeeded"):
-            say("storage probe: %s attached on these nodes in %ds" % (what(), elapsed()))
-            return 0
-        if phase == "Failed":
-            break
-        if waiting not in ("", "ContainerCreating", "PodInitializing"):
-            say("storage probe: %s attached on these nodes in %ds (the probe container did not start: %s)"
-                % (what(), elapsed(), waiting))
-            return 0
-        if elapsed() >= timeout:
-            break
+            return True, "in %ds" % elapsed()
+        if phase == "Failed" and status.get("reason") in LOST:
+            lost(status["reason"])
+        if phase != "Failed" and waiting not in ("", "ContainerCreating", "PodInitializing"):
+            return True, "in %ds (the probe container did not start: %s)" % (elapsed(), waiting)
+        _code, events = api("GET", "/api/v1/namespaces/" + ns + "/events?fieldSelector=involvedObject.name%3D" + name)
+        events = ours(events)
+        cause = final(events)
+        if cause:
+            return False, cause
+        if phase == "Failed" or elapsed() >= timeout:
+            if phase == "Unknown":
+                lost("its node does not answer")
+            return False, newest(events) or (
+                "no warning event: the probe pod stayed %s for %ds" % (phase or "Pending", timeout))
         time.sleep(poll)
-    _code, events = api("GET", "/api/v1/namespaces/" + ns + "/events?fieldSelector=involvedObject.name%3D" + name)
-    cause = newest(events) or ("no warning event: the probe pod stayed %s for %ds" % (phase or "Pending", timeout))
-    names = classes()
-    chosen = klass or default
-    others = [item for item in names if item != chosen]
-    if others:
-        hint = "set storageClass to one of: " + ", ".join(others)
-    else:
-        hint = "ask the cluster's administrator for a class these nodes can attach"
-    say("%s cannot attach on these nodes (%s): %s" % (what(), cause, hint))
-    return 1
 
 
+def answer(size):
+    # measure(size), or what another Job of this release measured for the same
+    # class, size and placement.
+    shared = os.environ.get("PROBE_ANSWERS") or ""
+    if not shared:
+        return measure(size)
+    spec = json.loads(os.environ["PROBE_POD"]).get("spec") or {}
+    where = {key: spec[key] for key in ("nodeSelector", "tolerations", "affinity") if spec.get(key)}
+    key = hashlib.sha256(json.dumps([klass, size, where], sort_keys=True).encode()).hexdigest()
+    path = "/api/v1/namespaces/" + ns + "/configmaps/" + shared
+    _code, found = api("GET", path)
+    try:
+        ok, text, named_ = json.loads((found.get("data") or {})[key])
+    except (KeyError, TypeError, ValueError):
+        ok, text = measure(size)
+        api("PATCH", path, json.dumps({"data": {key: json.dumps([ok, text, default])}}))
+        return ok, text
+    if not klass:
+        globals()["default"] = named_
+    return ok, text + (", as already checked" if ok else "")
+
+
+def main():
+    sizes = json.loads(os.environ.get("PROBE_SIZES") or "[]") or [""]
+    for size in sizes:
+        ok, text = answer(size)
+        if ok:
+            took, _, rest = text.partition(" (")
+            say("storage probe: %s attached on these nodes %s%s%s" % (
+                what(), took, " (%s)" % size if len(sizes) > 1 else "", " (" + rest if rest else ""))
+            continue
+        cause = "%s: %s" % (size, text) if len(sizes) > 1 else text
+        names = classes()  # sets the default one, when the claim named none
+        others = [item for item in names if item != (klass or default)]
+        if others:
+            hint = "set storageClass to one of: " + ", ".join(others)
+        else:
+            hint = "ask the cluster's administrator for a class these nodes can attach"
+        say("%s cannot attach on these nodes (%s): %s" % (what(), cause, hint))
+        return 1
+    return 0
+
+
+sys.stderr.write("storage probe: started; when this is the last line, the check did not finish: "
+                 "its pod was lost; run the command again\n")
+sys.stderr.flush()
 signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGHUP, stop)
 try:
@@ -464,7 +662,7 @@ try:
 finally:
     cleanup()
 sys.exit(code)
-"""
+""".replace("@FINAL@", FINAL_EVENT).replace("@RETRIED@", RETRIED_EVENT)
 
 
 #: 0.117.0: :data:`PYTHON_SCRIPT` for ``choose=True``: with ``PROBE_CLASS``
@@ -472,7 +670,9 @@ sys.exit(code)
 #: ``PROBE_ADOPT`` (their StatefulSets adopt them by name) with the one that
 #: passed. ``PROBE_SKIP`` names StatefulSets the release does not install,
 #: ``PROBE_SIZE`` (empty: as declared) is the claims' size and ``PROBE_NOTE``
-#: the annotation that holds the answer.
+#: the annotation that holds the answer. 0.119.0: ``PROBE_CLASSES`` (a JSON
+#: list) are the classes to try, in order; empty: the default one, then by
+#: cost where :data:`COST_ORDER` knows it, then by name.
 _CHOOSER = r"""
 def adopted():
     skip = json.loads(os.environ.get("PROBE_SKIP") or "[]")
@@ -511,12 +711,40 @@ def check(candidate):
     try:
         cleanup()
         code = main()
-    except SystemExit:
+    except SystemExit as error:
+        if error.code != 1:  # no answer: the Job runs again
+            for line in lines:
+                told(line)
+            raise
         code = 1
     finally:
         say = told
         cleanup()
     return code == 0, lines[-1] if lines else "the check gave no answer"
+
+
+def cost(item):
+    # Where the class stands from cheap to dear; None: not known.
+    given = {str(key).lower(): str(value).lower()
+             for key, value in (item.get("parameters") or {}).items()}
+    for provisioners, keys, kinds in COST_ORDER:
+        if item.get("provisioner") in provisioners:
+            for key in keys:
+                if given.get(key) in kinds:
+                    return kinds.index(given[key])
+    return None
+
+
+def ordered(names):
+    # (the classes to try, the order in words)
+    wanted = json.loads(os.environ.get("PROBE_CLASSES") or "[]")
+    if wanted:
+        return wanted, "storageProbe.classes"
+    costs = {item["metadata"]["name"]: cost(item) for item in found_classes
+             if (item.get("metadata") or {}).get("name")}
+    rest = sorted((item for item in names if item != default),
+                  key=lambda item: (costs[item] is None, costs[item] or 0, item))
+    return ([default] if default else []) + rest, "the default class, then by cost, then by name"
 
 
 def choose():
@@ -534,13 +762,13 @@ def choose():
         say("storage probe: the claims exist already and are kept as they are")
         return 0
     names = classes()
-    candidates = [default] if default else []
-    candidates += [item for item in names if item != default]
+    candidates, order = ordered(names)
     if kept:
-        candidates = [kept]
+        candidates, order = [kept], "the class of the claims that exist"
     if not candidates:
         cleanup()
         return main()
+    say("storage probe: trying %s (order: %s)" % (", ".join(candidates[:CANDIDATES]), order))
     failed = []
     for candidate in candidates[:CANDIDATES]:
         passed, line = check(candidate)
@@ -566,7 +794,7 @@ sys.exit(code)
 """
 CHOOSE_SCRIPT = (
     PYTHON_SCRIPT.partition("signal.signal(signal.SIGTERM, stop)")[0]
-    + f"CANDIDATES = {CANDIDATES}\n"
+    + f"CANDIDATES = {CANDIDATES}\nCOST_ORDER = {COST_ORDER!r}\n"
     + _CHOOSER
 )
 
@@ -594,9 +822,12 @@ class StorageProbe:
         default): :data:`DEFAULT_IMAGE`, Piceli's controller image, runs
         :data:`PYTHON_SCRIPT`.
     :param timeout_seconds: The default wait for the pod, 10 to 3600.
-    :param size: The probe claim's size (a whole quantity, ``1Gi``).
+    :param size: The probe claim's size (a whole quantity, ``1Gi``). 0.119.0:
+        empty (the default): the sizes of the app's own claims, each distinct
+        one checked (the chart value ``storage.size`` when set).
     :param choose: 0.117.0: when no storage class is set, try the cluster's
-        classes (the default one first, at most :data:`CANDIDATES`), each for
+        classes (0.119.0: the chart value ``storageProbe.classes``, else the
+        default one, then by cost, then by name; at most :data:`CANDIDATES`), each for
         up to ``timeout_seconds``, and create the claims of the app's
         StatefulSets with the first that attaches, before they are installed.
         A claim that exists is kept. Only claim templates are covered, and
@@ -609,13 +840,18 @@ class StorageProbe:
 
     image: str = ""
     timeout_seconds: int = 180
-    size: str = "1Gi"
+    size: str = ""
     choose: bool = False
 
     @property
     def pinned(self) -> str:
         """The image the probe runs: ``image``, else :data:`DEFAULT_IMAGE`."""
         return self.image or DEFAULT_IMAGE
+
+    @property
+    def claim_text(self) -> str:
+        """The test claim in words, for the chart's texts."""
+        return f"a {self.size} claim" if self.size else "a claim of the app's own size"
 
     def command(self, workloads: Sequence[str] = ()) -> list[str]:
         """The Job's command: the ``sh`` script in a given image, the Python
@@ -648,7 +884,9 @@ class StorageProbe:
             raise BundleError(
                 "bundle-invalid", "storage_probe timeout_seconds: 10 to 3600"
             )
-        if not isinstance(self.size, str) or not _SIZE.fullmatch(self.size):
+        if not isinstance(self.size, str) or (
+            self.size and not _SIZE.fullmatch(self.size)
+        ):
             raise BundleError(
                 "bundle-invalid",
                 f"storage_probe size {self.size!r}: a quantity like 1Gi",
@@ -732,6 +970,38 @@ def placements(
         )
         for key, owners in groups.items()
     ]
+
+
+def claim_sizes(
+    objects: Sequence[Mapping[str, Any]], workloads: Sequence[str] = ()
+) -> list[str]:
+    """0.119.0: the distinct sizes of the claims ``workloads`` (empty: every
+    one) mount, templates and claim objects, in order; :data:`FALLBACK_SIZE`
+    when none is known."""
+
+    def size(spec: Any) -> Any:
+        return (((spec or {}).get("resources") or {}).get("requests") or {}).get(
+            "storage"
+        )
+
+    declared = {
+        (item.get("metadata") or {}).get("name"): size(item.get("spec"))
+        for item in objects
+        if item.get("kind") == "PersistentVolumeClaim"
+    }
+    found: list[Any] = []
+    for owner in claim_owners(objects):
+        if workloads and (owner.get("metadata") or {}).get("name") not in workloads:
+            continue
+        for template in (owner.get("spec") or {}).get("volumeClaimTemplates") or ():
+            found.append(size(template.get("spec")))
+        for volume in (_pod(owner) or {}).get("volumes") or ():
+            claim = volume.get("persistentVolumeClaim") or {}
+            found.append(declared.get(claim.get("claimName")))
+    if not claim_owners(objects):
+        found = list(declared.values())
+    known = [item for item in found if isinstance(item, str) and _SIZE.fullmatch(item)]
+    return list(dict.fromkeys(known)) or [FALLBACK_SIZE]
 
 
 def named(script: str, workloads: Sequence[str]) -> str:
@@ -935,6 +1205,12 @@ class Names:
     size: Any = ""
     skip: Any = "[]"
     note: str = CHOICE_ANNOTATION
+    #: 0.119.0: the templated ``PROBE_SIZES`` of each placement (missing: the
+    #: declared sizes), and ``choose``'s ``PROBE_CLASSES``.
+    sizes: tuple[Any, ...] = ()
+    #: The deadline of each Job (missing: ``deadline``).
+    deadlines: tuple[Any, ...] = ()
+    classes: Any = "[]"
 
     def job(self, index: int) -> Any:
         """The Job name of placement ``index``."""
@@ -975,7 +1251,10 @@ def hook_objects(
         "name": names.name,
         "namespace": names.namespace,
     }
-    claim = claim_manifest(bundle, annotation, probe.size)
+    sizes = [
+        [probe.size] if probe.size else claim_sizes(objects, placement.workloads)
+        for placement in where
+    ]
     workloads = len(where) > 1
     chosen: list[list[dict[str, Any]]] = [
         [
@@ -985,11 +1264,28 @@ def hook_objects(
             {"name": "PROBE_SIZE", "value": names.size},
             {"name": "PROBE_SKIP", "value": names.skip},
             {"name": "PROBE_NOTE", "value": names.note},
+            {"name": "PROBE_CLASSES", "value": names.classes},
         ]
         if probe.choose
         else []
         for placement in where
     ]  # fmt: skip
+    # 0.119.0: several Jobs share what they measure through a ConfigMap that
+    # Helm makes anew for each install (the Python script only).
+    shares = workloads and not probe.image
+    for index, extra in enumerate(chosen):
+        value = names.sizes[index] if index < len(names.sizes) else None
+        if value is None:
+            value = json.dumps(sizes[index], separators=(",", ":"))
+        extra.append({"name": "PROBE_SIZES", "value": value})
+        if shares:
+            extra.append({"name": "PROBE_ANSWERS", "value": names.name})
+    answers = {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": meta("ConfigMap", names.name),
+        "data": {},
+    }
     jobs = [
         _job(
             meta,
@@ -997,7 +1293,7 @@ def hook_objects(
             names,
             index,
             placement,
-            as_json(claim),
+            as_json(claim_manifest(bundle, annotation, sizes[index][0])),
             pod_manifest(bundle, annotation, placement.pod),
             placement.workloads if workloads else (),
             _labels(bundle, JOB_COMPONENT),
@@ -1023,6 +1319,18 @@ def hook_objects(
                     "verbs": ["create", "delete", "get"],
                 },
                 {"apiGroups": [""], "resources": ["events"], "verbs": ["list"]},
+                *(
+                    [
+                        {
+                            "apiGroups": [""],
+                            "resources": ["configmaps"],
+                            "resourceNames": [names.name],
+                            "verbs": ["get", "patch"],
+                        }
+                    ]
+                    if shares
+                    else []
+                ),
             ],
         },
         {
@@ -1076,8 +1384,15 @@ def hook_objects(
                 ],
             },
         },
+        *([answers] if shares else []),
         *jobs,
     ]
+
+
+def job_seconds(probe: StorageProbe, sizes: int) -> int:
+    """0.119.0: the longest one Job waits, at the default timeout: every class
+    it may try, at every size."""
+    return probe.timeout_seconds * (CANDIDATES if probe.choose else 1) * sizes
 
 
 def _job(
@@ -1103,8 +1418,23 @@ def _job(
         "kind": "Job",
         "metadata": job_meta,
         "spec": {
-            "activeDeadlineSeconds": names.deadline,
-            "backoffLimit": 0,
+            "activeDeadlineSeconds": names.deadlines[index]
+            if index < len(names.deadlines)
+            else names.deadline,
+            # 0.119.0: exit 1 is an answer; a pod lost without one runs again.
+            "backoffLimit": RETRIES,
+            "podFailurePolicy": {
+                "rules": [
+                    {
+                        "action": "FailJob",
+                        "onExitCodes": {
+                            "containerName": "probe",
+                            "operator": "In",
+                            "values": [1],
+                        },
+                    }
+                ]
+            },
             "template": {
                 "metadata": {"labels": dict(labels)},
                 "spec": {

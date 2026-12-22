@@ -11524,6 +11524,7 @@
    "attrs": [
     "checked",
     "choose",
+    "claim_text",
     "command",
     "image",
     "pinned",
@@ -18789,5 +18790,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.118.0"
+ "version": "0.119.0"
 }

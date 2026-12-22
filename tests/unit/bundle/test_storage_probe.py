@@ -109,7 +109,7 @@ def test_the_values_schema_and_readme_offer_the_probe() -> None:
     readme = chart.files["README.md"].decode()
     assert "- `storageProbe.enabled` (true or false, default true)" in readme
     assert "- `storageProbe.timeoutSeconds` (default 120)" in readme
-    assert chart.public()["storage_probe"] == {"timeout_seconds": 120, "size": "1Gi"}
+    assert chart.public()["storage_probe"] == {"timeout_seconds": 120, "size": ""}
     helpers = chart.files["templates/_helpers.tpl"].decode()
     assert 'define "agent.storageProbe"' in helpers
     assert "trunc 63" in helpers
@@ -125,7 +125,7 @@ def test_the_hooks_run_before_install_only() -> None:
     )
     assert text.count("helm.sh/hook-output-log-policy: hook-failed") == 1
     assert "terminationMessagePolicy: FallbackToLogsOnError" in text
-    assert "backoffLimit: 0" in text
+    assert "backoffLimit: 3" in text and "podFailurePolicy" in text
     assert "($.Values.storageProbe | default dict).enabled" in text
     assert text.rstrip().endswith("{{- end }}")
     for weight in ("'-30'", "'-25'", "'-20'", "'-15'", "'-10'"):
@@ -166,7 +166,10 @@ def test_the_hook_objects_and_the_probe_pod_pass_the_safety_gate() -> None:
         }
     ]
     job = by_kind["Job"]
-    assert job["spec"]["backoffLimit"] == 0
+    # 0.119.0: exit 1 is an answer; a pod lost without one runs again.
+    assert job["spec"]["backoffLimit"] == 3
+    (rule,) = job["spec"]["podFailurePolicy"]["rules"]
+    assert rule["action"] == "FailJob" and rule["onExitCodes"]["values"] == [1]
     assert job["spec"]["activeDeadlineSeconds"] == 180
     container = job["spec"]["template"]["spec"]["containers"][0]
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
@@ -515,6 +518,8 @@ def answer(state, method, path, data, headers):
                 {"name": "probe", "state": {"waiting": {"reason": scenario["waiting"],
                                                         "message": "back-off"}}}
             ]
+        if scenario.get("pod_reason"):
+            status["reason"] = scenario["pod_reason"]
         body = json.dumps({"metadata": {"name": "x"}, "status": status},
                           separators=(",", ":"))
     elif method == "GET" and "/events" in path:
@@ -660,6 +665,7 @@ def _run(
     timeout: str,
     runner: str = "sh",
     workloads: tuple[str, ...] = (),
+    sizes: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
     fake, bin_dir, account = tmp_path / "fake", tmp_path / "bin", tmp_path / "sa"
     for directory in (fake, bin_dir, account):
@@ -682,6 +688,7 @@ def _run(
         "PROBE_CLASS": storage_class,
         "PROBE_TIMEOUT": timeout,
         "PROBE_POLL": "0",
+        "PROBE_SIZES": sizes,
         "PROBE_PULL_SECRETS": '[{"name":"pull-1"}]',
         "PROBE_CLAIM": as_json(claim_manifest("agent", {}, "1Gi")),
         "PROBE_POD": as_json(pod_manifest("agent", {}, None)),
@@ -1125,3 +1132,130 @@ def test_scheduling_refuses_names_that_are_not_workloads(
 def test_scheduling_false_adds_no_values() -> None:
     values = yaml.safe_load(_chart(StorageProbe()).files["values.yaml"])
     assert "nodeSelector" not in values
+
+
+# ------------------------------------------------------------ 0.119.0
+
+
+def test_a_final_event_ends_the_wait_at_once(tmp_path: Path, runner: str) -> None:
+    scenario = {
+        "phases": ["Pending"],
+        "events": _list(
+            "EventList", [_event("FailedAttachVolume", ATTACH, "Warning", last=None)]
+        ),
+        "classes": _list("StorageClassList", [_class("standard")]),
+    }
+    result, calls = _run(
+        tmp_path, scenario, storage_class="standard", timeout="600", runner=runner
+    )
+    assert result.returncode == 1
+    assert f"(FailedAttachVolume: {ATTACH})" in result.stdout
+    assert len([call for call in calls if "/events" in call["path"]]) == 1
+
+
+def test_an_event_the_cluster_tries_again_is_waited_out(
+    tmp_path: Path, runner: str
+) -> None:
+    text = "rpc error: code = DeadlineExceeded desc = quota check timed out"
+    scenario = {
+        "phases": ["Pending", "Pending", "Running"],
+        "events": _list(
+            "EventList", [_event("ProvisioningFailed", text, "Warning", last=None)]
+        ),
+    }
+    result, _calls = _run(
+        tmp_path, scenario, storage_class="standard", timeout="600", runner=runner
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_lost_pod_is_no_answer(tmp_path: Path, runner: str) -> None:
+    scenario = {"phases": ["Failed"], "pod_reason": "Evicted"}
+    result, calls = _run(
+        tmp_path, scenario, storage_class="standard", timeout="600", runner=runner
+    )
+    assert result.returncode == 2
+    assert result.stdout == (
+        "storage probe: the check did not finish: its pod was lost (Evicted); "
+        "run the command again\n"
+    )
+    assert "when this is the last line" in result.stderr
+    _cleaned_up(calls)
+
+
+def test_each_size_is_checked(tmp_path: Path, runner: str) -> None:
+    result, calls = _run(
+        tmp_path, {"phases": ["Running"]}, storage_class="standard", timeout="60",
+        runner=runner, sizes='["4Gi","10Gi"]',
+    )  # fmt: skip
+    assert result.returncode == 0, result.stdout + result.stderr
+    asked = [
+        json.loads(call["data"])["spec"]["resources"]["requests"]["storage"]
+        for call in calls
+        if call["method"] == "POST" and call["path"].endswith("claims")
+    ]
+    assert asked == ["4Gi", "10Gi"]
+    assert "(4Gi)" in result.stdout and "(10Gi)" in result.stdout
+
+
+def test_the_claims_real_size_reaches_the_probe(helm: str, tmp_path: Path) -> None:
+    chart = _chart(StorageProbe())
+    env = _probe_env(_render(helm, tmp_path, chart=chart))
+    declared = json.loads(env["PROBE_SIZES"])
+    assert declared == [size for _name, size in chart.claim_sizes]
+    env = _probe_env(_render(helm, tmp_path, "--set", "storage.size=7Gi"))
+    assert json.loads(env["PROBE_SIZES"]) == ["7Gi"]
+    assert "PROBE_ANSWERS" not in env  # one Job: nothing to share
+
+
+def test_the_jobs_share_their_answers(helm: str, tmp_path: Path) -> None:
+    from piceli.app.render import rendered
+
+    app = App(
+        "pair",
+        pod_defaults=PodDefaults(
+            security=Security.restricted(
+                user=10001, group=10001, read_only_root_filesystem=True
+            )
+        ),
+    )
+    for name in ("queue", "state"):
+        app.stateful_set(
+            name, image=helm_app.AGENT_IMAGE, resources=helm_app.RESOURCES,
+            volumes={f"/var/lib/{name}": ClaimTemplate(name, size="1Gi")},
+            replicas=1, headless=False,
+        )  # fmt: skip
+    bundle = build_bundle(
+        rendered(app.render("pair"), {}),
+        name="pair", version="1.0.0", namespace="pair", generators={},
+    )  # fmt: skip
+    chart = build_helm(
+        bundle,
+        declaration=HelmChart(
+            app, storage_probe=StorageProbe(choose=True), scheduling=["state"]
+        ),
+    )
+    assert "is 2 Jobs" in chart.files["README.md"].decode()
+    out = tmp_path / "pair"
+    write_helm(out, chart)
+    done = subprocess.run(
+        [helm, "template", "agent", str(out), "-n", "edge"],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    docs = [doc for doc in yaml.safe_load_all(done.stdout) if doc]
+    assert [doc["metadata"]["name"] for doc in docs if doc["kind"] == "ConfigMap"] == [
+        NAME
+    ]
+    jobs = [doc for doc in docs if doc["kind"] == "Job"]
+    assert len(jobs) == 2
+    for job in jobs:
+        env = job["spec"]["template"]["spec"]["containers"][0]["env"]
+        assert {"name": "PROBE_ANSWERS", "value": NAME} in env
+    (role,) = [doc for doc in docs if doc["kind"] == "Role"]
+    assert {
+        "apiGroups": [""],
+        "resources": ["configmaps"],
+        "resourceNames": [NAME],
+        "verbs": ["get", "patch"],
+    } in role["rules"]
