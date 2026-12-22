@@ -157,7 +157,7 @@ noted.
   until the environment runs that commit (of any of its sources) and prints
   `state`: `deployed` (exit 0), `failed` with `stage` and `cause`,
   `superseded` (a newer revision replaced it), `stopped`, `stalled` (0.102.0:
-  `cause` `controller-not-live` or `build-host-silent`; `--timeout 0` waits
+  `cause` `controller-not-live`, `build-host-silent` or `api-unreachable`; `--timeout 0` waits
   without a total limit) or `timed-out` (exit 1), or `approval-required` with `plan_hash` (exit 3: ask the owner).
   Controller retries are waited through. Read-only; end an integration
   round with it instead of polling `gitops status` yourself.

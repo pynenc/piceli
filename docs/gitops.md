@@ -125,7 +125,9 @@ off) ends it as `stalled` (exit 1) when nothing can progress: `cause`
 `controller-not-live` when the controller's heartbeat has not moved for `S`
 seconds, or `build-host-silent` when the build host that claimed the build
 sent no lease or progress report for `S` seconds (the JSON `stalled` object
-names the `host` and `silent_seconds`). A build that runs long while the
+names the `host` and `silent_seconds`), or `api-unreachable` when the status
+could not be read for `S` seconds (0.118.0; a refusal such as HTTP 403 ends
+the wait at once). A build that runs long while the
 controller and its host keep reporting never stalls, and neither does one
 still queued for a host.
 

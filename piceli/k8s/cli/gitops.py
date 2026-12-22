@@ -1493,9 +1493,12 @@ def wait(
 ) -> None:
     """Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or
     timed out. Slow is not stuck: with ``--timeout 0`` only a state or a
-    stall (``controller-not-live``, ``build-host-silent``) ends it."""
+    stall (``controller-not-live``, ``build-host-silent``,
+    ``api-unreachable``) ends it."""
     import time
 
+    from piceli.gitops import GitOpsError
+    from piceli.gitops.state import ClusterUnreachable
     from piceli.gitops.wait import (
         COMMIT,
         WAIT_SCHEMA,
@@ -1510,27 +1513,53 @@ def wait(
         reject("gitops-request-invalid", "COMMIT is 7 to 40 lowercase hex characters")
     started = time.monotonic()
     seen, last, state = False, None, None
-    body: dict[str, Any] = {}
+    body: dict[str, Any] = {"env": env, "commit": commit}
     stalled: dict[str, Any] | None = None
     deadline = Stall(stall)
     passed_over = Unnamed()
+    unreadable: tuple[type[BaseException], ...] = (ClusterUnreachable, *_TRANSIENT)
     unread_since: float | None = None
     with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
         while True:
             try:
-                with _guard():
-                    document = channel.read_status()
-            except _TRANSIENT as error:
+                document = channel.read_status()
+                state, body = outcome(
+                    document, env, commit, seen=seen, complete=complete
+                )
+                if state == "approval-required":
+                    # 0.102.0: an approval already sent, not served yet, is
+                    # waited for.
+                    try:
+                        queued = channel.requests()
+                    except ClusterUnreachable:
+                        raise
+                    except Exception:  # no right to list requests
+                        queued = {}
+                    if approval_pending(queued, env, body.get("plan_hash")):
+                        state, body["approval_pending"] = None, True
+                    else:
+                        # 0.118.0: served since the status was read? The
+                        # controller publishes before it removes the request.
+                        document = channel.read_status()
+                        state, body = outcome(
+                            document, env, commit, seen=seen, complete=complete
+                        )
+            except unreadable as error:
                 # 0.48.0: a slow or dropped read of the API is retried until
                 # --timeout, never the end of the wait. 0.102.0: also until
                 # --stall seconds of reads in a row failed.
                 now = time.monotonic()
                 waited = now - started
                 unread_since = now if unread_since is None else unread_since
-                if (timeout and waited >= timeout) or (
-                    stall and now - unread_since >= stall
-                ):
-                    raise
+                state = None
+                if stall and now - unread_since >= stall:
+                    stalled = {
+                        "cause": "api-unreachable",
+                        "silent_seconds": round(now - unread_since, 1),
+                        "host": None,
+                    }
+                if stalled or (timeout and waited >= timeout):
+                    break
                 # 0.114.0: the error's own words, so a slow wait can be explained.
                 said = " ".join(str(error).split())[:160]
                 say(
@@ -1542,17 +1571,10 @@ def wait(
                     min(interval, max(0.0, timeout - waited)) if timeout else interval
                 )
                 continue
+            except GitOpsError as error:
+                reject(error.code, str(error))
             unread_since = None
-            state, body = outcome(document, env, commit, seen=seen, complete=complete)
-            if state == "approval-required":
-                # 0.102.0: an approval already sent, not served yet, is waited for.
-                try:
-                    queued = channel.requests()
-                except Exception:  # no right to list requests
-                    queued = {}
-                if approval_pending(queued, env, body.get("plan_hash")):
-                    state, body["approval_pending"] = None, True
-            elif state is None and passed_over.observe(
+            if state is None and passed_over.observe(
                 document, seen=bool(body.get("seen"))
             ):
                 state, body["cause"] = "superseded", "not-named"

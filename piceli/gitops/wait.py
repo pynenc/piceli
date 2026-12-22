@@ -24,7 +24,7 @@ COMMIT = re.compile(r"[0-9a-f]{7,64}")
 #: Outcomes that end a wait, besides ``timed-out`` and ``stalled``.
 FINAL = ("deployed", "failed", "approval-required", "superseded", "stopped")
 #: ``stalled`` causes (0.102.0): what stopped reporting.
-STALL_CAUSES = ("controller-not-live", "build-host-silent")
+STALL_CAUSES = ("controller-not-live", "build-host-silent", "api-unreachable")
 #: Seconds without progress before a wait is ``stalled`` (``--stall``).
 STALL_SECONDS = 600
 #: Polls in a row that failed to read Git before a wait for a commit the
