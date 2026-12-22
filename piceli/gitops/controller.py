@@ -586,6 +586,9 @@ class Controller:
                     GitOpsError("gitops-request-invalid", "unknown request kind"),
                 )
         if handled:
+            # 0.118.0: publish what the requests changed first, so a wait never
+            # finds an approval neither queued nor in the status.
+            self._publish()
             try:
                 self.channel.remove_requests(handled)
             except GitOpsError as error:

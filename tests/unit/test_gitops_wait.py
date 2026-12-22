@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -502,3 +504,99 @@ def test_the_wait_prints_why_it_is_retrying(tmp_path: Path) -> None:
         "main: retrying, attempt 2, next retry 2026-09-21T14:14:20Z; "
         "cause component-build-failed (stage build): error: out of disk"
     ) in result.stderr
+
+
+# ------------------------------------------------ the API goes away (0.118.0)
+
+
+class _Api:
+    """A client that drops ``drops`` calls, then serves the status ConfigMap."""
+
+    def __init__(self, document: dict[str, Any], drops: int, status: int = 0):
+        self.document, self.drops, self.status = document, drops, status
+
+    def call_api(self, path: str, method: str, **kwargs: Any) -> Any:
+        from kubernetes.client.exceptions import ApiException
+        from urllib3.exceptions import ConnectTimeoutError
+
+        if self.drops:
+            self.drops -= 1
+            if self.status:
+                raise ApiException(status=self.status)
+            raise ConnectTimeoutError("connect timed out")
+        data = {"status.json": json.dumps(self.document)}
+        return SimpleNamespace(data=json.dumps({"data": data}).encode())
+
+
+def _wait_through(
+    monkeypatch: pytest.MonkeyPatch, api: _Api, stall: str
+) -> tuple[int, str]:
+    from piceli.gitops.state import ConfigMapChannel
+
+    @contextmanager
+    def channel(*_args: Any) -> Any:
+        yield ConfigMapChannel(api, "piceli-system")
+
+    clock = [0.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr("piceli.k8s.cli.gitops.open_channel", channel)
+    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    result = CliRunner().invoke(
+        cli,
+        ["gitops", "wait", "main", NEW[:7], "--stall", stall, "--json"],
+    )
+    return result.exit_code, result.stdout
+
+
+def _done() -> dict[str, Any]:
+    return _doc(
+        state="deployed",
+        deployed_commit=NEW,
+        deployed_revision={"infra": "9" * 40, "product": NEW},
+    )
+
+
+@pytest.mark.parametrize("status", [0, 503])
+def test_a_dropped_api_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    code, out = _wait_through(monkeypatch, _Api(_done(), 7, status), "600")
+    assert code == 0, out
+    assert json.loads(out)["state"] == "deployed"
+
+
+def test_an_api_gone_for_the_stall_time_is_stalled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    code, out = _wait_through(monkeypatch, _Api(_done(), 10_000), "60")
+    body = json.loads(out)
+    assert code == 1
+    assert body["state"] == "stalled" and body["cause"] == "api-unreachable"
+    assert body["env"] == "main" and body["stalled"]["silent_seconds"] >= 60
+
+
+def test_a_refusal_ends_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = _Api(_done(), 10_000, 403)
+    code, out = _wait_through(monkeypatch, api, "600")
+    assert code != 0 and "gitops-cluster-failed" in out
+    assert api.drops == 9_999
+
+
+def test_an_approval_served_between_the_reads_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from piceli.gitops.state import DirectoryChannel
+
+    waiting = _doc(state="approval-required", plan_hash=HASH)
+    reads = [waiting, _done()]
+    monkeypatch.setattr(DirectoryChannel, "read_status", lambda self: reads.pop(0))
+    result = CliRunner().invoke(
+        cli,
+        ["gitops", "wait", "main", NEW[:7], "--state-dir", str(tmp_path), "--json"],
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["state"] == "deployed"

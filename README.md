@@ -66,12 +66,11 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.117
+## What's new in 0.118
 
-- **A client chart picks its storage class.** `StorageProbe(choose=True)`
-  tries the cluster's classes and installs with the first that attaches.
-- **Single replicas stay put.** `HelmChart(protect_from_eviction=True)` keeps
-  the cluster autoscaler from evicting a single replica with a disk.
+- **`gitops wait` survives a dropped connection.** It reads again, and ends
+  `stalled` (`api-unreachable`) only after `--stall` seconds without an answer.
+- **No false `approval-required`.** An approval being served is waited for.
 
 ## Web UI
 

@@ -1012,7 +1012,7 @@ class ConfigMapChannel:
                 if attempt + 1 < attempts:
                     time.sleep(0.5 * (attempt + 1))
                     continue
-                raise GitOpsError(
+                raise ClusterUnreachable(
                     "gitops-cluster-failed",
                     f"the API server is unreachable or closed the connection "
                     f"({type(error).__name__})",
@@ -1048,7 +1048,10 @@ class ConfigMapChannel:
                 return None
             if error.status == 409:
                 raise _Conflict() from None
-            raise GitOpsError(
+            # 0.118.0: no answer (0: TLS dropped) or a busy server is not a
+            # refusal; a wait reads again.
+            kind = ClusterUnreachable if error.status in _NO_ANSWER else GitOpsError
+            raise kind(
                 "gitops-cluster-failed",
                 f"the API refused a ConfigMap {method} (HTTP {error.status})",
             ) from None
@@ -1164,6 +1167,16 @@ class ConfigMapChannel:
 
 class _Conflict(Exception):
     pass
+
+
+#: HTTP statuses of an API server that did not answer the question.
+_NO_ANSWER = frozenset({0, 429, 500, 502, 503, 504})
+
+
+class ClusterUnreachable(GitOpsError):
+    """``gitops-cluster-failed`` worth another try (0.118.0): the API server
+    could not be reached, dropped the connection or is busy. A refusal (401,
+    403) stays a plain :class:`GitOpsError`."""
 
 
 def with_heartbeat(status: Mapping[str, Any], at: str) -> dict[str, Any]:

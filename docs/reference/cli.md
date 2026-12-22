@@ -105,7 +105,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops status`](#cli-gitops-status) | Controller health, repository, last poll and every branch's state. | reads | no |
 | [`piceli gitops suspects`](#cli-gitops-suspects) | List the deployed images a build host (or node) built, in every environment. | reads | no |
 | [`piceli gitops sync`](#cli-gitops-sync) | Ask the controller to deploy ENV now at its revision (--component: rebuild one). | writes | no |
-| [`piceli gitops wait`](#cli-gitops-wait) | Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``) ends it. | reads | no |
+| [`piceli gitops wait`](#cli-gitops-wait) | Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``, ``api-unreachable``) ends it. | reads | no |
 | [`piceli heavy run`](#cli-heavy-run) | Run COMMAND once the lock is free; exit with its exit code. | none | no |
 | [`piceli heavy status`](#cli-heavy-status) | Show who holds the lock and the most recent receipts. | none | no |
 | [`piceli help-json`](#cli-help-json) | Print the whole CLI tree (commands, options, contracts) as JSON. | none | no |
@@ -2524,7 +2524,7 @@ Ask the controller to deploy ENV now at its revision (--component: rebuild one).
 (cli-gitops-wait)=
 ### `piceli gitops wait`
 
-Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``) ends it.
+Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``, ``api-unreachable``) ends it.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |

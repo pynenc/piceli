@@ -77,6 +77,19 @@ def test_without_the_argument_the_chart_is_unchanged() -> None:
     assert not any(SAFE.encode() in body for body in chart.files.values())
 
 
+def test_the_value_texts_say_the_probe_picks_the_class() -> None:
+    for probe, said in ((CHOOSE, True), (StorageProbe(), False)):
+        chart = _chart(storage_probe=probe)
+        schema = json.loads(chart.files["values.schema.json"])["properties"]
+        texts = [
+            schema["storageClass"]["description"],
+            schema["storageProbe"]["properties"]["enabled"]["description"],
+        ]
+        assert ["picks a class" in text for text in texts] == [said, said]
+        values = chart.files["values.yaml"].decode()
+        assert ("picks a class" in values) is said
+
+
 def test_choose_refuses_an_own_image() -> None:
     with pytest.raises(BundleError, match="leave image empty"):
         StorageProbe(image=helm_app.AGENT_IMAGE, choose=True).checked()

@@ -4,6 +4,19 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.118.0
+
+- **A dropped connection no longer ends `gitops wait` as rejected.** Since
+  0.101.1 a status read that lost the API server rejected the wait. It now
+  reads again; after `--stall` seconds without an answer it ends `stalled`,
+  `cause: api-unreachable`. A refusal (HTTP 401 or 403) still ends it at once.
+- **`gitops wait` no longer returns `approval-required` while the approval is
+  being served.** The controller publishes the status before it removes the
+  request, and the wait reads the status again. Upgrade the controller too.
+- **The values say the probe picks the class.** With
+  `StorageProbe(choose=True)`, the texts of `storageClass` and
+  `storageProbe.enabled` in `values.yaml` and the schema now say so.
+
 ## Version 0.117.0
 
 A client chart can pick its storage class and keep single replicas where
