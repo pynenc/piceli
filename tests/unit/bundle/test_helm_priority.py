@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,14 @@ BLOCK = (
     "{{- with $.Values.priorityClassName | default "
     f'(ternary {NAMED} "" (default false {CREATE})) }}}}'
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Some charts here add classes to the app: each test imports it anew."""
+    monkeypatch.delitem(
+        sys.modules, "tests.unit.bundle.helm_priority_app", raising=False
+    )
 
 
 @pytest.fixture
