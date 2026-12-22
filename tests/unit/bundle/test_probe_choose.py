@@ -192,7 +192,11 @@ class _Cluster:
 
 
 def _choose(
-    cluster: _Cluster, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, klass: str = ""
+    cluster: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    klass: str = "",
+    **more: str,
 ) -> tuple[int, str]:
     (tmp_path / "token").write_text("t")
     (tmp_path / "namespace").write_text("edge")
@@ -208,6 +212,7 @@ def _choose(
         "PROBE_CLAIM": '{"metadata":{"name":"@NAME@"},"spec":{"storageClassName":"@CLASS@"}}',
         "PROBE_POD": '{"metadata":{"name":"@NAME@"}}',
         "PROBE_ADOPT": json.dumps(adopted_claims({}, [_sts()])),
+        **more,
     }
     for key, value in environment.items():
         monkeypatch.setenv(key, value)
@@ -266,3 +271,145 @@ def test_the_script_is_python() -> None:
     subprocess.run(
         [sys.executable, "-c", f"compile({CHOOSE_SCRIPT!r}, 'x', 'exec')"], check=True
     )
+
+
+# ------------------------------------------------------------ 0.119.0
+
+
+class _Three:
+    """``alpha`` gets a final event, ``beta`` refuses less than 4Gi, ``gamma``
+    attaches. Every claim and pod has its own uid, and events outlive them."""
+
+    def __init__(self) -> None:
+        self.claims: dict[str, Any] = {}
+        self.probed: list[tuple[str, str]] = []
+        self.answers: dict[str, str] = {}
+        self.events: list[dict[str, Any]] = []
+        self.bad = False
+
+    def api(self, method: str, path: str, body: str | None = None) -> Any:
+        name = path.split("?")[0].rsplit("/", 1)[-1]
+        if path.endswith("/storageclasses"):
+            default = {"storageclass.kubernetes.io/is-default-class": "true"}
+            return 200, {
+                "items": [
+                    {"metadata": {"name": "alpha", "annotations": default}},
+                    {"metadata": {"name": "gamma"}},
+                    {"metadata": {"name": "beta"}},
+                ]
+            }
+        if "/configmaps/" in path:
+            if method == "PATCH":
+                self.answers.update(json.loads(body or "{}")["data"])
+            return 200, {"data": dict(self.answers)}
+        if "/events" in path:
+            return 200, {"items": self.events}
+        if "persistentvolumeclaims" in path:
+            if method == "POST":
+                claim = json.loads(body or "{}")
+                if claim["metadata"]["name"] != "agent-storage-probe":
+                    self.claims[claim["metadata"]["name"]] = claim
+                    return 201, claim
+                klass = claim["spec"]["storageClassName"]
+                size = claim["spec"]["resources"]["requests"]["storage"]
+                self.probed.append((klass, size))
+                uid = f"claim-{len(self.probed)}"
+                said = {
+                    "alpha": "code = InvalidArgument desc = unknown disk type",
+                    "beta": "code = OutOfRange desc = the minimum size is 4Gi",
+                }.get(klass, "")
+                if said and not (klass == "beta" and size == "4Gi"):
+                    self.events.append(
+                        {
+                            "type": "Warning",
+                            "reason": "ProvisioningFailed",
+                            "message": said,
+                            "involvedObject": {"uid": uid},
+                        }
+                    )
+                self.bad = bool(said) and not (klass == "beta" and size == "4Gi")
+                return 201, {**claim, "metadata": {"uid": uid}}
+            return (200, self.claims[name]) if name in self.claims else (404, {})
+        if method == "POST":
+            return 201, {"metadata": {"uid": f"pod-{len(self.probed)}"}}
+        return 200, {"status": {"phase": "Pending" if self.bad else "Running"}}
+
+
+SIZED = '{"metadata":{"name":"@NAME@"},"spec":{"resources":{"requests":{"storage":"1Gi"}},"storageClassName":"@CLASS@"}}'
+
+
+def _three(
+    cluster: _Three, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **more: str
+) -> tuple[int, str]:
+    more = {"PROBE_CLAIM": SIZED, "PROBE_TIMEOUT": "600", **more}
+    return _choose(cluster, tmp_path, monkeypatch, **more)
+
+
+def test_final_events_end_a_class_and_the_real_size_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = _Three()
+    code, said = _three(small, tmp_path, monkeypatch, PROBE_SIZES='["1Gi"]')
+    assert code == 0, said
+    assert small.probed == [("alpha", "1Gi"), ("beta", "1Gi"), ("gamma", "1Gi")]
+    assert small.claims["data-db-0"]["spec"]["storageClassName"] == "gamma"
+    note = small.claims["data-db-0"]["metadata"]["annotations"]["storage-class-choice"]
+    # beta's own reason, not the event alpha left under the same name
+    assert "minimum size is 4Gi" in note
+    real = _Three()
+    code, said = _three(real, tmp_path, monkeypatch, PROBE_SIZES='["4Gi"]')
+    assert code == 0, said
+    assert real.claims["data-db-0"]["spec"]["storageClassName"] == "beta"
+
+
+def test_the_named_order_is_obeyed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _Three()
+    code, said = _three(
+        cluster, tmp_path, monkeypatch, PROBE_CLASSES='["gamma","alpha"]'
+    )
+    assert code == 0, said
+    assert [klass for klass, _size in cluster.probed] == ["gamma"]
+    assert "trying gamma, alpha (order: storageProbe.classes)" in said
+
+
+def test_two_placements_alike_are_probed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _Three()
+    more = {"PROBE_ANSWERS": "agent-storage-probe"}
+    assert _three(cluster, tmp_path, monkeypatch, **more)[0] == 0
+    first = list(cluster.probed)
+    cluster.claims.clear()
+    code, said = _three(cluster, tmp_path, monkeypatch, **more)
+    assert code == 0 and "as already checked" in said
+    assert cluster.probed == first
+    cluster.claims.clear()
+    pod = '{"metadata":{"name":"@NAME@"},"spec":{"nodeSelector":{"pool":"x"}}}'
+    assert _three(cluster, tmp_path, monkeypatch, PROBE_POD=pod, **more)[0] == 0
+    assert len(cluster.probed) == 2 * len(first)
+
+
+def test_the_cost_order_is_default_then_cheap_then_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Priced(_Cluster):
+        def api(self, method: str, path: str, body: str | None = None) -> Any:
+            if not path.endswith("/storageclasses"):
+                return super().api(method, path, body)
+            gke = "pd.csi.storage.gke.io"
+            default = {"storageclass.kubernetes.io/is-default-class": "true"}
+            return 200, {
+                "items": [
+                    {"metadata": {"name": "a-other"}, "provisioner": "x.example.org"},
+                    {"metadata": {"name": "b-ssd"}, "provisioner": gke,
+                     "parameters": {"type": "pd-ssd"}},
+                    {"metadata": {"name": "c-plain"}, "provisioner": gke,
+                     "parameters": {"type": "pd-standard"}},
+                    {"metadata": {"name": "z", "annotations": default}},
+                ]
+            }  # fmt: skip
+
+    _code, said = _choose(Priced(bad=set()), tmp_path, monkeypatch)
+    assert "trying z, c-plain, b-ssd, a-other (order: the default class" in said

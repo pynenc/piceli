@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from typer.testing import CliRunner
 
 from piceli import App, PodDefaults
 from piceli.app.resource import PRIORITY_CLASS_LIMIT
+from piceli.bundle.helm import _cluster_name_helper, _Templater
 from piceli.k8s.cli import app as cli
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -34,10 +36,19 @@ WEB = "templates/web_deployment.apps_shop_web.yaml"
 NODE = "templates/node-agent_daemonset.apps_shop_node-agent.yaml"
 CLASS = "templates/shop-high_priorityclass.scheduling.k8s.io_cluster_shop-high.yaml"
 CREATE = "(($.Values.priorityClass | default dict).create)"
+NAMED = '(include "shop.clusterName" (list $.Release.Namespace "shop-high"))'
 BLOCK = (
     "{{- with $.Values.priorityClassName | default "
-    f'(ternary "shop-high" "" (default false {CREATE})) }}}}'
+    f'(ternary {NAMED} "" (default false {CREATE})) }}}}'
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Some charts here add classes to the app: each test imports it anew."""
+    monkeypatch.delitem(
+        sys.modules, "tests.unit.bundle.helm_priority_app", raising=False
+    )
 
 
 @pytest.fixture
@@ -163,7 +174,9 @@ def test_the_default_render_has_no_priority_class_or_priority_name(
     assert schema["priorityClass"]["properties"]["create"]["type"] == "boolean"
     readme = (out / "README.md").read_text()
     assert "`priorityClassName`: the name of an existing PriorityClass" in readme
-    assert "PriorityClass/shop-high" in readme  # a cluster object: uninstall removes it
+    # a cluster object, named per release: uninstall removes it
+    assert "PriorityClass/<namespace>-shop-high" in readme
+    assert f"name: {{{{ {NAMED} | toJson }}}}" in (out / CLASS).read_text()
 
 
 def test_a_chart_without_a_priority_class_renders_as_before(tmp_path: Path) -> None:
@@ -294,11 +307,11 @@ def test_helm_creates_one_class_and_the_workloads_use_it(
     items = _template(helm, _write(tmp_path), "--set", "priorityClass.create=true")
     classes = [item for item in items if item["kind"] == "PriorityClass"]
     assert [(item["metadata"]["name"], item["value"]) for item in classes] == [
-        ("shop-high", 1_000_000)
+        ("shop-shop-high", 1_000_000)
     ]
     assert 0 < classes[0]["value"] < PRIORITY_CLASS_LIMIT
     assert not classes[0].get("globalDefault")
-    assert _classes(items) == {"web": "shop-high", "node-agent": "shop-high"}
+    assert _classes(items) == {"web": "shop-shop-high", "node-agent": "shop-shop-high"}
 
 
 def test_helm_prefers_the_named_class_over_the_created_one(
@@ -312,3 +325,77 @@ def test_helm_prefers_the_named_class_over_the_created_one(
         "web": "system-cluster-critical",
         "node-agent": "system-cluster-critical",
     }
+
+
+# ------------------------------------------------------------ names per release
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [("acme", "acme-shop-high"), ("system", "ns-system-shop-high")],
+)
+def test_helm_names_the_class_from_the_release_namespace(
+    helm: str, tmp_path: Path, namespace: str, name: str
+) -> None:
+    items = _template(
+        helm, _write(tmp_path), "-n", namespace, "--set", "priorityClass.create=true"
+    )
+    classes = [i["metadata"]["name"] for i in items if i["kind"] == "PriorityClass"]
+    assert classes == [name]
+    assert _classes(items) == {"web": name, "node-agent": name}
+
+
+PATCHED = (
+    "priority_class=None, optional={'nodeClass': HelmOptional('x', objects=[high], "
+    "patches=[(node, {'spec': {'template': {'spec': "
+    "{'priorityClassName': 'shop-high'}}}})])}"
+)
+
+
+def test_a_patch_that_adds_the_class_follows_its_name(tmp_path: Path) -> None:
+    out = _write(tmp_path, PATCHED, "patched")
+    assert f"priorityClassName: {{{{ {NAMED} | toJson }}}}" in (out / NODE).read_text()
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_helm_patched_class_is_per_release_or_absent(
+    helm: str, tmp_path: Path, on: bool
+) -> None:
+    out = _write(tmp_path, PATCHED, "patched")
+    items = _template(helm, out, "-n", "beta", "--set", f"nodeClass={str(on).lower()}")
+    classes = [i["metadata"]["name"] for i in items if i["kind"] == "PriorityClass"]
+    assert classes == (["beta-shop-high"] if on else [])
+    assert _classes(items)["node-agent"] == ("beta-shop-high" if on else None)
+
+
+def test_a_long_name_is_cut_with_a_hash(helm: str, tmp_path: Path) -> None:
+    chart = tmp_path / "names"
+    (chart / "templates").mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("apiVersion: v2\nname: names\nversion: 1.0.0\n")
+    (chart / "templates" / "_helpers.tpl").write_text(_cluster_name_helper("shop"))
+    long = "a" * 250
+    (chart / "templates" / "names.yaml").write_text(
+        "".join(
+            f'---\nname: {{{{ include "shop.clusterName" '
+            f'(list .Release.Namespace "{name}") }}}}\n'
+            for name in (long + "-b", long + "-c", "short")
+        )
+    )
+    first, second, short = (item["name"] for item in _template(helm, chart))
+    assert short == "shop-short"
+    assert first != second
+    for name in (first, second):
+        assert len(name) == 253 and name.startswith("shop-aaa")
+
+
+def test_class_references_of_other_kinds_follow_the_name() -> None:
+    per_release = frozenset({("StorageClass", "fast"), ("IngressClass", "edge")})
+    templater = _Templater("shop", "shop", {}, set(), None, per_release=per_release)
+    claim: dict[str, Any] = {"storageClassName": "fast"}
+    templater.storage(claim, "data")
+    ingress = {"ingressClassName": "edge", "other": "kept"}
+    templater.refer(ingress, "ingressClassName", "IngressClass")
+    text = templater.text({"claim": claim, "ingress": ingress})
+    for name in ("fast", "edge"):
+        assert f'(list $.Release.Namespace "{name}")' in text
+    assert templater.reference("StorageClass", "standard") == '"standard"'

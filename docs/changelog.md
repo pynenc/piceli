@@ -4,6 +4,28 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.119.0
+
+- **The storage probe is quicker and checks the real size**
+  ({doc}`client_delivery`). It gives up a class at its first final event
+  instead of waiting for the timeout, asks for a claim of the app's own size
+  (`StorageProbe(size=...)` still fixes one; its default was `1Gi`), and
+  measures the same class, size and placement once per install.
+- **A stated order for `StorageProbe(choose=True)`.** The new value
+  `storageProbe.classes`; without it the default class, then from cheap to
+  dear for Google, AWS and Azure disks, then by name.
+- **A probe pod lost to a node fault is run again**, not read as a "no".
+- The chart's README says how many probe Jobs there are and which
+  `helm install --timeout` covers them.
+- Helm bundle: a cluster-scoped object the app declares whose name cannot hold
+  `:` (PriorityClass, StorageClass, IngressClass, RuntimeClass, admission
+  webhook configurations) is now named `<namespace>-<name>`, and the fields
+  that name it follow, so releases in different namespaces can share a
+  cluster. See [client delivery](client_delivery.md). Upgrading an installed
+  chart replaces its PriorityClass, and its pods roll. A claim's
+  `storageClassName` cannot change in Kubernetes, so a release that declares
+  its own StorageClass needs a reinstall.
+
 ## Version 0.118.0
 
 - **A dropped connection no longer ends `gitops wait` as rejected.** Since

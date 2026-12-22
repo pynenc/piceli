@@ -310,9 +310,25 @@ key read as `true` instead (a default-deny NetworkPolicy, say); an explicit
 `false` still turns it off. 0.80.0 did this for every value; 0.81.0 leaves
 the choice to the chart owner.
 
-Cluster-scoped objects (ClusterRoles and their bindings) belong to the
-release: their names follow the release namespace, and `helm uninstall`
-deletes them. A StatefulSet's claims (its data) stay after uninstall unless
+Cluster-scoped objects belong to the release: their names follow the release
+namespace, and `helm uninstall` deletes only its own. So releases of one chart
+in different namespaces can share a cluster.
+
+Naming rule (0.119.0), for a PriorityClass, StorageClass, IngressClass,
+RuntimeClass or admission webhook configuration the app declares (their names
+cannot hold `:`):
+
+- the name is `<namespace>-<name>`, for example `acme-shop-high`;
+- if that would start with `system-` (reserved by Kubernetes), `ns-` goes in
+  front;
+- above 253 characters it is the first 244, `-` and 8 characters of a hash;
+- `priorityClassName`, `storageClassName`, `ingressClassName` and
+  `runtimeClassName` that name the object follow, also when a `HelmOptional`
+  patch adds them. Other text that holds the name (a ConfigMap, an annotation,
+  a custom resource) is not changed;
+- a `HelmValue` may not target one of those fields (`bundle-invalid`).
+
+A StatefulSet's claims (its data) stay after uninstall unless
 `deleteDataOnUninstall=true`; delete the namespace to remove them.
 
 Name the values with a `HelmChart` beside the pipeline and point `piceli
@@ -569,7 +585,7 @@ chart = HelmChart(
 
 ```sh
 helm install shop ./chart --set priorityClassName=system-node-critical   # an existing class
-helm install shop ./chart --set priorityClass.create=true                # create shop-high
+helm install shop ./chart --set priorityClass.create=true                # create <namespace>-shop-high
 ```
 
 - `priorityClassName` (default empty): the named workloads (`workloads=True`,
@@ -578,8 +594,9 @@ helm install shop ./chart --set priorityClass.create=true                # creat
   `priority_class=`, which stays the fallback.
 - `priorityClass.create` (default false, only with `create=`): installs the
   PriorityClass and the workloads use it. `priorityClassName`, when set too,
-  wins and the new class stays unused. The class is cluster scoped, so
-  `helm uninstall` removes it.
+  wins and the new class stays unused. The class is cluster scoped, named
+  `<namespace>-<name>` (see the naming rule above), so `helm uninstall`
+  removes it.
 - Refused (`bundle-invalid`): a class with a value at or above 1,000,000,000
   (the system classes are above), a class that is the cluster's default
   (`globalDefault: true`), a name that is not a PriorityClass of the app, a
@@ -738,7 +755,7 @@ from piceli import HelmChart, StorageProbe
 
 chart = HelmChart(
     pipeline,
-    storage_probe=StorageProbe(timeout_seconds=180, size="1Gi"),
+    storage_probe=StorageProbe(timeout_seconds=180),
 )
 ```
 
@@ -754,7 +771,7 @@ chart = HelmChart(
   app's images. With `image=` (pinned by digest, like every chart image) the
   Job runs `sh` and `curl` from that image, as `app.cluster_identity` does.
   It creates a claim `<release>-storage-probe`
-  of `size` in `storageClass` (the default class when empty) and a pod that
+  of the app's own claim size in `storageClass` (the default class when empty) and a pod that
   mounts it, on the nodes where the app's claim workload runs (its node
   selector, tolerations and node affinity, and the chart's scheduling
   values when it has them, below). Once the pod runs, it deletes
@@ -762,15 +779,33 @@ chart = HelmChart(
   [safety gate](#the-safety-gate).
 - **Choose the class (0.117.0).** `StorageProbe(choose=True)` picks a
   class when `storageClass` is empty (and the app declares none): it tries
-  the cluster's default class, then the others, at most five, each for up to
-  `storageProbe.timeoutSeconds`, on the claim workload's nodes. With the
+  the cluster's classes in a stated order, at most five, each for up to
+  `storageProbe.timeoutSeconds`, on the claim workload's nodes. The order
+  (0.119.0) is the value `storageProbe.classes` when it names any; else the
+  default class, then from cheap to dear where Piceli knows the disk type
+  (Google, AWS and Azure disks), then by name. The Job prints it. With the
   first that attaches it creates the claims the StatefulSet will adopt
   (`<template>-<statefulset>-<ordinal>`), then the install goes on. Each
   claim's annotation `<domain>/storage-class-choice` says which class it
   chose and why each earlier one failed; read it with `kubectl -n NAMESPACE
   get pvc NAME -o yaml`. A claim that exists is kept. It covers claim
   templates, not plain claims, and needs the default image (no `image=`).
-  Keep `helm install --timeout` above the classes tried times the wait.
+- **Quick and at the real size (0.119.0).** The Job reads the claim's and the
+  pod's events on every poll. A `ProvisioningFailed` or `FailedAttachVolume`
+  that says the class can never work (an invalid argument, an unsupported
+  disk type, a full quota, a minimum size) ends that class at once; one the
+  cluster tries again (a timeout, a rate limit) is waited out. The test claim
+  has the size of the app's claims, `storage.size` when set, and each distinct
+  size is checked; `StorageProbe(size="1Gi")` fixes it instead.
+- **`--timeout`.** Helm counts `--timeout` for each Job, not for all of them.
+  The chart's README says how many Jobs it has, the value to pass and the
+  longest the whole check can take.
+- **A lost pod is not a "no" (0.119.0).** Only an answer the probe printed
+  fails the install. A pod lost before that (a node fault, an eviction) is run
+  again by its Job, up to three times within the same deadline. If none
+  finishes, the last line says `the check did not finish: its pod was lost`:
+  run the command again. A cluster older than Kubernetes 1.26 also repeats a
+  "no".
 - **Several workloads with claims (0.116.0).** Each one is checked where
   it runs, as its user: there is one Job per distinct placement (node
   selector, tolerations, node affinity, user, and whether the scheduling
@@ -778,7 +813,10 @@ chart = HelmChart(
   the next ones are `<release>-storage-probe-2`, `-3`, and so on. Their
   lines name the workloads, for example `storage class "standard" cannot
   attach on the nodes of db (...)`. Workloads that run alike share one
-  Job, and such a chart renders exactly as before.
+  Job. The Jobs keep their answers in a ConfigMap `<release>-storage-probe`
+  that Helm deletes after (0.119.0): the same class, size, node selector,
+  tolerations and affinity are measured once per install. With `image=` each
+  Job measures for itself.
 - **The message.** When the pod does not run within
   `storageProbe.timeoutSeconds`, the Job reads the newest warning event of
   the claim and the pod and fails the install with one line:
@@ -800,7 +838,7 @@ chart = HelmChart(
   `storageProbe.timeoutSeconds` under `helm install --timeout` (5 minutes by
   default). Argo CD maps `pre-install` to a PreSync hook, so it runs the
   probe before every sync; turn it off there once the first sync worked.
-- **Cost.** One 1 GiB disk (`size`) for under a minute, deleted after. With a
+- **Cost.** One disk of the app's claim size for under a minute, deleted after. With a
   class whose reclaim policy is `Retain`, its volume stays; delete it by hand.
 - **Only for an app with a claim** (otherwise `bundle-invalid`), and only in
   the Helm chart: the kustomize bundle has no hook to run it before the app.

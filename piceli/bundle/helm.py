@@ -101,8 +101,16 @@ kustomize base and ``prepare.sh``:
   fail the install (:mod:`piceli.bundle.policy_probe`);
   ``policyProbe.enabled=false`` skips them.
 
-Cluster-scoped objects (ClusterRoles and their bindings) are part of the
-release, so ``helm uninstall`` removes them. The chart is deterministic: the
+- **Cluster-scoped names per release** (0.119.0). A declared PriorityClass,
+  StorageClass, IngressClass, RuntimeClass or admission webhook configuration
+  cannot hold ``:`` in its name, so the chart names it
+  ``<namespace>-<name>`` (``ns-`` in front when that would start with
+  ``system-``; above 253 characters, the first 244 and a hash), and the
+  ``priorityClassName``, ``storageClassName``, ``ingressClassName`` and
+  ``runtimeClassName`` that name it follow.
+
+Cluster-scoped objects (ClusterRoles, their bindings and those above) are part
+of the release, so ``helm uninstall`` removes them. The chart is deterministic: the
 same bundle gives the same files, archive bytes and OCI digest.
 
 Importing this module is side-effect free.
@@ -126,7 +134,7 @@ from piceli.bundle.build import (
 )
 from piceli.bundle.naming import Naming
 from piceli.bundle.policy_probe import PolicyProbe
-from piceli.bundle.probe import StorageProbe
+from piceli.bundle.probe import CANDIDATES, StorageProbe
 
 #: Top-level values every chart may have; a setting, input or toggle cannot
 #: take these names.
@@ -153,6 +161,44 @@ _KEY = re.compile(r"^(?P<indent> *)'?~~piceli_helm_(?P<site>\d+)'?: null$", re.M
 _TOKEN = re.compile(r"\{\{|\}\}|\{(?:secret:)?([a-z][a-z0-9_.-]{0,190})\}")
 #: 0.117.0: ``"false"``: the cluster autoscaler does not scale the node away.
 SAFE_TO_EVICT = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+#: 0.119.0: cluster-scoped kinds whose name cannot hold ":" (a DNS name), so
+#: the chart names them per release (see :func:`_per_release`).
+_PER_RELEASE_KINDS = frozenset(
+    {
+        "PriorityClass",
+        "StorageClass",
+        "IngressClass",
+        "RuntimeClass",
+        "MutatingWebhookConfiguration",
+        "ValidatingWebhookConfiguration",
+    }
+)
+
+
+def _per_release(items: Sequence[BundleObject]) -> frozenset[tuple[str, str]]:
+    """0.119.0: ``(kind, declared name)`` of the objects named per release."""
+    return frozenset(
+        (item.kind, item.name)
+        for item in items
+        if item.cluster and item.kind in _PER_RELEASE_KINDS
+    )
+
+
+def _cluster_name_helper(chart: str) -> str:
+    """0.119.0: (list NAMESPACE NAME) -> the name of a cluster-scoped object of
+    this release: ``<namespace>-<name>``, never starting with ``system-``, at
+    most 253 characters."""
+    return (
+        f'{{{{- define "{chart}.clusterName" -}}}}\n'
+        '{{- $n := printf "%s-%s" (index . 0) (index . 1) -}}\n'
+        '{{- if hasPrefix "system-" $n -}}{{- $n = printf "ns-%s" $n -}}{{- end -}}\n'
+        "{{- if gt (len $n) 253 -}}\n"
+        '{{- $n = printf "%s-%s" (trimAll "-." (trunc 244 $n)) '
+        "(trunc 8 (sha256sum $n)) -}}\n"
+        "{{- end -}}\n"
+        "{{- $n -}}\n"
+        "{{- end -}}\n"
+    )
 
 
 def _protected(bundle: Bundle) -> frozenset[str]:
@@ -996,8 +1042,13 @@ class _Templater:
         priority: bool | frozenset[str] = False,
         priority_created: str | None = None,
         protected: frozenset[str] = frozenset(),
+        per_release: frozenset[tuple[str, str]] = frozenset(),
     ) -> None:
         self.name = name
+        #: 0.119.0: ``(kind, declared name)`` named from the release.
+        self.per_release = per_release
+        #: 0.119.0: the sites that refer to one of them (no value may set one).
+        self.reference_sites: set[str] = set()
         #: 0.117.0: the StatefulSets the cluster autoscaler must not evict.
         self.protected = protected
         #: 0.97.0: workloads read nodeSelector, tolerations and affinity;
@@ -1075,8 +1126,15 @@ class _Templater:
         namespace_key = self.naming.key(NAMESPACE_ANNOTATION)
         if annotations.get(namespace_key) == self.namespace:
             annotations[namespace_key] = self.namespace_site()
+        #: 0.119.0: values aim at the declared name, not the chart's.
+        declared_name = str(metadata.get("name"))
         if item.cluster:
-            metadata["name"] = self.cluster_name(str(metadata.get("name")))
+            if (kind, declared_name) in self.per_release:
+                metadata["name"] = self.scalar(
+                    f"{{{{ {self.reference(kind, declared_name)} | toJson }}}}"
+                )
+            else:
+                metadata["name"] = self.cluster_name(declared_name)
         if kind in {"ClusterRoleBinding", "RoleBinding"}:
             role = manifest.get("roleRef") or {}
             if role.get("kind") == "ClusterRole" and isinstance(role.get("name"), str):
@@ -1098,8 +1156,27 @@ class _Templater:
         pod_path = _POD_PATHS.get(kind)
         if pod_path is not None:
             self.workload(manifest, pod_path)
-        self.place_values(f"{kind}/{metadata.get('name')}", manifest)
+        if kind == "Ingress":
+            self.refer(manifest.get("spec") or {}, "ingressClassName", "IngressClass")
+        key_name = declared_name if item.cluster else metadata.get("name")
+        self.place_values(f"{kind}/{key_name}", manifest)
         return self.escape(manifest)
+
+    def reference(self, kind: str, name: str) -> str:
+        """0.119.0: the template expression of the ``kind`` called ``name``:
+        this release's own name when the chart names it, else ``name``."""
+        if (kind, name) not in self.per_release:
+            return _literal(name)
+        helper = _literal(f"{self.name}.clusterName")
+        return f"(include {helper} (list $.Release.Namespace {_literal(name)}))"
+
+    def refer(self, mapping: dict[str, Any], key: str, kind: str) -> None:
+        """0.119.0: ``mapping[key]`` follows the name of the ``kind`` it names."""
+        name = mapping.get(key)
+        if isinstance(name, str) and (kind, name) in self.per_release:
+            site = self.scalar(f"{{{{ {self.reference(kind, name)} | toJson }}}}")
+            self.reference_sites.add(site)
+            mapping[key] = site
 
     def place_values(self, key: str, manifest: dict[str, Any]) -> None:
         """Each :class:`HelmValue` aimed at ``key``, at its pointer."""
@@ -1107,6 +1184,14 @@ class _Templater:
             try:
                 parent = _walk(manifest, parts[:-1])
                 last = parts[-1]
+                if isinstance(parent, dict):
+                    current = parent.get(last)
+                    if isinstance(current, str) and current in self.reference_sites:
+                        raise BundleError(
+                            "bundle-invalid",
+                            f"value {value}: /{'/'.join(parts)} of {key} names a "
+                            "cluster-scoped object the chart names per release",
+                        )
                 if isinstance(parent, list):
                     index = int(last)
                     if not 0 <= index < len(parent):
@@ -1116,6 +1201,8 @@ class _Templater:
                     parent[last] = self.placed_value(value, parent[last])
                 else:
                     raise KeyError(last)
+            except BundleError:
+                raise
             except (KeyError, IndexError, TypeError, ValueError):
                 raise BundleError(
                     "bundle-invalid",
@@ -1158,7 +1245,8 @@ class _Templater:
         fallback = spec.get("storageClassName") or self.storage_class
         expression = "$.Values.storageClass"
         if fallback:
-            expression = f"({expression} | default {_literal(fallback)})"
+            default = self.reference("StorageClass", str(fallback))
+            expression = f"({expression} | default {default})"
         self.optional(spec, "storageClassName", expression)
         requests = (spec.get("resources") or {}).get("requests")
         if isinstance(requests, dict) and isinstance(requests.get("storage"), str):
@@ -1211,6 +1299,8 @@ class _Templater:
             self.schedule(pod)
         if self.prioritizes(manifest):
             self.prioritize(pod)
+        self.refer(pod, "priorityClassName", "PriorityClass")
+        self.refer(pod, "runtimeClassName", "RuntimeClass")
         if manifest.get("kind") == "StatefulSet" and owner in self.protected:
             self.protect(manifest, owner)
         if "imagePullSecrets" not in pod:
@@ -1337,11 +1427,12 @@ class _Templater:
         ``priorityClassName`` when set, else the class ``priorityClass.create``
         installs when true, else the pod's own (none: the key is left out)."""
         own = pod.get("priorityClassName")
-        fallback = _literal(own if isinstance(own, str) else "")
+        fallback = self.reference("PriorityClass", own if isinstance(own, str) else "")
         if self.priority_created is not None:
             created = _flag("priorityClass.create", False)
             fallback = (
-                f"(ternary {_literal(self.priority_created)} {fallback} "
+                f"(ternary {self.reference('PriorityClass', self.priority_created)} "
+                f"{fallback} "
                 f"(default false {created}))"
             )
         self.optional(
@@ -1855,6 +1946,8 @@ class HelmBundle:
     naming: Naming = field(default_factory=Naming)
     #: 0.94.0: the storage probe the chart runs before install, if any.
     storage_probe: StorageProbe | None = None
+    #: 0.119.0: the longest wait of each of the probe's Jobs, in seconds.
+    probe_waits: tuple[int, ...] = ()
     #: 0.95.0: (the ``if`` test, the line) of each optional value's note.
     notes: tuple[tuple[str, str], ...] = ()
     #: 0.97.0: the chart has the values nodeSelector, tolerations, affinity.
@@ -2301,7 +2394,7 @@ def build_helm(
                 "chart already names",
             )
         made = HelmOptional(
-            f"Install the PriorityClass {priority.created_name} "
+            f"Install the PriorityClass <namespace>-{priority.created_name} "
             f"(value {priority.created_value}) and use it for "
             f"{_pods_of(priority.workloads)}",
             objects=[priority.created],
@@ -2417,6 +2510,9 @@ def build_helm(
         for number, (key, pointer) in enumerate(targets):
             values_at.setdefault(key, []).append((pointer, name, number))
     by_key = {f"{item.kind}/{item.name}": item for item in bundle.objects}
+    per_release = _per_release(
+        [*bundle.objects, *(item for v in variants.values() for item in v.objects)]
+    )
     templater = _Templater(
         bundle.name, bundle.namespace, reverse, required, bundle.storage_class,
         naming=naming,
@@ -2431,6 +2527,7 @@ def build_helm(
         else (True if priority.workloads is None else priority.workloads),
         priority_created=priority.created_name if priority and priority.created else None,
         protected=protected,
+        per_release=per_release,
         value_defaults={
             name: _value_default(item, targets, by_key)
             for name, (_parts, item, targets) in placed_values.items()
@@ -2935,7 +3032,7 @@ def build_helm(
                 "enabled": {
                     "type": "boolean",
                     "description": "Before install, check that storageClass "
-                    f"attaches on the cluster's nodes (a {probe.size} claim, "
+                    f"attaches on the cluster's nodes ({probe.claim_text}, "
                     "deleted after)" + (f"; {_CHOOSES}" if chooses else ""),
                 },
                 "timeoutSeconds": {
@@ -2949,13 +3046,25 @@ def build_helm(
         }
         comments.append(
             "# storageProbe.enabled: before install, check that storageClass "
-            f"attaches on these nodes (a {probe.size} claim, deleted after)"
+            f"attaches on these nodes ({probe.claim_text}, deleted after)"
             + (f"; {_CHOOSES}" if chooses else "")
         )
         comments.append(
             "# storageProbe.timeoutSeconds: how long the probe waits (under "
             "helm's --timeout)"
         )
+        if probe.choose:
+            # 0.119.0: the classes to try, in order.
+            values["storageProbe"]["classes"] = []
+            schema["storageProbe"]["properties"]["classes"] = {
+                "type": "array",
+                "maxItems": CANDIDATES,
+                "items": {"type": "string", "minLength": 1},
+                "description": f"With storageClass empty: {_ORDER}",
+            }
+            comments.append(
+                f"# storageProbe.classes: with storageClass empty, {_ORDER}"
+            )
     if policy is not None:
         values["policyProbe"] = {
             "enabled": True,
@@ -3016,6 +3125,8 @@ def build_helm(
         + "\n"
     ).encode()
     files["templates/_helpers.tpl"] = _helpers(bundle.name).encode()
+    if per_release:
+        files["templates/_helpers.tpl"] += _cluster_name_helper(bundle.name).encode()
     if probe is not None:
         # 0.94.0: the name of the probe's claim, pod and namespaced objects.
         files["templates/_helpers.tpl"] += (
@@ -3069,6 +3180,7 @@ def build_helm(
         retired=retired,
         naming=naming,
         storage_probe=probe,
+        probe_waits=_probe_waits(bundle, probe, templater),
         protected=tuple(sorted(protected)),
         policy_probe=policy,
         notes=notes,
@@ -3321,6 +3433,12 @@ def _probe_pod(
 #: 0.118.0: what a ``choose`` probe adds to the texts of the values.
 _CHOSEN = "for claim templates the storage probe picks a class that attaches"
 _CHOOSES = "with storageClass empty it picks a class for the claim templates"
+#: 0.119.0: the order a ``choose`` probe tries the classes in, in words.
+_ORDER = (
+    "the storage classes to try, in this order (at most 5); empty: the "
+    "cluster's default class, then from cheap to dear where the disk type is "
+    "known (Google, AWS and Azure disks), then by name"
+)
 
 
 def _chooses(bundle: Bundle, probe: StorageProbe | None) -> bool:
@@ -3334,6 +3452,23 @@ def _chooses(bundle: Bundle, probe: StorageProbe | None) -> bool:
     return not (claim.get("storageClassName") or bundle.storage_class)
 
 
+def _probe_waits(
+    bundle: Bundle, probe: StorageProbe | None, templater: _Templater
+) -> tuple[int, ...]:
+    """0.119.0: the longest wait of each Job of the probe, in seconds."""
+    from piceli.bundle.probe import claim_sizes, job_seconds, placements
+
+    if probe is None:
+        return ()
+    manifests = [item.manifest for item in bundle.objects]
+    return tuple(
+        job_seconds(
+            probe, 1 if probe.size else len(claim_sizes(manifests, item.workloads))
+        )
+        for item in placements(manifests, templater.schedules)
+    )
+
+
 def _probe_template(
     bundle: Bundle,
     probe: StorageProbe,
@@ -3345,7 +3480,6 @@ def _probe_template(
     0.117.0: ``gates``: the test under which each optional StatefulSet renders,
     so ``choose`` creates no claims for one left out."""
     from piceli.bundle.probe import (
-        CANDIDATES,
         CHOICE_ANNOTATION,
         Names,
         first_claim,
@@ -3355,7 +3489,9 @@ def _probe_template(
     manifests = [item.manifest for item in bundle.objects]
     claim = first_claim(manifests) or {}
     fallback = claim.get("storageClassName") or bundle.storage_class
-    storage_class = "$.Values.storageClass | default " + _literal(fallback or "")
+    storage_class = "$.Values.storageClass | default " + templater.reference(
+        "StorageClass", str(fallback or "")
+    )
     timeout = (
         f"({_value('storageProbe.timeoutSeconds')} | default "
         f"{int(probe.timeout_seconds)} | int)"
@@ -3402,7 +3538,7 @@ def _probe_template(
             ),
             note=bundle.naming.key(CHOICE_ANNOTATION),
         )
-    from piceli.bundle.probe import placements
+    from piceli.bundle.probe import claim_sizes, placements
 
     # 0.116.0: one Job per distinct scheduling and user among the claim
     # workloads; after the first, its name numbered (within 63 characters).
@@ -3420,6 +3556,34 @@ def _probe_template(
             templater.scalar(f'{{{{ printf "%s-{n}" {include} | toJson }}}}')
             for n in range(2, len(where) + 1)
         ),
+    )
+    # 0.119.0: the claims' real sizes, and a deadline that covers each one.
+    chosen_size = f'({_value("storage.size")} | default "")'
+    declared_sizes = [
+        [probe.size] if probe.size else claim_sizes(manifests, placement.workloads)
+        for placement in where
+    ]
+    tries = CANDIDATES if probe.choose else 1
+    names = replace(
+        names,
+        sizes=tuple(
+            None
+            if probe.size
+            else templater.scalar(
+                f"{{{{ if {chosen_size} }}}}{{{{ list {chosen_size} | toJson | toJson }}}}"
+                f"{{{{ else }}}}{{{{ {_literal(json.dumps(sizes))} | toJson }}}}{{{{ end }}}}"
+            )
+            for sizes in declared_sizes
+        ),
+        deadlines=tuple(
+            templater.scalar(f"{{{{ add (mul {timeout} {tries * len(sizes)}) 60 }}}}")
+            for sizes in declared_sizes
+        ),
+        classes=templater.scalar(
+            f"{{{{ {_value('storageProbe.classes')} | default list | toJson | toJson }}}}"
+        )
+        if probe.choose
+        else "[]",
     )
     documents = []
     jobs = iter(where)
@@ -3513,6 +3677,17 @@ def _helpers(name: str) -> str:
         "{{- div (mul $n (get $m $u) (index . 1)) 100 -}}\n"
         "{{- end -}}\n"
     )
+
+
+def _shown(chart: HelmBundle) -> list[str]:
+    """The cluster-scoped objects as the README names them."""
+    result = []
+    for key in chart.cluster_objects:
+        kind, _sep, name = key.partition("/")
+        if kind in _PER_RELEASE_KINDS:
+            name = f"<namespace>-{name}"
+        result.append(f"{kind}/{name}")
+    return result
 
 
 def _install_command(chart: HelmBundle, source: str = "<chart>") -> str:
@@ -3644,7 +3819,7 @@ def _readme(
         "",
         "Uninstall removes every object of the chart, the cluster-scoped ones "
         "included"
-        + (f" ({', '.join(chart.cluster_objects)})" if chart.cluster_objects else "")
+        + (f" ({', '.join(_shown(chart))})" if chart.cluster_objects else "")
         + ", and the Secrets it generated.",
     ]
     if chart.claims:
@@ -3762,7 +3937,7 @@ def _readme(
     if probe is not None:
         lines += [
             "- `storageProbe.enabled` (true or false, default true): before "
-            f"install, a {probe.size} claim in `storageClass` and a pod mounting "
+            f"install, {probe.claim_text} in `storageClass` and a pod mounting "
             "it check that the class attaches on these nodes; both are deleted "
             "after",
             "- `storageProbe.timeoutSeconds` (default "
@@ -3772,11 +3947,19 @@ def _readme(
     if probe is not None and probe.choose:
         lines.append(
             "- With `storageClass` empty, the storage probe tries the cluster's "
-            "classes (the default first) and creates the data claims with the "
-            "first that attaches. Each claim's annotation "
-            "`storage-class-choice` says which and why the others failed. Keep "
-            "`helm install --timeout` above the classes tried times "
-            "`storageProbe.timeoutSeconds`"
+            "classes and creates the data claims with the first that attaches. "
+            "Each claim's annotation `storage-class-choice` says which and why "
+            "the others failed"
+        )
+        lines.append(f"- `storageProbe.classes`: with `storageClass` empty, {_ORDER}")
+    if probe is not None and chart.probe_waits:
+        waits = chart.probe_waits
+        jobs = "1 Job" if len(waits) == 1 else f"{len(waits)} Jobs, one after another"
+        lines.append(
+            f"- The storage probe is {jobs}. `helm install --timeout` counts for "
+            f"each Job: set it above {max(waits) + 60}s to cover the slowest case. "
+            f"The whole check then takes at most {sum(waits) + 60 * len(waits)}s; "
+            "a class the cluster refuses for good is given up at once"
         )
     if chart.protected:
         lines.append(

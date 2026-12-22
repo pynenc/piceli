@@ -66,11 +66,13 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.118
+## What's new in 0.119
 
-- **`gitops wait` survives a dropped connection.** It reads again, and ends
-  `stalled` (`api-unreachable`) only after `--stall` seconds without an answer.
-- **No false `approval-required`.** An approval being served is waited for.
+- **A quicker storage check.** A client chart's storage probe gives up a class
+  at its first final event, checks the app's real claim size, measures each
+  case once and tries classes in a stated order.
+- **Two releases can share a cluster.** A chart names its PriorityClass, and
+  other cluster-scoped objects, `<namespace>-<name>`.
 
 ## Web UI
 
