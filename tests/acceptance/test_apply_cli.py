@@ -602,3 +602,51 @@ def test_a_field_name_cannot_rewrite_the_plan(shop):
     assert code == 0, shop.output
     assert "\x1b" not in shop.output
     assert "\nplan hash: x" not in shop.output
+
+
+def test_two_objects_of_one_kind_and_name_show_their_own_changes(capsys):
+    from types import SimpleNamespace
+
+    from piceli.k8s.cli.release import _describe_plan
+
+    actions, diffs = [], []
+    for version in ("example.org/v1", "example.com/v1"):
+        # Stored plans come back with their fields in another order.
+        actions.append(
+            {"resource": {"name": "a", "kind": "Shop", "api_version": version}}
+        )
+        diffs.append(
+            {
+                "resource": {"api_version": version, "kind": "Shop", "name": "a"},
+                "changes": [
+                    {"path": f"/{version[:11]}", "op": "add", "before": 0, "after": 1}
+                ],
+                "not_compared": [],
+            }
+        )
+    shown = {"operation": "apply", "kind": "Shop", "name": "a"}
+    report = {
+        "actions": [shown, shown],
+        "diffs": diffs,
+        "drift": [],
+        "adopt_not_needed": [],
+        "authorized": {},
+    }
+    _describe_plan(
+        SimpleNamespace(
+            to_dict=lambda: report,
+            plan={"actions": actions},
+            counts={"apply": 2},
+            release="shop",
+            mode="create",
+            intent="apply",
+            secret_adoptions=[],
+            secrets={},
+            plan_hash="0" * 64,
+            expires_at="soon",
+        ),
+        "spec",
+        "apply",
+    )
+    text = capsys.readouterr().err
+    assert text.index("/example.org") < text.index("/example.com")

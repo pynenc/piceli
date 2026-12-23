@@ -311,6 +311,10 @@ def _diff_index(report: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]
     }
 
 
+def _object_key(resource: dict[str, Any]) -> tuple[str, str, str]:
+    return resource["api_version"], resource["kind"], resource["name"]
+
+
 def _describe_plan(
     result: Any,
     spec: str,
@@ -323,7 +327,7 @@ def _describe_plan(
     counts = ", ".join(f"{n} {op}" for op, n in result.counts.items()) or "no actions"
     _say(f"release {result.release} ({result.mode}, {result.intent}): {counts}")
     report = result.to_dict()
-    diffs = {tuple(item["resource"].values()): item for item in report["diffs"]}
+    diffs = {_object_key(item["resource"]): item for item in report["diffs"]}
     for action, planned in zip(report["actions"], result.plan["actions"], strict=True):
         if action["operation"] != "no-op":
             _say(
@@ -332,9 +336,7 @@ def _describe_plan(
                 + _write_note(action)
                 + ("  [cluster-scoped]" if action.get("cluster_scoped") else "")
             )
-            _say_changes(
-                diffs.get(tuple(planned["resource"].values())), MAX_CHANGE_LINES
-            )
+            _say_changes(diffs.get(_object_key(planned["resource"])), MAX_CHANGE_LINES)
     for item in report.get("versioned_secrets", ()):
         if item["operation"] == "create":
             _say(f"  secret {item['secret']} → {item['name']} ({item['why']})")
