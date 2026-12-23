@@ -92,7 +92,6 @@ class AgentLoop:
                     f"an agent cannot take over an existing Secret ({entry}); a "
                     "person does that with `piceli apply --adopt`",
                 )
-        _as_applied(found, namespace)
         updated = {entry.removeprefix("Secret/") for entry in update_secret}
         _check_input(found, updated)
         options = {
@@ -466,32 +465,6 @@ class AgentLoop:
                     approval=approval,
                 )
         return _answer(outcome, approval)
-
-
-def _as_applied(found: Manifests, namespace: str) -> None:
-    """Take out of the agent's objects what a write never holds (exported
-    manifests have it), and put in what Piceli adds: the person reads these."""
-    from piceli.k8s.ops.discovery import (
-        RELEASE_CLUSTER_KINDS,
-        RELEASE_NAMESPACE_ANNOTATION,
-    )
-    from piceli.k8s.ops.plan import _EXECUTION_ANNOTATIONS, _RUNTIME_METADATA
-
-    for item in found.objects:
-        item.pop("status", None)
-        metadata = item["metadata"]
-        for key in _RUNTIME_METADATA:
-            metadata.pop(key, None)
-        annotations = {
-            key: value
-            for key, value in (metadata.get("annotations") or {}).items()
-            if key not in _EXECUTION_ANNOTATIONS
-        }
-        if (item["apiVersion"], item["kind"]) in RELEASE_CLUSTER_KINDS:
-            annotations.setdefault(RELEASE_NAMESPACE_ANNOTATION, namespace)
-        metadata.pop("annotations", None)
-        if annotations:
-            metadata["annotations"] = annotations
 
 
 def _check_input(found: Manifests, updated: set[str]) -> None:

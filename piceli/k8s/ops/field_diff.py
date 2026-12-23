@@ -124,6 +124,7 @@ def field_changes(
     after: Mapping[str, Any],
     *,
     private_pointers: tuple[str, ...] = (),
+    sent: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """JSON-patch style changes from ``before`` to ``after``, redacted.
 
@@ -135,6 +136,10 @@ def field_changes(
     masked_after = _masked(after, private_pointers)
     public_before = shown_manifest(masked_before)
     public_after = shown_manifest(masked_after)
+    if sent is not None:
+        # A value the agent sent in the open is shown, also where the rest of the
+        # live object makes it look private (and so it always is a change).
+        public_after = _opened(public_after, shown_manifest(sent))
     raw: list[dict[str, Any]] = []
     _walk(masked_before, masked_after, (public_before, public_after), "", raw)
     changes = []
@@ -153,6 +158,17 @@ def field_changes(
             }
         )
     return changes
+
+
+def _opened(shown: Any, sent: Any) -> Any:
+    if isinstance(shown, dict) and isinstance(sent, dict):
+        return {
+            key: _opened(item, sent[key]) if key in sent else item
+            for key, item in shown.items()
+        }
+    if isinstance(shown, list) and isinstance(sent, list) and len(shown) == len(sent):
+        return [_opened(*pair) for pair in zip(shown, sent, strict=True)]
+    return sent if shown == REDACTED and not isinstance(sent, dict | list) else shown
 
 
 def _masked(manifest: Mapping[str, Any], pointers: tuple[str, ...]) -> dict[str, Any]:
@@ -229,9 +245,18 @@ def _taken_away(
             yield from _taken_away(child, live[name], desired[name], path)
         elif isinstance(live[name], Mapping) and isinstance(desired[name], Mapping):
             # An atomic map (a selector): owned, and so written, as a whole.
-            for key in live[name]:
-                if key not in desired[name]:
-                    yield f"{path}/{_escape(str(key))}"
+            yield from _missing(live[name], desired[name], path)
+
+
+def _missing(live: Any, desired: Any, pointer: str) -> Iterator[str]:
+    """Every key of ``live``, at any depth of its maps, that ``desired`` lacks."""
+    if isinstance(live, Mapping) and isinstance(desired, Mapping):
+        for key, item in live.items():
+            path = f"{pointer}/{_escape(str(key))}"
+            if key in desired:
+                yield from _missing(item, desired[key], path)
+            else:
+                yield path
 
 
 def _label(intent: ResourceIntent) -> str:
@@ -239,12 +264,12 @@ def _label(intent: ResourceIntent) -> str:
 
 
 def action_diff(
-    action: PlanAction, snapshot: ObservedSnapshot, *, text: bool = True
+    action: PlanAction, snapshot: ObservedSnapshot, *, agent: bool = False
 ) -> dict[str, Any] | None:
     """The field diff of one action, or ``None`` when it changes nothing.
 
-    Without ``text``, ``unified`` is empty: it takes far longer than the rest
-    for a large object."""
+    For an ``agent`` (see :func:`field_changes`), ``unified`` is empty: it takes
+    far longer than the rest for a large object."""
     if action.operation not in DIFFED_OPERATIONS:
         return None
     current = next(
@@ -293,25 +318,30 @@ def action_diff(
         "resource": action.resource.ref.__dict__,
         "operation": action.operation.value,
         "basis": basis,
-        "changes": field_changes(before, after, private_pointers=private),
+        "changes": field_changes(
+            before,
+            after,
+            private_pointers=private,
+            sent=_masked(action.resource.manifest, private) if agent else None,
+        ),
         "not_compared": list(private),
         "unified": unified_diff(
             before, after, label=_label(action.resource), private_pointers=private
         )
-        if text
+        if not agent
         else "",
     }
 
 
 def plan_diffs(
-    plan: DeploymentPlan, snapshot: ObservedSnapshot, *, text: bool = True
+    plan: DeploymentPlan, snapshot: ObservedSnapshot, *, agent: bool = False
 ) -> list[dict[str, Any]]:
     """Field diffs of every action that changes an existing object, in plan order."""
     if plan.snapshot_hash != snapshot.snapshot_hash:
         raise ValueError("plan was not built from this snapshot")
     diffs = []
     for action in plan.actions:
-        diff = action_diff(action, snapshot, text=text)
+        diff = action_diff(action, snapshot, agent=agent)
         if diff is not None:
             diffs.append(diff)
     return diffs

@@ -447,6 +447,24 @@ def test_marks_that_only_piceli_writes_are_refused(agent, text):
     assert "piceli.io/" in agent.refused("manifests-reserved", agent.loop.plan, text)
 
 
+def test_the_output_of_render_and_of_an_export_are_accepted(agent):
+    """Both hold what Piceli or the cluster wrote; none of it is taken over."""
+    digests = "{piceli.io/secrets-digest: 'x', piceli.io/configmaps-digest: 'y'}"
+    rendered = SHOP.replace(
+        "metadata: {labels: {app: web}}",
+        f"metadata: {{labels: {{app: web}}, annotations: {digests}}}",
+    ).replace(
+        "metadata: {name: web}",
+        "metadata: {name: web, managedFields: "
+        "[{manager: m, fieldsV1: {f:data: {f:password: {}}, password: x}}]}",
+    )
+    planned = agent.loop.plan(rendered)
+    assert planned["state"] == "approval-required"
+    assert "secrets-digest" not in agent.text(planned)
+    agent.sign(planned)
+    assert agent.loop.apply(planned["request"])["state"] == "succeeded"
+
+
 def test_a_name_with_a_slash_is_refused(agent):
     text = SHOP + SECRET.replace("name: db", 'name: "Deployment/web"') % "x"
     agent.refused("manifests-invalid", agent.loop.plan, text)
@@ -555,6 +573,32 @@ def test_a_takeover_names_what_it_removes_from_a_map_owned_whole(agent):
     ]
     planned = agent.loop.plan(service, adopt=["Service/web"])
     assert "  - /spec/selector/tier" in agent.text(planned)
+
+
+def test_a_takeover_names_what_it_removes_deep_in_a_map_owned_whole(agent):
+    agent.api.field_ownership = True
+    policy = {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "deny"},
+        "spec": {"podSelector": {"matchLabels": {"app": "web"}}},
+    }
+    live = json.loads(json.dumps(policy))
+    live["metadata"]["namespace"] = TARGET.namespace
+    live["spec"]["podSelector"]["matchLabels"]["tier"] = "public"
+    agent.api.put(live)
+    stored = agent.api.objects[("NetworkPolicy", "deny")]
+    stored["metadata"]["managedFields"] = [
+        {
+            "manager": "kubectl-create",
+            "operation": "Update",
+            "apiVersion": "networking.k8s.io/v1",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {"f:spec": {"f:podSelector": {}}},
+        }
+    ]
+    planned = agent.loop.plan(json.dumps(policy), adopt=["NetworkPolicy/deny"])
+    assert "  - /spec/podSelector/matchLabels/tier" in agent.text(planned)
 
 
 @pytest.mark.parametrize(
@@ -716,6 +760,24 @@ def test_a_retained_object_never_tells_whether_a_value_was_guessed(agent):
         for how in ({}, {"update_secret": []})
     }
     assert len(messages) == 1
+
+
+def test_an_agent_cannot_call_a_value_public(agent):
+    kept = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: run, annotations: {piceli.io/retained: 'true'%s}}\ndata: {API_KEY: %s}\n"
+    agent.deploy(kept % ("", "hunter2"))
+    public = ", piceli.io/public-fields: '[\"/data/API_KEY\"]'"
+    messages = {
+        agent.refused("agent-retained-values", agent.loop.plan, kept % (public, guess))
+        for guess in ("hunter2", "other")
+    }
+    assert len(messages) == 1
+
+
+def test_the_digest_of_the_secrets_is_hidden_without_a_template_too(agent):
+    agent.deploy(READS + SECRET % "4711")
+    bare = "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec: {replicas: 2, selector: {matchLabels: {app: web}}}\n"
+    planned = agent.loop.plan(bare)
+    assert "sha256:" not in Path(planned["request_file"]).read_text()
 
 
 def test_a_value_without_its_name_is_never_compared_with_a_hidden_one(agent):

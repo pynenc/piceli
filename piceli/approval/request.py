@@ -286,7 +286,10 @@ def _entry(
         for item in (diff or {}).get("changes", ())
         if not (follows_secrets and item["path"] == _FOLLOWS)
     ]
-    rolled = bool(template)
+    rolled = (
+        planned["manifest"].get("apiVersion") == "apps/v1"
+        and action["kind"] in ROLLED_KINDS
+    )
     if rolled:
         for item in fields:
             ours = item["path"].rpartition("/")[2] in {

@@ -52,7 +52,7 @@ RETAIN_ANNOTATION = "piceli.io/retained"
 #: What :func:`~piceli.k8s.ops.discovery.shown_manifest` writes for a value.
 _HIDDEN = "<redacted>"
 
-_RUNTIME_METADATA = {
+RUNTIME_METADATA = {
     "creationTimestamp",
     "deletionGracePeriodSeconds",
     "deletionTimestamp",
@@ -62,7 +62,7 @@ _RUNTIME_METADATA = {
     "selfLink",
     "uid",
 }
-_EXECUTION_ANNOTATIONS = {"piceli.io/operation", "piceli.io/owner"}
+EXECUTION_ANNOTATIONS = {"piceli.io/operation", "piceli.io/owner"}
 _CLUSTER_SCOPED_KINDS = {
     "ClusterRole",
     "ClusterRoleBinding",
@@ -112,11 +112,11 @@ def _normalized_manifest(manifest: Mapping[str, Any]) -> dict[str, Any]:
     normalized.pop("status", None)
     metadata = normalized.get("metadata")
     if isinstance(metadata, dict):
-        for key in _RUNTIME_METADATA:
+        for key in RUNTIME_METADATA:
             metadata.pop(key, None)
         annotations = metadata.get("annotations")
         if isinstance(annotations, dict):
-            for key in _EXECUTION_ANNOTATIONS:
+            for key in EXECUTION_ANNOTATIONS:
                 annotations.pop(key, None)
             if not annotations:
                 metadata.pop("annotations", None)
@@ -1449,7 +1449,7 @@ def _removal_parts(pointer: str) -> list[str]:
         or (
             parts[0] == "metadata"
             and parts[1] == "annotations"
-            and parts[2] in _EXECUTION_ANNOTATIONS
+            and parts[2] in EXECUTION_ANNOTATIONS
         )
     ):
         raise ValueError(f"field removal cannot remove {pointer!r}")
@@ -1481,7 +1481,7 @@ def _dropped_keys(
             continue
         if path == ("metadata",) and key not in _METADATA_MAPS:
             continue
-        if path == ("metadata", "annotations") and key in _EXECUTION_ANNOTATIONS:
+        if path == ("metadata", "annotations") and key in EXECUTION_ANNOTATIONS:
             continue
         before, now = previous[key], live[key]
         if key in desired:
@@ -1967,7 +1967,7 @@ def metadata_changes(
             continue
         actual = actual if isinstance(actual, Mapping) else {}
         for key, value in wanted.items():
-            if section == "annotations" and key in _EXECUTION_ANNOTATIONS:
+            if section == "annotations" and key in EXECUTION_ANNOTATIONS:
                 continue
             if actual.get(key) != value:
                 changes.append(f"{section}/{key}")
@@ -1989,6 +1989,23 @@ def metadata_patch(
             raise ValueError(f"invalid metadata change: {change!r}")
         patch.setdefault(section, {})[key] = source[key]
     return patch
+
+
+def _sends_a_hidden_value(live: Mapping[str, Any], desired: Mapping[str, Any]) -> bool:
+    """Whether ``desired`` holds, where people can see it, a value at a place
+    where the live object's is hidden. Equal or not: a guarded plan must not say.
+    """
+
+    def found(seen: Any, sent: Any) -> bool:
+        if isinstance(seen, dict) and isinstance(sent, dict):
+            return any(
+                found(seen[key], item) for key, item in sent.items() if key in seen
+            )
+        if isinstance(seen, list) and isinstance(sent, list):
+            return any(found(*pair) for pair in zip(seen, sent, strict=False))
+        return bool(seen == _HIDDEN and sent != _HIDDEN)
+
+    return found(shown_manifest(live), shown_manifest(desired))
 
 
 def _guarded(
@@ -2386,25 +2403,36 @@ def build_plan(
                         _refuse_private_change(ref, private)
                 elif current.ownership is Ownership.UNMANAGED:
                     raise ValueError(f"resource requires explicit adoption: {ref}")
-                elif not (
-                    removals := tuple(
-                        pointer
-                        for pointer in planned_removals(
-                            previous.get(ref),
-                            desired[ref],
-                            current,
-                            authorization.field_manager,
-                            update_secret=ref in authorization.update_secrets,
+                elif (
+                    not (
+                        removals := tuple(
+                            pointer
+                            for pointer in planned_removals(
+                                previous.get(ref),
+                                desired[ref],
+                                current,
+                                authorization.field_manager,
+                                update_secret=ref in authorization.update_secrets,
+                            )
+                            # An autoscaler owns the replica count: never reset it.
+                            if not (ref in scaled and pointer == "/spec/replicas")
                         )
-                        # An autoscaler owns the replica count: never reset it.
-                        if not (ref in scaled and pointer == "/spec/replicas")
                     )
-                ) and (
-                    _equivalent(desired[ref], current.intent, snapshot.defaulted_fields)
-                    or server_equivalent(
-                        desired[ref], current, snapshot.server_dry_run(ref)
+                    and (
+                        not authorization.guarded
+                        or not _sends_a_hidden_value(
+                            current.intent.manifest, desired[ref].manifest
+                        )
                     )
-                    or (private is not None and ref in private.matching)
+                    and (
+                        _equivalent(
+                            desired[ref], current.intent, snapshot.defaulted_fields
+                        )
+                        or server_equivalent(
+                            desired[ref], current, snapshot.server_dry_run(ref)
+                        )
+                        or (private is not None and ref in private.matching)
+                    )
                 ):
                     operation = PlanOperation.NOOP
                 else:

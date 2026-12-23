@@ -2707,7 +2707,7 @@ class ReleaseRunner:
             resolved.adopt_not_needed,
             requested.report(resolved),
             self._checks_policy(),
-            plan_diffs(planned, snapshot, text=not self._signed),
+            plan_diffs(planned, snapshot, agent=self._signed),
             unavailable,
             _autoscaled(stored, snapshot, settings.field_manager),
             self._reported_drops(composition, snapshot),
@@ -2797,7 +2797,7 @@ class ReleaseRunner:
             resolved.adopt_not_needed,
             requested.report(resolved),
             self._checks_policy(),
-            plan_diffs(plan, snapshot, text=not self._signed),
+            plan_diffs(plan, snapshot, agent=self._signed and intent == "apply"),
             unavailable,
             _autoscaled(composition, snapshot, settings.field_manager),
             [

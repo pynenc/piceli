@@ -172,14 +172,15 @@ def manifests_from_text(
     """:func:`read_manifests` for text that came from a program (an agent).
 
     Stricter: at most ``max_bytes``, and no YAML aliases, with which a few bytes
-    grow into millions of values.
+    grow into millions of values. The objects are what a write would hold
+    (:func:`_as_written`), because a person reads them.
     """
     where = "the manifests"
     if len(text.encode("utf-8", "surrogatepass")) > max_bytes:
         raise ManifestError(
             "manifests-unreadable", f"{where} are larger than {max_bytes} bytes"
         )
-    return _chosen([(where, text)], namespace, skip_hooks, aliases=False)
+    return _chosen([(where, text)], namespace, skip_hooks, program=True)
 
 
 def _chosen(
@@ -187,12 +188,12 @@ def _chosen(
     namespace: str,
     skip_hooks: bool,
     *,
-    aliases: bool = True,
+    program: bool = False,
 ) -> Manifests:
     documents = [
         (where, item)
         for where, text in texts
-        for item in _documents(where, text, aliases)
+        for item in _documents(where, text, not program)
     ]
     objects, left_out, never_run = _without_hooks(documents, skip_hooks)
     if not objects:
@@ -204,6 +205,9 @@ def _chosen(
             + "; if a command produced it, check that the command succeeded",
         )
     _place(objects, namespace)
+    if program:
+        for manifest in objects:
+            _as_written(manifest, namespace)
     return replace(
         _take_private(objects), left_out=tuple(left_out), never_run=tuple(never_run)
     )
@@ -626,6 +630,37 @@ def _place(objects: list[dict[str, Any]], namespace: str) -> None:
                 "manifests-invalid", f"{label(manifest)} is in the input twice"
             )
         seen.add(key)
+
+
+def _as_written(manifest: dict[str, Any], namespace: str) -> None:
+    """Take out what Piceli never writes or writes itself (an exported object and
+    the output of ``piceli render`` have it), and put in what it adds."""
+    from piceli.k8s.ops.content_digest import (
+        CONFIG_DIGEST_ANNOTATION,
+        SECRET_DIGEST_ANNOTATION,
+        pod_template,
+    )
+    from piceli.k8s.ops.discovery import PUBLIC_FIELDS_ANNOTATION
+    from piceli.k8s.ops.plan import EXECUTION_ANNOTATIONS, RUNTIME_METADATA
+
+    def without(metadata: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
+        found = metadata.pop("annotations", None) or {}
+        return {key: item for key, item in found.items() if key not in names}
+
+    metadata = manifest["metadata"]
+    for key in RUNTIME_METADATA:
+        metadata.pop(key, None)
+    # An agent cannot declare that a value is not private.
+    annotations = without(metadata, {*EXECUTION_ANNOTATIONS, PUBLIC_FIELDS_ANNOTATION})
+    if (manifest["apiVersion"], manifest["kind"]) in RELEASE_CLUSTER_KINDS:
+        annotations.setdefault(RELEASE_NAMESPACE_ANNOTATION, namespace)
+    if annotations:
+        metadata["annotations"] = annotations
+    pods = (pod_template(manifest) or {}).get("metadata")
+    if isinstance(pods, dict) and isinstance(pods.get("annotations"), dict):
+        left = without(pods, {CONFIG_DIGEST_ANNOTATION, SECRET_DIGEST_ANNOTATION})
+        if left:
+            pods["annotations"] = left
 
 
 # ------------------------------------------------------------- private values

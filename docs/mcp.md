@@ -96,9 +96,13 @@ approved that run, and it had begun. It works only for the first run of a releas
 only while nothing ran after it. A rollback, or a return to an input that ran before, is
 planned and signed again.
 
+**A Job** that ran cannot change. Planned again with a private variable in it, it needs
+`replace=["Job/NAME"]`, which deletes it and runs it again.
+
 There is no tool to render a typed app: rendering runs its Python code, which the agent
 may have written, next to the cluster's credentials. The agent runs `piceli render`
-itself and sends the output.
+itself and sends the output. A rendered Secret has `<redacted>` in place of its values, and
+is refused: the agent leaves it out, and you create that Secret yourself.
 
 ## An agent with a shell
 
@@ -125,8 +129,8 @@ It does not matter that the agent carries both: a changed request or signature i
 - A plan does not tell the agent whether a value it sent is the one in the cluster. So a
   Secret that exists already always needs `update_secret`, and an agent cannot take one
   over: you do that with `piceli apply --adopt`.
-- Annotations that only Piceli writes, such as `piceli.io/secrets-digest`, are refused in
-  the agent's manifests.
+- An agent cannot call a value public: `piceli.io/public-fields` is left out of its
+  manifests, and annotations that only Piceli writes are left out or refused.
 - An object marked `piceli.io/retained` is refused when the agent sends private values for
   it: Piceli never rewrites one, so the answer would tell whether they are the live ones.
 - A plan does show the agent the other fields of the objects it names. Limit what the
