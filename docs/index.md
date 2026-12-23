@@ -1,6 +1,6 @@
 # Piceli Documentation
 
-**Kubernetes infrastructure as typed Python: model it, plan it, apply it safely, and observe it.**
+**Approve exactly what will change in your Kubernetes cluster, whoever proposed it.**
 
 ```{image} _static/img/deploy-flow.gif
 :alt: piceli deploy: plan, approve the plan hash, stream each stage to ready, then piceli status
@@ -12,11 +12,9 @@ Piceli lets you describe a Kubernetes application in typed Python (a typed
 `App`, Piceli templates, the official `kubernetes` client models, or plain
 YAML/JSON), shows you exactly what would change in the live cluster, and
 applies only the plan you approved, in dependency order, with a durable journal
-that makes every run resumable. `piceli deploy` takes an app from source to a
-running, checked release in one command. It is a Python-native alternative to
-hand-maintained YAML, Kustomize overlays and Helm templates, and since 0.13.0
-it also runs the delivery loop: a GitOps controller, one environment per
-branch and a web UI.
+that makes every run resumable. You approve a hash of the plan: if the cluster
+or the plan changed since, nothing runs. It is a Python-native alternative to
+hand-maintained YAML, Kustomize overlays and Helm templates.
 
 ```{admonition} Project status: pre-alpha
 :class: warning
@@ -27,35 +25,6 @@ preconditions, a durable journal and resume, always against an explicit
 kubeconfig file and context. See {doc}`overview` for the architecture and
 {doc}`roadmap` for the status of each feature.
 ```
-
-## GitOps, environments and the web workspace
-
-```{image} _static/ui/composition-overview.png
-:alt: Infrastructure overview linking sources, components and environments beside a selected component inspector
-:width: 720px
-:align: center
-```
-
-```bash
-piceli gitops enable deploy/app.py:pipeline --repo <url> --branches 'main,wp-*' ...   # install the controller (plan, then --approve)
-piceli envs --pipeline deploy/app.py:pipeline    # what runs where: branch, namespace, commit, health
-piceli env up wp-login --plan                    # one environment per branch (plan, then --approve)
-piceli ui serve --pipeline deploy/app.py:pipeline  # the web UI
-```
-
-The controller keeps one environment per branch at its head ({doc}`gitops`),
-`piceli env` and `piceli envs` operate on them ({doc}`environments`), and the
-web workspace connects their source revisions to components, environments and
-observed workloads. Explore the topology, compare exact commits and image
-digests across environments, inspect resource ownership/configuration, and open
-saved plans, deployment journals and captured logs in **Deployment history**.
-Reviewed delivery retains its exact approval step ({doc}`ui`).
-
-From a source checkout, with `uv`, Node.js and npm installed, run `make ui` to
-build and open the current UI with disposable sample state. It normally opens
-`http://127.0.0.1:4178`, with no cluster or credentials to configure. See
-{doc}`ui` for preview access, explicit real-target launch commands and a map of
-the views.
 
 ## A first taste
 
@@ -107,23 +76,6 @@ The mental model (model → plan → execute → observe), the engine and a
 glossary.
 :::
 
-:::{grid-item-card} Web UI
-:link: ui
-:link-type: doc
-
-Infrastructure topology, compact sources, workload configuration, saved plans,
-revision comparisons and deployment logs. Try `make ui` from a checkout, or
-serve an explicit target locally or in the cluster with OIDC.
-:::
-
-:::{grid-item-card} GitOps and per-branch environments
-:link: gitops
-:link-type: doc
-
-`piceli gitops enable` keeps one environment per branch at its head; see also
-{doc}`environments` for `piceli env` and `piceli envs`.
-:::
-
 :::{grid-item-card} When to use Piceli
 :link: when_to_use
 :link-type: doc
@@ -144,7 +96,7 @@ custom resource, network policy, SOPS secret and checks.
 :link: deploy
 :link-type: doc
 
-`piceli deploy`: build, deliver, plan, apply and check in one resumable run.
+`piceli deploy`: plan, apply and check in one resumable run.
 :::
 
 :::{grid-item-card} Releases from a spec
@@ -165,7 +117,7 @@ Import a live namespace or manifest files as a typed app.
 :link: agents
 :link-type: doc
 
-Safe commands, approvals, the output contract and error recovery.
+One page: the rules, the deploy steps and what needs approval.
 :::
 
 :::{grid-item-card} Command reference
@@ -190,6 +142,21 @@ The maturity of every feature, and where the project is heading.
 :::
 ::::
 
+## Extras
+
+The pages above are the core. The extras are optional, and may change faster:
+
+- **Images:** {doc}`containerized_builds`, {doc}`host_builds`, {doc}`dev_builds`
+  and the registries.
+- **GitOps:** {doc}`gitops`, one environment per branch, {doc}`compositions` and
+  {doc}`multicluster`.
+- **Web UI:** {doc}`ui`, on your machine or in the cluster.
+- **Other people's clusters:** {doc}`client_delivery` and {doc}`helm_charts`.
+- **Machines:** {doc}`infrastructure` and {doc}`nix_hosts`.
+- **Merge trains:** {doc}`train`.
+
+The {doc}`roadmap` lists every feature, core or extra, with its maturity.
+
 ## Part of the Pynenc ecosystem
 
 Piceli is developed alongside [Pynenc](https://docs.pynenc.org), a distributed task
@@ -211,71 +178,64 @@ kubernetes_model/index
 ```{toctree}
 :hidden:
 :maxdepth: 2
-:caption: Deploy and operate
+:caption: Core
 
-deploy
-pre_rollout_checks
-deploy_events
-opentelemetry
-ci
-train
-gitops
-ui
-ui_cluster_install
-helm_charts
-client_delivery
-state
-maintenance
-heavy_work
-dev_builds
-nix_hosts
-single_nixos_host
-restore_points
 typed_apps
 crds
 environments
-compositions
-multicluster
-components
 reference_app
+deploy
+plans_and_diffs
 release_cli
 checks
-plans_and_diffs
-compatibility
+pre_rollout_checks
+state
 secrets
-managed_clusters
-infrastructure
 access
+managed_clusters
+ci
 migrate_from_kubectl
 testing
+compatibility
+deployment_planning
 ```
 
 ```{toctree}
 :hidden:
 :maxdepth: 2
-:caption: Build and deliver images
+:caption: Extras: images
 
-source_identity
 containerized_builds
 host_builds
+dev_builds
+source_identity
 publishing_images
 image_scanning
-release_candidates
-release_files
 node_delivery
 node_local_registry
 cluster_registry
-cluster_init
 registry_retention
 artifact_delivery
+release_files
+maintenance
+heavy_work
 ```
 
 ```{toctree}
 :hidden:
 :maxdepth: 2
-:caption: Engine and advanced
+:caption: Extras: GitOps and UI
 
-deployment_planning
+gitops
+compositions
+components
+multicluster
+cluster_init
+release_candidates
+ui
+ui_cluster_install
+opentelemetry
+deploy_events
 operations_lens
 operator_workflow
 ```
@@ -283,12 +243,34 @@ operator_workflow
 ```{toctree}
 :hidden:
 :maxdepth: 2
+:caption: Extras: clients and data
+
+client_delivery
+helm_charts
+restore_points
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 2
+:caption: Extras: machines and trains
+
+infrastructure
+nix_hosts
+single_nixos_host
+train
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 2
 :caption: Reference
 
+agents
+agents_extras
 cli/index
 reference/cli
 reference/errors
-agents
 api
 ```
 

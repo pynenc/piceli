@@ -84,6 +84,21 @@ def test_with_a_base_only_the_new_commits_and_the_diff_travel(tmp_path: Path) ->
     assert packed.sources["shop"]["mode"] == "delta"
 
 
+def test_a_commit_made_after_the_plan_does_not_drop_the_changes(tmp_path: Path) -> None:
+    """The plan names the commit; the upload reads the tree a moment later."""
+    work = repo(tmp_path / "work", {"a.rs": "1"})
+    head = git(work, "rev-parse", "HEAD")
+    (work / "a.rs").write_text("2, edited before the plan")
+    (work / "new.rs").write_text("untracked at the plan")
+    plan = plan_source(SourceRequest("shop", work, None))
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "while the run asks the build host")
+    files = _members(pack_delta([plan], {"shop": {head}}, tmp_path / "out").path)
+    assert json.loads(files["manifest.json"])["sources"]["shop"]["head"] == head
+    diff = files["sources/shop/diff"]
+    assert b"2, edited before the plan" in diff and b"untracked at the plan" in diff
+
+
 def test_a_clean_tree_at_a_known_commit_uploads_almost_nothing(tmp_path: Path) -> None:
     origin = repo(tmp_path / "origin", {"big.bin": "x" * 200_000})
     work = _clone(origin, tmp_path / "work")

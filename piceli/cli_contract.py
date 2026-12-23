@@ -530,9 +530,11 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "ID`).",
         ),
         "help-json": _C(
-            "Print the whole CLI tree, with contracts, as JSON.",
+            "Print the CLI tree, or one command's part of it, as JSON.",
             contract="conforms",
-            exit_codes=(0,),
+            notes="`piceli help-json deploy` prints only that command, "
+            "`piceli help-json release` only that group; without a name it prints "
+            "every command, too much for an agent to read.",
         ),
         # ---------------------------------------------- access / status
         "access": _C(
@@ -3476,6 +3478,49 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
 # --------------------------------------------------------------- help tree
 
 
+#: The core, in the order ``piceli --help`` lists it: describe an app, plan,
+#: approve, apply, check, resume, roll back and reach it. Every other command
+#: is an extra. ``release`` is core because it holds the rollback.
+CORE_COMMANDS: tuple[str, ...] = (
+    "render",
+    "deploy",
+    "status",
+    "access",
+    "access stop",
+    "release plan",
+    "release preview",
+    "release diff",
+    "release apply",
+    "release check",
+    "release status",
+    "release resume",
+    "release rollback",
+    "release stop",
+    "release orphans",
+    "release retention",
+    "release secret show",
+    "runs",
+    "watch",
+    "state show",
+    "state pull",
+    "state export",
+    "state import",
+    "import live",
+    "import yaml",
+    "codegen crd",
+    "login",
+    "profiles",
+    "logout",
+    "explain",
+    "help-json",
+)
+
+
+def core_groups() -> tuple[str, ...]:
+    """The first word of each core command, once, in help order."""
+    return tuple(dict.fromkeys(path.split()[0] for path in CORE_COMMANDS))
+
+
 def _jsonable(value: Any) -> Any:
     if value is None or isinstance(value, bool | int | float | str):
         return value
@@ -3562,6 +3607,7 @@ def _click_tree(command: Any, path: tuple[str, ...]) -> dict[str, Any]:
     contract = COMMANDS.get(name)
     node["help"] = help_text or (contract.summary if contract else "")
     node["params"] = params
+    node["part"] = "core" if name in CORE_COMMANDS else "extra"
     node["contract"] = contract.to_dict() if contract else None
     return node
 
@@ -3619,6 +3665,7 @@ def _argparse_tree(parser: Any, path: tuple[str, ...]) -> dict[str, Any]:
         return node
     contract = COMMANDS.get(name)
     node["help"] = parser.description or (contract.summary if contract else "")
+    node["part"] = "core" if name in CORE_COMMANDS else "extra"
     node["contract"] = contract.to_dict() if contract else None
     return node
 
@@ -3665,6 +3712,32 @@ def help_tree() -> dict[str, Any]:
         },
         "error_codes": sorted(ERRORS),
         "root": root,
+    }
+
+
+def help_part(path: str) -> dict[str, Any] | None:
+    """The part of :func:`help_tree` for one command or group (``deploy``,
+    ``release``, ``gitops candidate``); ``None`` when there is no such command.
+
+    Small enough for an agent to read: without the lists of every error code
+    and error area, which ``piceli explain CODE`` answers one by one.
+    """
+    tree = help_tree()
+    node: Mapping[str, Any] = tree["root"]
+    for word in path.split():
+        children = [*node.get("commands", ()), *node.get("subcommands", ())]
+        found = next((child for child in children if child["name"] == word), None)
+        if found is None:
+            return None
+        node = found
+    conventions = {k: v for k, v in tree["conventions"].items() if k != "error_areas"}
+    return {
+        "schema": HELP_SCHEMA,
+        "program": tree["program"],
+        "version": tree["version"],
+        "command": node["path"],
+        "conventions": conventions,
+        "root": dict(node),
     }
 
 

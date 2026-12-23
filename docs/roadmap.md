@@ -50,7 +50,7 @@ went wrong and how to fix it.
 - **Short, checked app code.** The same app takes about a quarter of the
   lines it takes in Helm, Kustomize, cdk8s or Pulumi, and CI checks that all
   five render the same objects ({doc}`comparisons`).
-- **A machine contract.** JSON on stdout, four exit codes, about 800 error
+- **A machine contract.** JSON on stdout, four exit codes, about 890 error
   codes each with a cause, a fix and whether a retry can succeed.
 - **Testable without a cluster.** `piceli render` needs no cluster, and
   `piceli.testing` is a fake Kubernetes API for your own tests.
@@ -59,8 +59,8 @@ went wrong and how to fix it.
 
 ## Weak spots
 
-- **Too big for one person.** About 190,000 lines of Python, 159 commands,
-  about 800 error codes and 58 documentation pages. The surface grew faster
+- **Too big for one person.** About 245,000 lines of Python, 187 commands,
+  about 890 error codes and 96 documentation pages. The surface grew faster
   than anyone could learn it.
 - **A steep start.** Apps, pipelines, release specs, compositions,
   components, stacks, environments, clusters, build hosts, profiles and
@@ -91,10 +91,9 @@ went wrong and how to fix it.
   dashboard predate the GitOps controller and the web UI, which now do
   their job. `piceli heavy` (a lock for heavy work on one machine) is not
   about delivery at all.
-- **A core and extras.** Name a core (typed apps, environments, plan,
-  approve, apply, checks, import, testing, the agent contract) and promise
-  to keep it stable. Mark the rest (builds, trains, machines, NixOS hosts,
-  several clusters) as extras that may move to separate packages.
+- **A core and extras.** Since 0.120.0 the docs, `piceli --help` and the
+  tables below separate them. Next: promise to keep the core stable, and
+  decide which extras move to separate packages.
 - **Fewer, shorter pages.** Several pages explain the same idea from
   different angles. Merge them, and keep `llms.txt` and the agent page short
   enough to read in one go.
@@ -146,6 +145,10 @@ Every feature page starts with its maturity:
 - **experimental**: incomplete or not wired end to end; may change or be
   removed without notice.
 
+### Core
+
+What you need to deploy an app: learn this first.
+
 | Feature | Page | Maturity |
 | --- | --- | --- |
 | Object model: templates, `kubernetes` client models, YAML/JSON | {doc}`kubernetes_model/index` | stable |
@@ -164,12 +167,22 @@ Every feature page starts with its maturity:
 | Field-level diffs and no-op detection | {doc}`plans_and_diffs` | preview |
 | Shared state, release lock, plan files (`piceli state`) | {doc}`state` | preview |
 | Secrets: generate, template, import, fetch, rotate, back up | {doc}`secrets` | preview |
-| Restore points of retained data | {doc}`restore_points` | preview |
 | Supported Kubernetes versions and shared ownership | {doc}`compatibility` | preview |
 | Managed-cluster credentials (GKE, EKS, AKS, OIDC) | {doc}`managed_clusters` | preview |
 | Access and status from the model (`piceli access`, `piceli status`) | {doc}`access` | preview |
 | Import and migration (`piceli import live`, `piceli import yaml`) | {doc}`migrate_from_kubectl` | preview |
 | Fake Kubernetes API for tests (`piceli.testing`) | {doc}`testing` | preview |
+| CLI contract, error codes, agent skill | {doc}`agents` | preview |
+| Owner-declared approval policy (`auto_approve`) | {ref}`deploy-approval-policy` | preview |
+
+### Extras
+
+Optional. Most have one production user, so their defaults fit one team; they
+may change faster than the core.
+
+| Feature | Page | Maturity |
+| --- | --- | --- |
+| Restore points of retained data | {doc}`restore_points` | preview |
 | GitOps controller, per-branch environments, manifest export | {doc}`gitops`, {doc}`environments` | preview |
 | Compositions and component contracts | {doc}`compositions`, {doc}`components` | preview |
 | Several clusters from one controller | {doc}`multicluster` | preview |
@@ -191,8 +204,6 @@ Every feature page starts with its maturity:
 | Machine-wide lock for heavy work (`piceli heavy`) | {doc}`heavy_work` | preview |
 | Operations lens (`piceli observe`) | {doc}`operations_lens` | preview |
 | Operator workflow (`piceli operator`) | {doc}`operator_workflow` | experimental |
-| CLI contract, error codes, agent skill | {doc}`agents` | preview |
-| Owner-declared approval policy (`auto_approve`) | {ref}`deploy-approval-policy` | preview |
 | Cross-model eval of agents using Piceli | {doc}`contributing/evals` | experimental |
 
 ## Getting involved

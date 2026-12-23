@@ -1,7 +1,9 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
+from typer.core import TyperGroup
 
+from piceli.cli_contract import core_groups
 from piceli.k8s.cli.access import register as register_access_commands
 from piceli.k8s.cli.build import app as build_app
 from piceli.k8s.cli.builder import register as register_builder_commands
@@ -37,7 +39,28 @@ from piceli.k8s.cli.trains import register as register_trains_commands
 from piceli.k8s.cli.ui import app as ui_app
 from piceli.k8s.cli.watch import register as register_watch_command
 
-app = typer.Typer(rich_markup_mode=None)
+
+class CoreFirst(TyperGroup):
+    """``piceli --help``: the core commands first, then the extras."""
+
+    def format_commands(self, ctx: Any, formatter: Any) -> None:
+        core = [name for name in core_groups() if name in self.commands]
+        rows = {
+            name: command.get_short_help_str(formatter.width - 22)
+            for name, command in self.commands.items()
+            if not command.hidden
+        }
+        # Dispatched before this application is built (``piceli/__main__.py``).
+        rows["artifacts"] = "Image builds, delivery and copies, release files."
+        with formatter.section("Commands"):
+            formatter.write_dl([(name, rows[name]) for name in core])
+        with formatter.section("Extras (each has its own docs page)"):
+            formatter.write_dl(
+                [(name, rows[name]) for name in sorted(rows) if name not in core]
+            )
+
+
+app = typer.Typer(rich_markup_mode=None, cls=CoreFirst)
 app.add_typer(build_app, name="build")
 app.add_typer(chart_app, name="chart")
 app.add_typer(codegen_app, name="codegen")

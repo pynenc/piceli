@@ -61,8 +61,10 @@ them at a shared cluster.
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/)
 (`feat:`, `fix:`, `docs:`, `test:` …). Behaviour changes get a line in
 `docs/changelog.md`. A new command, option or error code also needs
-`make docs-reference`, and an entry in `docs/agents.md` and `llms.txt` when it
-is safe to run or needs approval. A change to the public Python API or the CLI
+`make docs-reference`, and an entry in `docs/agents.md` (a core command) or
+`docs/agents_extras.md` (an extra) when it is safe to run or needs approval.
+The core pages (`llms.txt`, `docs/agents.md`) stay under 10,000 tokens; a test
+keeps them there. A change to the public Python API or the CLI
 also needs `uv run --frozen python evals/run.py api-surface --write` (the eval
 harness checks model answers against that snapshot; `make evals-check` fails
 until it is refreshed).
@@ -142,7 +144,7 @@ These are enforced by tests or review. Do not weaken them.
 | Access and status (`piceli access`, `piceli status`) | `piceli/app/access.py`, `piceli/k8s/access.py`, `piceli/k8s/port_owner.py`, `piceli/k8s/cli/access.py` |
 | Examples (run in CI where possible) | `examples/` |
 | Cross-model eval of agents using Piceli (tasks, grader, sandbox, baselines) | `evals/` (see `evals/README.md`) |
-| Docs (Sphinx + MyST) | `docs/`; agent entry points `llms.txt`, `docs/agents.md` |
+| Docs (Sphinx + MyST) | `docs/`; agent entry points `llms.txt`, `docs/agents.md` (core), `docs/agents_extras.md` |
 | First-run path for new users | `README.md` quick start (included from `examples/readme/`: edit the files, then `python scripts/readme_examples.py sync`; run against the fake API by `tests/acceptance/test_readme_quickstart.py`), `docs/getting_started/index.md` (includes the same `app.py`) and the taste in `docs/index.md`; keep the three in sync |
 | Same app in Helm, Kustomize, cdk8s and Pulumi | `examples/comparisons/`, `tests/unit/comparisons/` (CI job `comparisons`), `docs/comparisons.md`, `docs/when_to_use.md` |
 | Human contributor guide | `CONTRIBUTING.md`, `docs/contributing/` |

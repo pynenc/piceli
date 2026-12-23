@@ -4,6 +4,25 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.120.0
+
+- **A core and extras.** `piceli --help`, the README, the documentation menu,
+  the {doc}`reference/cli` and the {doc}`roadmap` list the core first (typed apps,
+  plan, approve, apply, checks, resume, roll back, access, import) and the extras
+  after it. No command, option or default changed. `piceli --help` now also lists
+  `artifacts`.
+- **`piceli help-json COMMAND`** prints one command or group (`piceli help-json
+  release`) without the lists of error codes and areas; an unknown name is refused
+  with `unknown-command`. Without a name it prints everything, as before. Each
+  command has a new field `part`: `core` or `extra`.
+- **The agent guide fits in one read.** `llms.txt`, {doc}`agents` and `piceli
+  help-json deploy` together stay under 10,000 tokens, kept by a test. The extras
+  moved to {doc}`agents_extras`, one section per area.
+- **A dev run no longer drops uncommitted changes when a commit lands while it
+  starts.** The upload compared the tree with `HEAD` after the run had recorded
+  its commit, so a commit in between left nothing to send and the run built the
+  older commit. It now compares with the recorded commit.
+
 ## Version 0.119.0
 
 - **The storage probe is quicker and checks the real size**

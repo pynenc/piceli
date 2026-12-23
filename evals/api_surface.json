@@ -14065,7 +14065,9 @@
     "subcommands": []
    },
    "help-json": {
-    "arguments": [],
+    "arguments": [
+     "command"
+    ],
     "flags": [],
     "subcommands": []
    },
@@ -16431,6 +16433,7 @@
    "ui-sync-unavailable",
    "uid-version-precondition-failed",
    "undiscovered-api",
+   "unknown-command",
    "unknown-error-code",
    "unknown-execution",
    "unknown-forward",
@@ -18790,5 +18793,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.119.0"
+ "version": "0.120.0"
 }

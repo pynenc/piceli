@@ -354,6 +354,15 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "cli",
     ),
     _E(
+        "unknown-command",
+        "Unknown command",
+        "`piceli help-json COMMAND` was given a name that is not a command or a "
+        "group of commands.",
+        "Run `piceli --help` for the names, then `piceli help-json NAME`.",
+        False,
+        "cli",
+    ),
+    _E(
         "explain-run-needs-spec",
         "Which state holds the run?",
         "`piceli explain --run ID` reads a past execution from a release's local "
