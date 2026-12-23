@@ -1234,6 +1234,8 @@
   },
   "BuildHost": {
    "attrs": [
+    "build_cache_max",
+    "build_cache_max_bytes",
     "cache_max",
     "cli",
     "cluster",
@@ -1262,6 +1264,7 @@
     "transport"
    ],
    "init": [
+    "build_cache_max",
     "cache_max",
     "cli",
     "context",
@@ -18342,6 +18345,7 @@
   "piceli.artifacts.build_dockerfile",
   "piceli.artifacts.build_spec",
   "piceli.artifacts.cache_budget",
+  "piceli.artifacts.cargo_trim",
   "piceli.artifacts.cli",
   "piceli.artifacts.cluster_build",
   "piceli.artifacts.cluster_registry",
@@ -18793,5 +18797,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.120.0"
+ "version": "0.121.0"
 }

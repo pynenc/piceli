@@ -20,6 +20,10 @@ on its cache volume: always the free-disk floor, and a size budget when its
 at once, so a build holds what it uses (:func:`in_use`) and a held unit is
 counted, never evicted.
 
+0.121.0: before any unit goes whole, the oldest cargo build units inside the
+``target`` directories go (:mod:`piceli.artifacts.cargo_trim`), also in a
+target that running builds use.
+
 Importing this module is side-effect free.
 """
 
@@ -43,6 +47,10 @@ USED_FILE = ".piceli-used.json"
 LOCKS = ".piceli-in-use"
 #: "No size budget": only the free-disk floor applies.
 UNLIMITED = 1 << 62
+#: With only the floor, a target used within a day goes whole only when less
+#: than this share of the disk is free (its old units are trimmed before that).
+_RECENT_SECONDS = 24 * 3600.0
+_CRITICAL_RATIO = 0.05
 #: Top-level directories whose children are units; other top-level
 #: directories are one unit each.
 _SPLIT = ("target", "stage")
@@ -105,6 +113,23 @@ def in_use(cache: Path, units: Sequence[Path]) -> Iterator[None]:
             stream.close()
 
 
+@contextmanager
+def _evicting(cache: Path) -> Iterator[None]:
+    """One eviction at a time; the next one finds the room this one made."""
+    try:
+        stream = _unit_lock(cache, "evicting")
+    except OSError:
+        yield
+        return
+    with stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def _targets(cache: Path) -> list[Path]:
+    return [unit for unit in _units(cache) if unit.parent.name == "target"]
+
+
 def _used(cache: Path) -> dict[str, float]:
     try:
         value = json.loads((cache / USED_FILE).read_text())
@@ -143,13 +168,48 @@ def enforce(
     or its filesystem has less than ``min_free_ratio`` free; the report.
 
     0.121.0: a unit a build holds (:func:`in_use`) stays; the report's
-    ``in_use`` names those that would have gone."""
+    ``in_use`` names those that would have gone. Old cargo units inside the
+    targets go first (``trimmed_units``, ``trimmed_bytes``)."""
+    with _evicting(cache):
+        return _enforce(cache, max_bytes, min_free_ratio, now)
+
+
+def _enforce(
+    cache: Path, max_bytes: int, min_free_ratio: float, now: float | None
+) -> dict[str, Any]:
+    from piceli.artifacts.cargo_trim import WAIT_SECONDS, trim
+    from piceli.dev import pod
     from piceli.dev.pod import _remove_tree, du, other_bytes, shrink
 
     now = time.time() if now is None else now
     used = _used(cache)
     units: list[tuple[float, int, str, Callable[[], bool]]] = []
     busy: list[str] = []
+    skip = (*_EVICTABLE, USED_FILE, f"{USED_FILE}.lock", LOCKS)
+
+    def low(ratio: float) -> bool:
+        free, disk = pod.filesystem(cache)
+        return disk > 0 and free < disk * ratio
+
+    # Only a critically full disk makes a build wait for another one's cargo;
+    # otherwise the next build trims what is busy now.
+    wait = WAIT_SECONDS if low(_CRITICAL_RATIO) else 0.0
+    floor_only = max_bytes >= UNLIMITED
+    if floor_only:  # nothing is measured until old units were not enough
+        trimmed = trim(_targets(cache), lambda _freed: low(min_free_ratio), wait=wait)
+        if not low(min_free_ratio):
+            return _with_trim({"evicted": [], "at": now}, trimmed)
+    sizes = {path: du(path) for path in _units(cache)}
+    other, _at = other_bytes(cache, skip, now)
+    if not floor_only:
+        total = other + sum(sizes.values())
+        trimmed = trim(
+            _targets(cache),
+            lambda freed: total - freed > max_bytes or low(min_free_ratio),
+            wait=wait,
+        )
+        for path, freed in trimmed["freed"].items():
+            sizes[path] = max(0, sizes.get(path, 0) - freed)
     for path in _units(cache):
         name = path.relative_to(cache).as_posix()
         try:
@@ -157,7 +217,10 @@ def enforce(
         except OSError:
             continue
 
-        def remove(path: Path = path, name: str = name) -> bool:
+        def remove(path: Path = path, name: str = name, at: float = at) -> bool:
+            recent = path.parent.name == "target" and now - at < _RECENT_SECONDS
+            if floor_only and recent and not low(_CRITICAL_RATIO):
+                return False
             with _unit_lock(cache, name) as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -167,9 +230,7 @@ def enforce(
                 _remove_tree(path)
             return True
 
-        units.append((at, du(path), name, remove))
-    skip = (*_EVICTABLE, USED_FILE, f"{USED_FILE}.lock", LOCKS)
-    other, _at = other_bytes(cache, skip, now)
+        units.append((at, sizes.get(path, 0), name, remove))
     report = shrink(cache, units, 0, other, max_bytes, min_free_ratio)
     if report["evicted"]:
         left = _used(cache)
@@ -182,6 +243,13 @@ def enforce(
     if busy:
         report["in_use"] = busy
     report["at"] = now
+    return _with_trim(report, trimmed)
+
+
+def _with_trim(report: dict[str, Any], trimmed: dict[str, Any]) -> dict[str, Any]:
+    if trimmed["units"]:
+        report["trimmed_units"] = trimmed["units"]
+        report["trimmed_bytes"] = sum(trimmed["freed"].values())
     return report
 
 
@@ -202,6 +270,14 @@ def from_environment(
         return None
     if (max_bytes <= 0 and min_free <= 0) or not cache.is_dir():
         return None
+    from piceli.artifacts.cargo_trim import remove_old_layout
+
+    old = remove_old_layout(_targets(cache))
+    if old["units"] and say is not None:
+        say(
+            f"[build] cache: removed {old['units']} unit(s) of an older cargo's "
+            f"layout ({old['bytes'] / 2**30:.1f} GiB)"
+        )
     if max_bytes <= 0:
         from piceli.dev.pod import filesystem
 
@@ -212,12 +288,17 @@ def from_environment(
     report = enforce(cache, max_bytes, min_free_ratio=min_free)
     if say is not None:
         gib = 2**30
+        if report.get("trimmed_units"):
+            say(
+                f"[build] cache trimmed: {report['trimmed_units']} old cargo unit(s) "
+                f"({report['trimmed_bytes'] / gib:.1f} GiB)"
+            )
         if report["evicted"]:
             say(
                 f"[build] cache budget: evicted {', '.join(report['evicted'])} "
                 f"({report['freed_bytes'] / gib:.1f} GiB, {report.get('evicted_for')})"
             )
-        if report["over_budget"] or report["fs_low"]:
+        if report.get("over_budget") or report.get("fs_low"):
             limit = "" if max_bytes == UNLIMITED else f" of {max_bytes / gib:.1f} GiB"
             busy = report.get("in_use")
             say(

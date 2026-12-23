@@ -264,6 +264,15 @@ def test_the_disk_floor_applies_without_a_size_budget(
     report = cache_budget.from_environment(cache, env, say=said.append)
     assert report is not None and report["evicted"] == ["target/old"]
     assert report["evicted_for"] == "filesystem-low" and not report["fs_low"]
+    # A target used today stays whole while the disk is not critical.
+    cache_budget.mark_used(cache, [cache / "target/new"])
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (100, 1000))
+    report = cache_budget.from_environment(cache, env)
+    assert report is not None and report["evicted"] == [] and report["fs_low"]
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (40, 1000))
+    report = cache_budget.from_environment(cache, env)
+    assert report is not None and report["evicted"] == ["target/new"]
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (200, 1000))
     # With room on the disk nothing is measured.
     monkeypatch.setattr(
         cache_budget, "enforce", lambda *_a, **_k: pytest.fail("measured")

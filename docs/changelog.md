@@ -7,10 +7,16 @@ For detailed information on each version, please visit the [Piceli GitHub Releas
 ## Version 0.121.0
 
 - **The image build cache of a docker build host no longer fills its disk.** The
-  volume `piceli-build-cache` had no limit. Before each build, the least recently
-  used directories now go while the host's disk has less than 15% free.
-  `BuildHost.docker(..., build_cache_max="200Gi")` also limits its size. What a
-  running build uses is never evicted, on build hosts and in the cluster.
+  volume `piceli-build-cache` had no limit. Before each build, old cached output now
+  goes while the host's disk has less than 15% free.
+  `BuildHost.docker(..., build_cache_max="200Gi")` also limits its size.
+- **A build cache is trimmed inside its cargo targets first**, on build hosts and in
+  the cluster: the crates' outputs not used for the longest time go, instead of a
+  whole target, so the next build is not cold. A directory a running build uses is
+  never evicted whole. Both of cargo's layouts are supported (it changed in 1.100),
+  and what an older cargo left goes at the next build, whatever the free space.
+  **After upgrading**, the first build on a host with a nearly full disk may delete
+  many gigabytes of old cache.
 - **A build host that switches its builder image keeps moving symbol files** out
   of the build's folder. After a switch it left them there, so the folder grew
   with every build.

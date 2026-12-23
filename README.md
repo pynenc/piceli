@@ -63,13 +63,11 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.120
+## What's new in 0.121
 
-- **A core to learn first.** `piceli --help`, the documentation and the agent
-  guide start with the commands you need to deploy an app; everything else is an
-  extra. No command was removed.
-- **`piceli help-json COMMAND`** prints one command or group instead of all of
-  them, and an agent's guide to plan, approve and apply fits in one read.
+- **Build hosts keep their disk free.** The image build cache of a Docker build
+  host is trimmed before a build when the disk is nearly full: old outputs of
+  single crates go first, so the next build stays warm.
 
 ## Installation
 
