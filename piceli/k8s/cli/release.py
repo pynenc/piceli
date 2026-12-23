@@ -202,7 +202,13 @@ def _runner(
         path = Path(spec).expanduser()
         if not path.is_file():
             raise ReleaseSpecError(f"release spec not found: {spec}")
-        loaded = ReleaseSpec.from_toml(path)
+        from piceli.k8s.manifest_spec import is_apply_file, read_apply_file
+
+        loaded = (
+            read_apply_file(path)
+            if is_apply_file(path)
+            else ReleaseSpec.from_toml(path)
+        )
         scope = release_scope(loaded)
     local = scope.settings.backend == "local"
     if local and (pipeline is None or not write):
@@ -302,8 +308,14 @@ def _diff_index(report: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]
 
 
 def _describe_plan(
-    result: Any, spec: str, command: str, env: str | None = None
+    result: Any,
+    spec: str,
+    command: str,
+    env: str | None = None,
+    *,
+    approve_with: str | None = None,
 ) -> None:
+    """The plan for people; ``approve_with`` replaces the printed command."""
     counts = ", ".join(f"{n} {op}" for op, n in result.counts.items()) or "no actions"
     _say(f"release {result.release} ({result.mode}, {result.intent}): {counts}")
     report = result.to_dict()
@@ -322,6 +334,11 @@ def _describe_plan(
             _say(f"  secret {item['secret']} → {item['name']} ({item['why']})")
         else:
             _say(f"  delete {item['name']} ({item['why']})")
+    for name in report.get("kept_secrets", ()):
+        _say(
+            f"  secret {name}: keeps the values it has now (a rollback never "
+            "changes them)"
+        )
     for item in report["drift"]:
         resource = item["resource"]
         _say(
@@ -365,8 +382,12 @@ def _describe_plan(
         )
     _say(f"plan hash: {result.plan_hash} (valid until {result.expires_at})")
     _say(
-        f"approve with: piceli release {command} --spec {spec}"
-        + (f" --env {env}" if env else "")
+        "approve with: "
+        + (
+            approve_with
+            or f"piceli release {command} --spec {spec}"
+            + (f" --env {env}" if env else "")
+        )
         + f" --approve {result.plan_hash}"
     )
 
@@ -405,6 +426,10 @@ def _write_note(action: dict[str, Any]) -> str:
             f"{'deleted' if replace['propagation'] == 'Background' else 'orphaned'}]"
         )
     removes = action.get("removes")
+    if action.get("updates_secret"):
+        return "  [writes new values into this Secret" + (
+            "; removes " + ", ".join(removes) + "]" if removes else "]"
+        )
     if removes:
         return (
             "  [removes fields an earlier release declared: " + ", ".join(removes) + "]"
@@ -494,7 +519,11 @@ def _finish(outcome: dict[str, Any]) -> None:
         )
     _describe_checks(outcome.get("checks"))
     if failed and outcome.get("diagnosis"):
+        from piceli.k8s.ops.executor import precondition_text
+
         describe_diagnosis(outcome["diagnosis"], reason)
+        if refused := precondition_text(outcome["diagnosis"].get("precondition")):
+            _say(f"failed: {refused}")
     _say(
         f"{outcome['intent']} {outcome['release']}: {state}"
         + (

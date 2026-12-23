@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
@@ -52,6 +52,9 @@ from piceli.k8s.release_secret_spec import (  # noqa: F401 (re-exported)
     VaultSecretSpec,
     check_secrets,
 )
+
+if TYPE_CHECKING:
+    from piceli.k8s.release import ReleaseSource
 
 BUILD_RECEIPT_REVISION = "piceli.build-receipt.v1"
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -349,6 +352,10 @@ class ImageSpec(_Strict):
         return self
 
 
+#: The composition of a release made from plain manifests (``piceli apply``).
+MANIFESTS_COMPOSITION = "piceli.k8s.manifest_spec:compose"
+
+
 class ReleaseSpecModel(_Strict):
     target: TargetSpec
     release: ReleaseSettings
@@ -371,7 +378,12 @@ class ReleaseSpecModel(_Strict):
         for name in self.secrets:
             if not _SECRET_NAME.fullmatch(name):
                 raise ValueError(f"invalid secret name {name!r}")
-        if not self.images and self.images_from is None:
+        if (
+            not self.images
+            and self.images_from is None
+            # Plain manifests carry their image references themselves.
+            and self.release.composition != MANIFESTS_COMPOSITION
+        ):
             raise ValueError("declare [images] or images_from")
         if self.images_from == ():
             raise ValueError("images_from lists no receipt")
@@ -849,6 +861,32 @@ class ReleaseSpec:
     model: ReleaseSpecModel
     base: Path
     path: Path | None = None
+
+    # What a release made from plain manifests changes (0.122.0; see
+    # :mod:`piceli.k8s.manifest_spec`). Every other release keeps these.
+    #: Refuse objects another deployment tool manages.
+    other_tools: ClassVar[bool] = False
+    #: List the live objects the release no longer declares when it keeps them.
+    lists_dropped: ClassVar[bool] = False
+
+    @property
+    def given(self) -> Mapping[str, Any]:
+        """Private values that travel beside the spec, by secret input name."""
+        return {}
+
+    @property
+    def left_out(self) -> tuple[str, ...]:
+        """What the caller left out of the release; part of the plan hash."""
+        return ()
+
+    @property
+    def plan_options(self) -> Mapping[str, Any]:
+        """Stored beside a pending plan, to read the same input again."""
+        return {}
+
+    def source(self) -> ReleaseSource | None:
+        """The release's provenance, or ``None``: its images."""
+        return None
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any], base: Path) -> ReleaseSpec:

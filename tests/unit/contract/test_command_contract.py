@@ -80,6 +80,16 @@ CASES: dict[str, tuple[Argv, str]] = {
             "retention",
         )
     },
+    "apply": (
+        lambda p: [
+            "apply",
+            str(p / "missing.yaml"),
+            *("--name", "shop", "--namespace", "shop", "--plan"),
+            *("--kubeconfig", str(p / "kubeconfig"), "--context", "none"),
+            *("--state-dir", str(p / "state")),
+        ],
+        "manifests-unreadable",
+    ),
     "heavy run": (lambda p: ["heavy", "run"], "heavy-command-empty"),
     "login": (
         lambda p: ["login", "my-cluster", "--kubeconfig", str(p / "missing.yaml")],

@@ -44,6 +44,7 @@ def test_worker_uses_admitted_actor_after_request_scope_ends(tmp_path: Path) -> 
             tmp_path,
             cluster.kubeconfig(tmp_path / "explicit-kubeconfig"),
             cluster.namespace,
+            readiness=20,
         )
         policy = ScopePolicy(
             {
@@ -180,7 +181,9 @@ def test_oidc_manual_deploy_and_revoked_scope(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("<!doctype html><title>Piceli</title>")
     with fake_cluster() as cluster, issuer() as (issuer_url, _flags):
         config = cluster.kubeconfig(tmp_path / "explicit-kubeconfig")
-        local_query, local_operations = service(tmp_path, config, cluster.namespace)
+        local_query, local_operations = service(
+            tmp_path, config, cluster.namespace, readiness=20
+        )
         principal_id = hashlib.sha256(
             (issuer_url + "\0operator-1").encode()
         ).hexdigest()

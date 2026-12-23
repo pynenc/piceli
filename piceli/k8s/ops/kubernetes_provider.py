@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 
 from piceli.k8s.ops.bounds import bounded_call, positive, seconds, strict_json, text
 from piceli.k8s.ops.discovery import (
+    LAST_APPLIED_ANNOTATION,
     RELEASE_NAMESPACE_ANNOTATION,
     RETAINED_KINDS,
     ApiResource,
@@ -44,7 +45,6 @@ from piceli.k8s.ops.plan import (
 
 OWNER_ANNOTATION = "piceli.io/owner"
 OPERATION_ANNOTATION = "piceli.io/operation"
-LAST_APPLIED_ANNOTATION = "kubectl.kubernetes.io/last-applied-configuration"
 
 
 def _entry(value: dict[str, Any]) -> FieldManagerEntry:

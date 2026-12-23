@@ -57,6 +57,7 @@ FIRST_ARGUMENT = {
     "QueryError",
     "EvaluationError",
     "RestorePointError",
+    "ManifestError",
     "PublishError",
     "HeavyError",
     "ClusterError",
@@ -160,6 +161,7 @@ DYNAMIC = {
     # k8s/release_runner._declared_match: f"{what}-entry-not-declared"
     "adopt-entry-not-declared",
     "replace-entry-not-declared",
+    "update-secret-entry-not-declared",
     # k8s/cli/release.py: an execution that failed without a failure category
     "execution-not-ready",
     # k8s/cli/inputs.py: phase defaults passed to _reject(error, default)

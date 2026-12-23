@@ -91,10 +91,23 @@ the `preview_hash`.
   otherwise exit `3` with `approval-policy-exceeded`. Show the owner
   `policy.violations`. Never split a change to fit.
 
+## Apply manifests
+
+For YAML or `helm template` output, with no Python ({doc}`apply`):
+
+```sh
+piceli apply shop.yaml --name shop --namespace shop --kubeconfig F --context C --plan
+piceli apply shop.yaml --name shop --namespace shop --kubeconfig F --context C --approve <hash>
+```
+
+Show the plan and wait, as above. Render a chart to a file once and use that file for
+both steps. `--skip-hooks`, `--adopt`, `--replace`, `--update-secret` and `--prune` are the
+owner's choice: report the refusal and ask. Never work around `owned-by-gitops`.
+
 ## Roll back and operate a release
 
 `piceli release` works on what `piceli deploy` deployed: pass
-`--spec app.py:pipeline` (or a `release.toml`, whose cycle is `release plan`, then
+`--spec app.py:pipeline` (for `piceli apply`, `.piceli/<name>/apply.json`; or a `release.toml`, whose cycle is `release plan`, then
 `release apply --approve <hash>`).
 
 ```sh
@@ -133,6 +146,7 @@ None of these changes a cluster. Some write local files.
 - `piceli deploy … --plan`, `piceli release plan`, `piceli release preview`,
   `piceli release diff`, `piceli release status`, `piceli release orphans --spec …`
   without `--prune`, `piceli release secret show` without `--reveal`.
+- `piceli apply … --plan`.
 - `piceli status`, `piceli runs`, `piceli watch`, `piceli state show`,
   `piceli state pull`, `piceli state export` without `--include-secrets`.
 - `piceli import live`, `piceli import yaml`, `piceli codegen crd`: write one typed
@@ -144,7 +158,7 @@ None of these changes a cluster. Some write local files.
 | Command | Changes | Approve with |
 | --- | --- | --- |
 | `piceli deploy` | Builds, pushes images, the cluster | The combined hash from `--plan` |
-| `piceli release apply`, `piceli release rollback` | The cluster | The plan hash each prints |
+| `piceli apply`, `piceli release apply`, `piceli release rollback` | The cluster | The plan hash each prints |
 | `piceli release resume`, `piceli deploy … --resume` | The cluster (an approved run) | The owner's go-ahead |
 | `piceli release orphans` with `--prune` | Deletes leftover objects | The plan hash it prints, after the owner read the list |
 | `piceli release stop`, `piceli release retention` | Local release records | The owner's go-ahead |

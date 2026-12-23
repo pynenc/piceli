@@ -99,6 +99,13 @@ custom resource, network policy, SOPS secret and checks.
 `piceli deploy`: plan, apply and check in one resumable run.
 :::
 
+:::{grid-item-card} Approve any manifests
+:link: apply
+:link-type: doc
+
+`piceli apply`: plan and approve Helm output or plain YAML, no Python.
+:::
+
 :::{grid-item-card} Releases from a spec
 :link: release_cli
 :link-type: doc
@@ -186,6 +193,7 @@ environments
 reference_app
 deploy
 plans_and_diffs
+apply
 release_cli
 checks
 pre_rollout_checks

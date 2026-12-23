@@ -501,9 +501,27 @@ class AwsSecretSpec(_Strict):
         return f"{where}#{self.key}" if self.key else where
 
 
-ExternalSpec = SopsSecretSpec | VaultSecretSpec | AwsSecretSpec
+class GivenSecretSpec(_Strict):
+    """A private value read from a manifest (``piceli apply``).
+
+    Internal: it is not part of :data:`GeneratorSpec`, so no spec file can
+    declare it. The value itself travels beside the spec
+    (``ReleaseSpec.given``), never in it.
+    """
+
+    type: Literal["given"] = "given"
+    object: str
+    pointer: str
+    encoding: Literal["json"] = "json"
+
+    def source(self) -> str:
+        """Public description of where the value comes from (never the value)."""
+        return f"manifest:{self.object}{self.pointer}"
+
+
+ExternalSpec = SopsSecretSpec | VaultSecretSpec | AwsSecretSpec | GivenSecretSpec
 #: Generator types whose value comes from an external source at every plan.
-EXTERNAL_TYPES = (SopsSecretSpec, VaultSecretSpec, AwsSecretSpec)
+EXTERNAL_TYPES = (SopsSecretSpec, VaultSecretSpec, AwsSecretSpec, GivenSecretSpec)
 
 
 def is_external(spec: object) -> bool:

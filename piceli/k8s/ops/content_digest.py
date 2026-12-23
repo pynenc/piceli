@@ -460,6 +460,19 @@ def _secret_digest(manifest: Mapping[str, Any]) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def without_secret_digests(manifest: dict[str, Any]) -> dict[str, Any]:
+    """``manifest`` without its ``piceli.io/secrets-digest``.
+
+    Two builds of one release compare equal this way: only the one that was
+    planned knows the values the digest is made from.
+    """
+    template = _template(manifest)
+    annotations = ((template or {}).get("metadata") or {}).get("annotations")
+    if isinstance(annotations, dict):
+        annotations.pop(SECRET_DIGEST_ANNOTATION, None)
+    return manifest
+
+
 def carry_live_secret_digests(
     composition: DeploymentComposition, live: Mapping[ResourceRef, Mapping[str, Any]]
 ) -> DeploymentComposition:

@@ -63,6 +63,8 @@ class ReleaseSource:
     delivered on its own. For ``oci-set``, ``images`` maps each image (a
     component or container name) to its digest and ``identity`` is the
     digest of that canonical map; build one with :meth:`image_set`.
+    ``manifests`` (0.122.0) is the digest of the plain manifests a
+    ``piceli apply`` read, private values aside.
     """
 
     kind: str
@@ -73,12 +75,14 @@ class ReleaseSource:
     images: Mapping[str, str] | None = field(default=None, hash=False)
 
     def __post_init__(self) -> None:
-        if self.kind not in {"git", "dirty", "oci", "oci-set"}:
+        if self.kind not in {"git", "dirty", "oci", "oci-set", "manifests"}:
             raise ValueError("unsupported release source kind")
         if self.kind == "git" and not _GIT.fullmatch(self.identity):
             raise ValueError("Git release identity must be an immutable commit")
         if self.kind == "dirty" and not _SHA256.fullmatch(self.identity):
             raise ValueError("dirty release identity must be a sha256 closure")
+        if self.kind == "manifests" and not _SHA256.fullmatch(self.identity):
+            raise ValueError("a manifests release identity must be a sha256 digest")
         if self.kind == "oci" and not _SHA256.fullmatch(self.identity):
             raise ValueError("OCI release identity must be an immutable digest")
         if self.dirty_closure_sha256 and not _SHA256.fullmatch(

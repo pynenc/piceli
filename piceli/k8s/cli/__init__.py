@@ -5,6 +5,7 @@ from typer.core import TyperGroup
 
 from piceli.cli_contract import core_groups
 from piceli.k8s.cli.access import register as register_access_commands
+from piceli.k8s.cli.apply import register as register_apply_command
 from piceli.k8s.cli.build import app as build_app
 from piceli.k8s.cli.builder import register as register_builder_commands
 from piceli.k8s.cli.bundle import register as register_bundle_commands
@@ -75,6 +76,7 @@ app.command("render")(render)
 app.add_typer(state_app, name="state")
 app.add_typer(ui_app, name="ui")
 register_contract_commands(app)
+register_apply_command(app)
 register_access_commands(app)
 register_maintenance_commands(app)
 register_heavy_commands(app)

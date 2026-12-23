@@ -224,6 +224,82 @@ def public_manifest(manifest: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     return public, changed
 
 
+#: The annotation in which ``kubectl apply`` keeps a copy of the whole object,
+#: Secret values included.
+LAST_APPLIED_ANNOTATION = "kubectl.kubernetes.io/last-applied-configuration"
+_PRIVATE_WORD = re.compile(
+    r"(^|_)(pass|pwd|passphrase|secrets|tokens|credentials|dsn)(_|$)"
+    r"|passw(or)?ds?(_|$)|(^|_)auth$"
+    r"|(^|_)(api_?|access_?|account_|private|secret_?|encryption_|signing_|master_"
+    r"|license_|shared_|ssh_|hmac_)keys?(_|$)"
+)
+_PRIVATE_URL = re.compile(r"://[^/\s:@]*:(?!\$[({])[^/\s@]+@")
+_NOT_A_VALUE = ("_file", "_path", "_dir", "_name")
+_MOUNTED = re.compile(
+    r"/(app|config|data|etc|home|mnt|opt|root|run|secrets?|srv|tmp|usr|var|vault)/"
+)
+
+
+def _holds_private(name: Any, value: Any) -> bool:
+    """Whether a variable or a ConfigMap entry holds a private value: by its
+    name (``PGPASSWORD``, ``API_KEY``), or a URL with a password in it."""
+    if not isinstance(value, str) or not value or value.startswith(("$(", "${")):
+        return False
+    word = _normalized_key(str(name))
+    named = _SENSITIVE_KEY.search(word) or _PRIVATE_WORD.search(word)
+    if named and not word.endswith(_NOT_A_VALUE):
+        # A password may start with a slash: only a usual place is a path.
+        return not (_is_file_path(value) and _MOUNTED.match(value))
+    return "\n" not in value and _PRIVATE_URL.search(value) is not None
+
+
+def shown_manifest(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """``manifest`` as people may see it: :func:`public_manifest`, and more.
+
+    That one decides which fields a composition must bind to a secret, so it
+    has to stay as it is. This one only hides: it also covers variables and
+    ConfigMap entries with other usual names for a private value, and drops
+    kubectl's copy of the object.
+    """
+    shown = _hide(public_manifest(dict(manifest))[0])
+    data = shown.get("data")
+    if shown.get("kind") == "ConfigMap" and isinstance(data, dict):
+        shown["data"] = {
+            key: "<redacted>" if _holds_private(key, item) else item
+            for key, item in data.items()
+        }
+    metadata = shown.get("metadata")
+    annotations = metadata.get("annotations") if isinstance(metadata, dict) else None
+    if isinstance(annotations, dict) and LAST_APPLIED_ANNOTATION in annotations:
+        shown["metadata"] = {
+            **metadata,
+            "annotations": {
+                key: item
+                for key, item in annotations.items()
+                if key != LAST_APPLIED_ANNOTATION
+            },
+        }
+    return shown
+
+
+def _hide(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_hide(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {key: _hide(item) for key, item in value.items()}
+    env = result.get("env")
+    if isinstance(env, list):
+        result["env"] = [
+            {**item, "value": "<redacted>"}
+            if isinstance(item, dict)
+            and _holds_private(item.get("name"), item.get("value"))
+            else item
+            for item in env
+        ]
+    return result
+
+
 class ResourceScope(StrEnum):
     NAMESPACED = "namespaced"
     CLUSTER = "cluster"

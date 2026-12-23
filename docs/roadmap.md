@@ -161,6 +161,7 @@ What you need to deploy an app: learn this first.
 | Engine: discovery, plans, executor, journals (Python API) | {doc}`deployment_planning` | preview |
 | Deploy from source (`piceli deploy`, `piceli.pipeline`, `--ref`) | {doc}`deploy` | preview |
 | Deploy from CI with an approval step | {doc}`ci` | preview |
+| Any manifests, no Python (`piceli apply`) | {doc}`apply` | preview |
 | Releases from a spec (`piceli release`) | {doc}`release_cli` | preview |
 | Post-deploy checks and automatic rollback | {doc}`checks` | preview |
 | Pre-rollout and upgrade checks | {doc}`pre_rollout_checks` | experimental |

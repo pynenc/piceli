@@ -597,6 +597,25 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "(including an unreadable cluster). Probes forwards on 127.0.0.1 only. "
             "JSON schema: docs/schemas/piceli-status-v1.schema.json.",
         ),
+        # ------------------------------------------------------ manifests
+        "apply": _C(
+            "Plan, approve and apply any Kubernetes manifests (a file, a folder or -).",
+            contract="conforms",
+            reads=("manifests (file, folder or stdin)", "kubeconfig or profile"),
+            writes=(
+                "state_dir (.piceli/<name>: plans, catalog, journal, secret store)",
+                "the namespace's shared state with --state cluster",
+            ),
+            cluster="writes",
+            approval_required=True,
+            safe_to_retry=False,
+            exit_codes=_RELEASE_EXIT,
+            notes="--plan never changes the cluster and prints the plan hash; "
+            "--approve HASH reads the input again and refuses one that changed "
+            "(manifests-changed). Prints key names of Secrets, never values. "
+            "After an interruption: `piceli release resume --spec "
+            ".piceli/<name>/apply.json`.",
+        ),
         # ------------------------------------------------------ release
         "release plan": _C(
             "Capture live discovery and persist an approvable plan.",
@@ -3484,6 +3503,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
 CORE_COMMANDS: tuple[str, ...] = (
     "render",
     "deploy",
+    "apply",
     "status",
     "access",
     "access stop",
