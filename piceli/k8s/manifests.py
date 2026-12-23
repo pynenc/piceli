@@ -22,7 +22,7 @@ import json
 import math
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -131,6 +131,15 @@ class Manifests:
     #: charts give test pods a new name on every render.
     never_run: tuple[str, ...] = ()
 
+    def complete(self) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+        """Each object as it was given, and its private values by pointer."""
+        for manifest, fields in zip(self.objects, self.private, strict=True):
+            whole = json.loads(json.dumps(manifest))
+            values = {item.pointer: self.values[item.name] for item in fields}
+            for pointer, value in values.items():
+                replace_pointer(whole, pointer, value)
+            yield whole, values
+
     @property
     def digest(self) -> str:
         """The digest of what is applied, private values aside."""
@@ -154,10 +163,37 @@ def read_manifests(
         ``manifests-empty``, ``manifests-hooks``, ``manifests-namespace`` or
         ``manifests-cluster-kind``.
     """
+    return _chosen(_texts(source, state_dir), namespace, skip_hooks)
+
+
+def manifests_from_text(
+    text: str, namespace: str, *, skip_hooks: bool = False, max_bytes: int
+) -> Manifests:
+    """:func:`read_manifests` for text that came from a program (an agent).
+
+    Stricter: at most ``max_bytes``, and no YAML aliases, with which a few bytes
+    grow into millions of values. The objects are what a write would hold
+    (:func:`_as_written`), because a person reads them.
+    """
+    where = "the manifests"
+    if len(text.encode("utf-8", "surrogatepass")) > max_bytes:
+        raise ManifestError(
+            "manifests-unreadable", f"{where} are larger than {max_bytes} bytes"
+        )
+    return _chosen([(where, text)], namespace, skip_hooks, program=True)
+
+
+def _chosen(
+    texts: Iterable[tuple[str, str]],
+    namespace: str,
+    skip_hooks: bool,
+    *,
+    program: bool = False,
+) -> Manifests:
     documents = [
         (where, item)
-        for where, text in _texts(source, state_dir)
-        for item in _documents(where, text)
+        for where, text in texts
+        for item in _documents(where, text, not program)
     ]
     objects, left_out, never_run = _without_hooks(documents, skip_hooks)
     if not objects:
@@ -169,6 +205,9 @@ def read_manifests(
             + "; if a command produced it, check that the command succeeded",
         )
     _place(objects, namespace)
+    if program:
+        for manifest in objects:
+            _as_written(manifest, namespace)
     return replace(
         _take_private(objects), left_out=tuple(left_out), never_run=tuple(never_run)
     )
@@ -267,13 +306,20 @@ def _scalar(text: str) -> bool | int | float | str | None:
 
 
 @functools.cache
-def _loader() -> Any:
+def _loader(aliases: bool = True) -> Any:
     """A YAML loader that reads unquoted values with :func:`_scalar`."""
     import yaml
 
     names = {bool: "bool", int: "int", float: "float", str: "str"}
 
     class Loader(yaml.SafeLoader):
+        def compose_node(self, parent: Any, index: Any) -> Any:
+            if not aliases and self.check_event(yaml.AliasEvent):
+                raise yaml.composer.ComposerError(
+                    None, None, "alias", self.peek_event().start_mark
+                )
+            return super().compose_node(parent, index)
+
         def resolve(self, kind: Any, value: Any, implicit: Any) -> Any:
             if kind is not yaml.ScalarNode or not implicit[0]:
                 return super().resolve(kind, value, implicit)
@@ -299,7 +345,7 @@ def _loader() -> Any:
     return Loader
 
 
-def _load(where: str, text: str) -> list[Any]:
+def _load(where: str, text: str, aliases: bool = True) -> list[Any]:
     """The documents of one file: JSON as it is, anything else as YAML."""
     import yaml
 
@@ -309,7 +355,15 @@ def _load(where: str, text: str) -> list[Any]:
         except (ValueError, RecursionError):
             pass  # YAML that starts with a brace, or a mistake it will place
     try:
-        return list(yaml.load_all(text, Loader=_loader()))
+        return list(yaml.load_all(text, Loader=_loader(aliases)))
+    except yaml.composer.ComposerError as error:
+        if error.problem == "alias":
+            raise ManifestError(
+                "manifests-invalid",
+                f"{where}: YAML aliases (*name) are not accepted here; write the "
+                "values out",
+            ) from None
+        mark = error.problem_mark
     except (yaml.YAMLError, ValueError, LookupError, TypeError) as error:
         mark = getattr(error, "problem_mark", None)
     except (AttributeError, RecursionError):
@@ -330,8 +384,8 @@ def _json_documents(text: str) -> list[Any]:
     return found
 
 
-def _documents(where: str, text: str) -> Iterator[dict[str, Any]]:
-    for index, document in enumerate(_load(where, text), 1):
+def _documents(where: str, text: str, aliases: bool = True) -> Iterator[dict[str, Any]]:
+    for index, document in enumerate(_load(where, text, aliases), 1):
         if document is None:
             continue
         place = f"{where}, document {index}"
@@ -369,6 +423,12 @@ def _object(where: str, document: Any) -> dict[str, Any]:
         raise ManifestError(
             "manifests-invalid",
             f"{where}: every object needs apiVersion, kind and metadata.name",
+        )
+    names = (value["apiVersion"], value["kind"], metadata["name"])
+    if not all(item.isprintable() for item in names):
+        raise ManifestError(
+            "manifests-invalid",
+            f"{where}: an apiVersion, kind or name holds control characters",
         )
     value.pop("status", None)
     annotations = metadata.get("annotations")
@@ -502,10 +562,27 @@ def _without_hooks(
     return objects, sorted(left_out), sorted(never_run)
 
 
+def _reserved(manifest: Mapping[str, Any]) -> bool:
+    """Whether an object would pass for one of Piceli's own records."""
+    metadata = manifest["metadata"]
+    labels = metadata.get("labels")
+    return metadata["name"].startswith(("piceli-state-", "piceli-lock-")) or (
+        isinstance(labels, dict) and "piceli.io/state" in labels
+    )
+
+
 def _place(objects: list[dict[str, Any]], namespace: str) -> None:
     """Give every object its namespace; refuse what one release cannot hold."""
     elsewhere: list[str] = []
     refused: list[str] = []
+    reserved = sorted(label(item) for item in objects if _reserved(item))
+    if reserved:
+        raise ManifestError(
+            "manifests-reserved",
+            "Piceli keeps its own records under these names, so an input never "
+            f"holds them: {', '.join(reserved)}. Take them out, or rename them",
+            details={"objects": reserved},
+        )
     for manifest in objects:
         metadata = manifest["metadata"]
         kind = manifest["kind"]
@@ -553,6 +630,56 @@ def _place(objects: list[dict[str, Any]], namespace: str) -> None:
                 "manifests-invalid", f"{label(manifest)} is in the input twice"
             )
         seen.add(key)
+
+
+#: What the engine reads of an object with pods: outer maps first.
+_WITH_PODS = {("apps/v1", kind) for kind in ("DaemonSet", "Deployment", "StatefulSet")}
+_MAPS_OF_PODS = (
+    ("spec",),
+    ("spec", "template"),
+    ("spec", "template", "metadata"),
+    ("spec", "template", "metadata", "annotations"),
+    ("spec", "template", "spec"),
+)
+
+
+def _as_written(manifest: dict[str, Any], namespace: str) -> None:
+    """Take out what Piceli never writes or writes itself (an exported object and
+    the output of ``piceli render`` have it), and put in what it adds."""
+    from piceli.k8s.ops.content_digest import (
+        CONFIG_DIGEST_ANNOTATION,
+        SECRET_DIGEST_ANNOTATION,
+        pod_template,
+    )
+    from piceli.k8s.ops.plan import EXECUTION_ANNOTATIONS, RUNTIME_METADATA
+
+    def without(metadata: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
+        found = metadata.pop("annotations", None) or {}
+        return {key: item for key, item in found.items() if key not in names}
+
+    metadata = manifest["metadata"]
+    for key in RUNTIME_METADATA:
+        metadata.pop(key, None)
+    annotations = without(metadata, EXECUTION_ANNOTATIONS)
+    if (manifest["apiVersion"], manifest["kind"]) in RELEASE_CLUSTER_KINDS:
+        annotations.setdefault(RELEASE_NAMESPACE_ANNOTATION, namespace)
+    if annotations:
+        metadata["annotations"] = annotations
+    if (manifest["apiVersion"], manifest["kind"]) in _WITH_PODS:
+        for path in _MAPS_OF_PODS:
+            value: Any = manifest
+            for key in path:
+                value = {} if value is None else value.get(key, {})
+            if not isinstance(value, dict | None):
+                raise ManifestError(
+                    "manifests-invalid",
+                    f"{label(manifest)}: {'.'.join(path)} is not a map",
+                )
+    pods = (pod_template(manifest) or {}).get("metadata")
+    if pods and pods.get("annotations"):
+        left = without(pods, {CONFIG_DIGEST_ANNOTATION, SECRET_DIGEST_ANNOTATION})
+        if left:
+            pods["annotations"] = left
 
 
 # ------------------------------------------------------------- private values

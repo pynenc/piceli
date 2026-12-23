@@ -8285,6 +8285,7 @@
     "adopt_resources",
     "approval_policy",
     "field_manager",
+    "guarded",
     "inherited_owner_ids",
     "keep_other_tools",
     "left_out",
@@ -8299,6 +8300,7 @@
     "adopt_resources",
     "approval_policy",
     "field_manager",
+    "guarded",
     "inherited_owner_ids",
     "keep_other_tools",
     "left_out",
@@ -9519,6 +9521,7 @@
     ],
     "records": [],
     "remove": [
+     "deselect",
      "names"
     ],
     "select": [
@@ -9699,6 +9702,7 @@
     "other_tools",
     "path",
     "plan_options",
+    "ran_only",
     "resolve",
     "secret_store_path",
     "source",
@@ -12541,6 +12545,7 @@
     "subcommands": [
      "access",
      "apply",
+     "approve",
      "artifacts",
      "build",
      "builder",
@@ -12566,6 +12571,7 @@
      "login",
      "logout",
      "logs",
+     "mcp",
      "observe",
      "operator",
      "profiles",
@@ -12634,6 +12640,15 @@
      "--state-dir",
      "--transport",
      "--update-secret"
+    ],
+    "subcommands": []
+   },
+   "approve": {
+    "arguments": [
+     "request"
+    ],
+    "flags": [
+     "--key"
     ],
     "subcommands": []
    },
@@ -14395,6 +14410,24 @@
     ],
     "subcommands": []
    },
+   "mcp": {
+    "arguments": [],
+    "flags": [
+     "--allow-exec",
+     "--approvers",
+     "--context",
+     "--exec-sha256",
+     "--hardware-keys-only",
+     "--kubeconfig",
+     "--name",
+     "--namespace",
+     "--profile",
+     "--state-dir",
+     "--transport",
+     "--valid-for"
+    ],
+    "subcommands": []
+   },
    "observe": {
     "arguments": [],
     "flags": [],
@@ -15634,6 +15667,8 @@
    "access-unknown-forward",
    "adopt-and-replace",
    "adopt-entry-not-declared",
+   "agent-retained-values",
+   "agent-secret-takeover",
    "ambiguous-content-blocked",
    "ambiguous-delete-blocked",
    "ambiguous-write-blocked",
@@ -15641,11 +15676,27 @@
    "applied-resource-drift",
    "apply-crashloop",
    "apply-state-in-cluster",
+   "approval-declined",
+   "approval-expired",
+   "approval-invalid",
+   "approval-key-unprotected",
+   "approval-missing",
+   "approval-needs-terminal",
+   "approval-not-touched",
+   "approval-nothing",
+   "approval-plan-differs",
    "approval-policy-exceeded",
    "approval-policy-invalid",
    "approval-policy-missing",
+   "approval-queue-full",
+   "approval-request-invalid",
+   "approval-request-unknown",
+   "approval-sign-failed",
+   "approval-used",
+   "approvals-off",
    "approve-if-policy-flags-conflict",
    "approve-with-planning-flags",
+   "approvers-invalid",
    "auth-provider-refused",
    "authorization-expired",
    "backup-refused",
@@ -16137,7 +16188,9 @@
    "manifests-invalid",
    "manifests-namespace",
    "manifests-required",
+   "manifests-reserved",
    "manifests-unreadable",
+   "mcp-extra-missing",
    "mirror-digest-mismatch",
    "mirror-manifest-invalid",
    "mirror-platform-unavailable",
@@ -16261,6 +16314,8 @@
    "release-changes-pending",
    "release-history-malformed",
    "release-locked",
+   "release-name-taken",
+   "release-never-ready",
    "release-owner-mismatch",
    "release-prerollout-unsupported",
    "release-refused",
@@ -16373,6 +16428,7 @@
    "sign-failed",
    "sign-file-invalid",
    "sign-key-invalid",
+   "signed-approval-required",
    "signing-agent-failed",
    "smoke-env-secret",
    "smoke-failed",
@@ -16819,6 +16875,7 @@
     "class": "Workload"
    },
    "app": {},
+   "approval": {},
    "approval_policy": {},
    "artifacts": {},
    "bounds": {},
@@ -16838,6 +16895,7 @@
    "integrity": {},
    "k8s": {},
    "maintenance": {},
+   "mcp": {},
    "pipeline": {},
    "process_group": {},
    "profiles": {},
@@ -18399,6 +18457,9 @@
   "piceli.app.prerollout",
   "piceli.app.render",
   "piceli.app.resource",
+  "piceli.approval",
+  "piceli.approval.keys",
+  "piceli.approval.request",
   "piceli.approval_policy",
   "piceli.artifacts",
   "piceli.artifacts.attestations",
@@ -18594,6 +18655,7 @@
   "piceli.k8s.cli",
   "piceli.k8s.cli.access",
   "piceli.k8s.cli.apply",
+  "piceli.k8s.cli.approve",
   "piceli.k8s.cli.build",
   "piceli.k8s.cli.builder",
   "piceli.k8s.cli.bundle",
@@ -18620,6 +18682,7 @@
   "piceli.k8s.cli.infra",
   "piceli.k8s.cli.inputs",
   "piceli.k8s.cli.maintenance",
+  "piceli.k8s.cli.mcp",
   "piceli.k8s.cli.observe",
   "piceli.k8s.cli.operator",
   "piceli.k8s.cli.profiles",
@@ -18652,6 +18715,7 @@
   "piceli.k8s.env_access",
   "piceli.k8s.forward_relay",
   "piceli.k8s.forward_watchdog",
+  "piceli.k8s.manifest_session",
   "piceli.k8s.manifest_spec",
   "piceli.k8s.manifests",
   "piceli.k8s.observe",
@@ -18727,6 +18791,9 @@
   "piceli.maintenance.cache",
   "piceli.maintenance.doctor",
   "piceli.maintenance.heavy",
+  "piceli.mcp",
+  "piceli.mcp.loop",
+  "piceli.mcp.server",
   "piceli.pipeline",
   "piceli.pipeline.backend",
   "piceli.pipeline.checks",
@@ -18863,5 +18930,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.122.0"
+ "version": "0.123.0"
 }

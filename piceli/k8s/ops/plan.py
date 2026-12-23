@@ -28,6 +28,7 @@ from piceli.k8s.ops.discovery import (
     ResourceScope,
     ServerDryRun,
     public_manifest,
+    shown_manifest,
 )
 from piceli.k8s.ops.other_tools import owning_tool
 from piceli.k8s.ops.secret_names import (
@@ -48,8 +49,10 @@ if TYPE_CHECKING:
 
 PLAN_SCHEMA_VERSION = 3
 RETAIN_ANNOTATION = "piceli.io/retained"
+#: What :func:`~piceli.k8s.ops.discovery.shown_manifest` writes for a value.
+_HIDDEN = "<redacted>"
 
-_RUNTIME_METADATA = {
+RUNTIME_METADATA = {
     "creationTimestamp",
     "deletionGracePeriodSeconds",
     "deletionTimestamp",
@@ -59,7 +62,7 @@ _RUNTIME_METADATA = {
     "selfLink",
     "uid",
 }
-_EXECUTION_ANNOTATIONS = {"piceli.io/operation", "piceli.io/owner"}
+EXECUTION_ANNOTATIONS = {"piceli.io/operation", "piceli.io/owner"}
 _CLUSTER_SCOPED_KINDS = {
     "ClusterRole",
     "ClusterRoleBinding",
@@ -109,11 +112,11 @@ def _normalized_manifest(manifest: Mapping[str, Any]) -> dict[str, Any]:
     normalized.pop("status", None)
     metadata = normalized.get("metadata")
     if isinstance(metadata, dict):
-        for key in _RUNTIME_METADATA:
+        for key in RUNTIME_METADATA:
             metadata.pop(key, None)
         annotations = metadata.get("annotations")
         if isinstance(annotations, dict):
-            for key in _EXECUTION_ANNOTATIONS:
+            for key in EXECUTION_ANNOTATIONS:
                 annotations.pop(key, None)
             if not annotations:
                 metadata.pop("annotations", None)
@@ -820,6 +823,9 @@ class PlanAuthorization:
     # A prune keeps what Argo CD, Flux or Helm manages by now, although this
     # owner once wrote it (``piceli apply``).
     keep_other_tools: bool = False
+    # An agent made the desired objects, and must not learn whether a private
+    # value it sent is the live one (see :func:`_guarded`).
+    guarded: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1443,7 +1449,7 @@ def _removal_parts(pointer: str) -> list[str]:
         or (
             parts[0] == "metadata"
             and parts[1] == "annotations"
-            and parts[2] in _EXECUTION_ANNOTATIONS
+            and parts[2] in EXECUTION_ANNOTATIONS
         )
     ):
         raise ValueError(f"field removal cannot remove {pointer!r}")
@@ -1475,7 +1481,7 @@ def _dropped_keys(
             continue
         if path == ("metadata",) and key not in _METADATA_MAPS:
             continue
-        if path == ("metadata", "annotations") and key in _EXECUTION_ANNOTATIONS:
+        if path == ("metadata", "annotations") and key in EXECUTION_ANNOTATIONS:
             continue
         before, now = previous[key], live[key]
         if key in desired:
@@ -1801,7 +1807,12 @@ def immutable_changes(
         f"spec.{field}"
         for field in fields
         if field in removed
-        or (field in wanted and not manifest_contains(live.get(field), wanted[field]))
+        or (
+            field in wanted
+            and not _visibly_contains(
+                current.intent.manifest, desired.manifest, "spec", field
+            )
+        )
     )
 
 
@@ -1879,6 +1890,42 @@ def manifest_contains(actual: Any, expected: Any) -> bool:
     return bool(actual == expected)
 
 
+def _visibly_contains(
+    actual: Mapping[str, Any], expected: Mapping[str, Any], *path: str
+) -> bool:
+    """:func:`manifest_contains` for two whole manifests (or what both hold at
+    ``path``), where a value people may not see never equals one they may.
+
+    An agent can send a guess of a hidden value in a way that is not hidden (a
+    variable without its name). The answer must not tell whether it was right.
+    """
+
+    def contains(left: Any, right: Any, seen: Any, sent: Any) -> bool:
+        if isinstance(left, dict) and isinstance(right, dict):
+            return all(
+                key in left and contains(left[key], value, at(seen, key), at(sent, key))
+                for key, value in right.items()
+            )
+        if isinstance(left, list) and isinstance(right, list):
+            return len(left) == len(right) and all(
+                contains(left[index], value, at(seen, index), at(sent, index))
+                for index, value in enumerate(right)
+            )
+        return bool(left == right) and (seen == sent or seen != _HIDDEN)
+
+    def at(value: Any, key: Any) -> Any:
+        return value[key] if isinstance(value, dict | list) else value
+
+    sides: list[Any] = [
+        actual, expected, shown_manifest(actual), shown_manifest(expected)
+    ]  # fmt: skip
+    for part in path:
+        sides = [
+            side.get(part) if isinstance(side, Mapping) else side for side in sides
+        ]
+    return contains(*sides)
+
+
 _METADATA_MAPS = ("labels", "annotations")
 
 
@@ -1920,7 +1967,7 @@ def metadata_changes(
             continue
         actual = actual if isinstance(actual, Mapping) else {}
         for key, value in wanted.items():
-            if section == "annotations" and key in _EXECUTION_ANNOTATIONS:
+            if section == "annotations" and key in EXECUTION_ANNOTATIONS:
                 continue
             if actual.get(key) != value:
                 changes.append(f"{section}/{key}")
@@ -1942,6 +1989,59 @@ def metadata_patch(
             raise ValueError(f"invalid metadata change: {change!r}")
         patch.setdefault(section, {})[key] = source[key]
     return patch
+
+
+def _sends_a_hidden_value(live: Mapping[str, Any], desired: Mapping[str, Any]) -> bool:
+    """Whether ``desired`` holds, where people can see it, a value at a place
+    where the live object's is hidden. Equal or not: a guarded plan must not say.
+    """
+
+    def found(seen: Any, sent: Any) -> bool:
+        if isinstance(seen, dict) and isinstance(sent, dict):
+            return any(
+                found(seen[key], item) for key, item in sent.items() if key in seen
+            )
+        if isinstance(seen, list) and isinstance(sent, list):
+            return any(found(*pair) for pair in zip(seen, sent, strict=False))
+        return bool(seen == _HIDDEN and sent != _HIDDEN)
+
+    return found(shown_manifest(live), shown_manifest(desired))
+
+
+def _guarded(
+    desired: Mapping[ResourceRef, ResourceIntent],
+    observed: Mapping[ResourceRef, ObservedResource],
+    private: PrivateEvidence | None,
+) -> PrivateEvidence | None:
+    """The evidence a plan for an agent may use: only that of Secrets, which are
+    always named for an update. Any other object with private values counts as
+    changed, and a retained one, which could only be refused, is refused."""
+    retained = sorted(
+        f"{ref.kind}/{ref.name}"
+        for ref, resource in desired.items()
+        if resource.secret_bindings
+        and ref.kind != "Secret"
+        and ref in observed
+        and observed[ref].retained
+    )
+    if retained:
+        raise PrivateValuesOfRetained(
+            f"{', '.join(retained)}: a retained object is never rewritten, and "
+            "whether the private values you sent are the ones it holds is not said. "
+            "Take it out of the manifests, or send it without them"
+        )
+    if private is None:
+        return None
+    return PrivateEvidence(
+        frozenset(ref for ref in private.matching if ref.kind == "Secret"),
+        private.retained_differs,
+    )
+
+
+class PrivateValuesOfRetained(ValueError):
+    """A guarded plan would write private values into a retained object."""
+
+    code = "agent-retained-values"
 
 
 def _refuse_private_change(ref: ResourceRef, private: PrivateEvidence | None) -> None:
@@ -1991,7 +2091,7 @@ def retained_content_contained(
         desired.manifest,
         (binding.json_pointer for binding in desired.secret_bindings),
     )
-    return manifest_contains(
+    return _visibly_contains(
         without_metadata_maps(current.intent.manifest),
         without_metadata_maps(expected),
     )
@@ -2262,6 +2362,8 @@ def build_plan(
             raise ValueError(f"cannot replace {ref}: {refusal}")
         if _propagation_deletes_protected(replaced, snapshot):
             raise ValueError(f"cannot replace {ref}: retained descendants exist")
+    if authorization.guarded:
+        private = _guarded(desired, observed, private)
     dependencies = _desired_dependencies(composition)
     levels = _topological_levels(dependencies)
     scaled = autoscaled(composition, snapshot)
@@ -2301,25 +2403,36 @@ def build_plan(
                         _refuse_private_change(ref, private)
                 elif current.ownership is Ownership.UNMANAGED:
                     raise ValueError(f"resource requires explicit adoption: {ref}")
-                elif not (
-                    removals := tuple(
-                        pointer
-                        for pointer in planned_removals(
-                            previous.get(ref),
-                            desired[ref],
-                            current,
-                            authorization.field_manager,
-                            update_secret=ref in authorization.update_secrets,
+                elif (
+                    not (
+                        removals := tuple(
+                            pointer
+                            for pointer in planned_removals(
+                                previous.get(ref),
+                                desired[ref],
+                                current,
+                                authorization.field_manager,
+                                update_secret=ref in authorization.update_secrets,
+                            )
+                            # An autoscaler owns the replica count: never reset it.
+                            if not (ref in scaled and pointer == "/spec/replicas")
                         )
-                        # An autoscaler owns the replica count: never reset it.
-                        if not (ref in scaled and pointer == "/spec/replicas")
                     )
-                ) and (
-                    _equivalent(desired[ref], current.intent, snapshot.defaulted_fields)
-                    or server_equivalent(
-                        desired[ref], current, snapshot.server_dry_run(ref)
+                    and (
+                        not authorization.guarded
+                        or not _sends_a_hidden_value(
+                            current.intent.manifest, desired[ref].manifest
+                        )
                     )
-                    or (private is not None and ref in private.matching)
+                    and (
+                        _equivalent(
+                            desired[ref], current.intent, snapshot.defaulted_fields
+                        )
+                        or server_equivalent(
+                            desired[ref], current, snapshot.server_dry_run(ref)
+                        )
+                        or (private is not None and ref in private.matching)
+                    )
                 ):
                     operation = PlanOperation.NOOP
                 else:

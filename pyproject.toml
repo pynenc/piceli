@@ -1,6 +1,6 @@
 [project]
 name = "piceli"
-version = "0.122.0"
+version = "0.123.0"
 description = "Kubernetes infrastructure as typed Python: model, plan, apply and observe"
 authors = [{ name = "Luis Diaz", email = "code.luis.diaz@proton.me" }]
 license = "MIT"
@@ -52,6 +52,10 @@ telemetry = [
 ]
 # Kept so `piceli[crypto]` still installs: cryptography is a dependency (0.25.2).
 crypto = []
+# The server of `piceli mcp`.
+mcp = [
+    "mcp>=2.4,<3",
+]
 ui = [
     "authlib==1.8.0",
     "fastapi==0.142.0",
@@ -85,6 +89,7 @@ test = [
     "uvicorn>=0.35,<1",
     "authlib==1.8.0",
     "itsdangerous>=2.2,<3",
+    "mcp>=2.4,<3",
 ]
 lint = [
     "ruff>=0.14",

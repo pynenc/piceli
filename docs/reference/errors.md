@@ -41,6 +41,8 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`access-unknown-forward`](#error-access-unknown-forward) | access | no |
 | [`adopt-and-replace`](#error-adopt-and-replace) | release | no |
 | [`adopt-entry-not-declared`](#error-adopt-entry-not-declared) | release | no |
+| [`agent-retained-values`](#error-agent-retained-values) | mcp | no |
+| [`agent-secret-takeover`](#error-agent-secret-takeover) | mcp | no |
 | [`ambiguous-content-blocked`](#error-ambiguous-content-blocked) | execution | no |
 | [`ambiguous-delete-blocked`](#error-ambiguous-delete-blocked) | execution | no |
 | [`ambiguous-write-blocked`](#error-ambiguous-write-blocked) | execution | no |
@@ -48,11 +50,27 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`applied-resource-drift`](#error-applied-resource-drift) | execution | no |
 | [`apply-crashloop`](#error-apply-crashloop) | execution | no |
 | [`apply-state-in-cluster`](#error-apply-state-in-cluster) | apply | no |
+| [`approval-declined`](#error-approval-declined) | mcp | no |
+| [`approval-expired`](#error-approval-expired) | mcp | no |
+| [`approval-invalid`](#error-approval-invalid) | mcp | no |
+| [`approval-key-unprotected`](#error-approval-key-unprotected) | mcp | no |
+| [`approval-missing`](#error-approval-missing) | mcp | no |
+| [`approval-needs-terminal`](#error-approval-needs-terminal) | mcp | no |
+| [`approval-not-touched`](#error-approval-not-touched) | mcp | no |
+| [`approval-nothing`](#error-approval-nothing) | mcp | no |
+| [`approval-plan-differs`](#error-approval-plan-differs) | mcp | no |
 | [`approval-policy-exceeded`](#error-approval-policy-exceeded) | approval | no |
 | [`approval-policy-invalid`](#error-approval-policy-invalid) | approval | no |
 | [`approval-policy-missing`](#error-approval-policy-missing) | approval | no |
+| [`approval-queue-full`](#error-approval-queue-full) | mcp | no |
+| [`approval-request-invalid`](#error-approval-request-invalid) | mcp | no |
+| [`approval-request-unknown`](#error-approval-request-unknown) | mcp | no |
+| [`approval-sign-failed`](#error-approval-sign-failed) | mcp | no |
+| [`approval-used`](#error-approval-used) | mcp | no |
+| [`approvals-off`](#error-approvals-off) | mcp | no |
 | [`approve-if-policy-flags-conflict`](#error-approve-if-policy-flags-conflict) | approval | no |
 | [`approve-with-planning-flags`](#error-approve-with-planning-flags) | release | no |
+| [`approvers-invalid`](#error-approvers-invalid) | mcp | no |
 | [`auth-provider-refused`](#error-auth-provider-refused) | target | no |
 | [`authorization-expired`](#error-authorization-expired) | execution | no |
 | [`backup-refused`](#error-backup-refused) | observe | no |
@@ -544,7 +562,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`manifests-invalid`](#error-manifests-invalid) | apply | no |
 | [`manifests-namespace`](#error-manifests-namespace) | apply | no |
 | [`manifests-required`](#error-manifests-required) | apply | no |
+| [`manifests-reserved`](#error-manifests-reserved) | apply | no |
 | [`manifests-unreadable`](#error-manifests-unreadable) | apply | no |
+| [`mcp-extra-missing`](#error-mcp-extra-missing) | mcp | no |
 | [`mirror-digest-mismatch`](#error-mirror-digest-mismatch) | artifacts-registry | no |
 | [`mirror-manifest-invalid`](#error-mirror-manifest-invalid) | artifacts-registry | no |
 | [`mirror-platform-unavailable`](#error-mirror-platform-unavailable) | artifacts-registry | no |
@@ -668,6 +688,8 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`release-changes-pending`](#error-release-changes-pending) | release | no |
 | [`release-history-malformed`](#error-release-history-malformed) | release | no |
 | [`release-locked`](#error-release-locked) | state | yes |
+| [`release-name-taken`](#error-release-name-taken) | apply | no |
+| [`release-never-ready`](#error-release-never-ready) | apply | no |
 | [`release-owner-mismatch`](#error-release-owner-mismatch) | release | no |
 | [`release-prerollout-unsupported`](#error-release-prerollout-unsupported) | release | no |
 | [`release-refused`](#error-release-refused) | release | no |
@@ -780,6 +802,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`sign-failed`](#error-sign-failed) | publish | yes |
 | [`sign-file-invalid`](#error-sign-file-invalid) | publish | no |
 | [`sign-key-invalid`](#error-sign-key-invalid) | publish | no |
+| [`signed-approval-required`](#error-signed-approval-required) | mcp | no |
 | [`signing-agent-failed`](#error-signing-agent-failed) | publish | yes |
 | [`smoke-env-secret`](#error-smoke-env-secret) | build-spec | no |
 | [`smoke-failed`](#error-smoke-failed) | build-spec | no |
@@ -2757,6 +2780,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Plan with `piceli apply INPUT --name NAME …`. `piceli release status`, `resume`, `rollback` and `stop` work with this `--spec`.
 - **Retry-safe:** no
 
+(error-manifests-reserved)=
+### `manifests-reserved`
+
+**Names Piceli keeps for itself.** The input holds an object named like one of Piceli's own records (`piceli-state-*`, `piceli-lock-*`) or labelled `piceli.io/state`: writing it could damage the history of a release. Or an agent sent an annotation that is not for agents: one that only Piceli writes, or `piceli.io/public-fields`.
+
+- **Fix:** Take the object or the annotation out of the input, or rename the object.
+- **Retry-safe:** no
+
 (error-manifests-unreadable)=
 ### `manifests-unreadable`
 
@@ -2781,6 +2812,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Plan again with `--adopt Kind/name` for each object, and stop upgrading that release with Helm.
 - **Retry-safe:** no
 
+(error-release-name-taken)=
+### `release-name-taken`
+
+**Another input has this release name.** A release is named by the start of a digest of its input, and a different input already has the same name. By chance that practically never happens; it can be made to happen on purpose.
+
+- **Fix:** Find out where the input comes from. Change anything in it, such as an annotation, and plan again.
+- **Retry-safe:** no
+
+(error-release-never-ready)=
+### `release-never-ready`
+
+**Release never became ready.** The release named for a rollback was planned, or tried, but never became ready in the cluster, so there is nothing to return to.
+
+- **Fix:** Name a release that `piceli release status` lists as ready, or `previous`.
+- **Retry-safe:** no
+
 (error-secret-update-required)=
 ### `secret-update-required`
 
@@ -2795,6 +2842,169 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **--update-secret names no Secret in the input.** `--update-secret` must name a Secret that the input holds.
 
 - **Fix:** Check the name; it is the Secret's `metadata.name`.
+- **Retry-safe:** no
+
+
+## Agents and signed approvals (`piceli mcp`, `piceli approve`)
+
+(error-agent-retained-values)=
+### `agent-retained-values`
+
+**An agent sent private values for a retained object.** Piceli never rewrites an object marked `piceli.io/retained`, so its answer would tell whether the private values the agent sent are the ones in the cluster.
+
+- **Fix:** The agent leaves the object, or its private values, out of the manifests. A person can use `piceli apply`, or `piceli release rollback` when it was a rollback.
+- **Retry-safe:** no
+
+(error-agent-secret-takeover)=
+### `agent-secret-takeover`
+
+**An agent cannot take over a Secret.** Taking over an existing Secret tells whether its values are the ones the agent sent, so an agent could guess them.
+
+- **Fix:** A person takes it over with `piceli apply --adopt Secret/NAME`, or the agent leaves the Secret out of the manifests.
+- **Retry-safe:** no
+
+(error-approval-declined)=
+### `approval-declined`
+
+**Not approved.** The name typed at the prompt was not the one asked for, so nothing was signed.
+
+- **Fix:** Run `piceli approve` again if you do want to approve it.
+- **Retry-safe:** no
+
+(error-approval-expired)=
+### `approval-expired`
+
+**Request expired.** The request was not approved and applied in time.
+
+- **Fix:** Plan again and have the new request signed. `piceli mcp --valid-for MINUTES` gives people more time.
+- **Retry-safe:** no
+
+(error-approval-invalid)=
+### `approval-invalid`
+
+**Signature does not approve this request.** The signature is not by a key on the approvers list, was made for another purpose, or signs something else than this exact request.
+
+- **Fix:** Sign the request file the server made, unchanged, with `piceli approve` and a key that is on the list.
+- **Retry-safe:** no
+
+(error-approval-key-unprotected)=
+### `approval-key-unprotected`
+
+**Key has no passphrase.** Any program that can read this key file could approve in your name.
+
+- **Fix:** Set a passphrase with `ssh-keygen -p -f KEY`, or use a hardware key.
+- **Retry-safe:** no
+
+(error-approval-missing)=
+### `approval-missing`
+
+**Nobody signed this request.** The agent asked to apply a request that no person has signed. Knowing the plan hash is not an approval.
+
+- **Fix:** A person runs `piceli approve REQUEST --key KEY` in their own terminal. Then call `apply` again.
+- **Retry-safe:** no
+
+(error-approval-needs-terminal)=
+### `approval-needs-terminal`
+
+**Approval needs a terminal.** `piceli approve` was run without a terminal, for example by an agent or in a pipe. Only a person can approve.
+
+- **Fix:** Run the command yourself in a terminal.
+- **Retry-safe:** no
+
+(error-approval-not-touched)=
+### `approval-not-touched`
+
+**Hardware key was not touched.** The hardware key signed without a touch, so the signature does not show that a person was there.
+
+- **Fix:** Make the key again without the `no-touch-required` option, and sign again.
+- **Retry-safe:** no
+
+(error-approval-nothing)=
+### `approval-nothing`
+
+**Nothing to approve.** The plan changes nothing in the cluster.
+
+- **Fix:** There is nothing to do.
+- **Retry-safe:** no
+
+(error-approval-plan-differs)=
+### `approval-plan-differs`
+
+**The plan is not what the agent sent.** Piceli compares every object of the plan with what the agent sent, because the person reads the one and the cluster gets the other. They were not the same, so no request was made.
+
+- **Fix:** Send plain manifests. If it still happens, report it as a bug of Piceli with the manifests.
+- **Retry-safe:** no
+
+(error-approval-queue-full)=
+### `approval-queue-full`
+
+**Too many requests wait.** The server keeps at most 20 requests that wait for a person.
+
+- **Fix:** Have the waiting requests signed and applied, or wait until they expire.
+- **Retry-safe:** no
+
+(error-approval-request-invalid)=
+### `approval-request-invalid`
+
+**Not a request.** The file is not a request exactly as `piceli mcp` of this Piceli version wrote it. A changed file is never shown, because the server would refuse its signature.
+
+- **Fix:** Use the file the server made, and the same Piceli version on both sides.
+- **Retry-safe:** no
+
+(error-approval-request-unknown)=
+### `approval-request-unknown`
+
+**No such request.** This server did not make the request, or it expired and was removed.
+
+- **Fix:** Plan again. `status` lists the requests that wait for a person.
+- **Retry-safe:** no
+
+(error-approval-sign-failed)=
+### `approval-sign-failed`
+
+**Could not sign.** `ssh-keygen` is missing, cannot read the key, was given a wrong passphrase, or the key is of a type that cannot approve.
+
+- **Fix:** Read what `ssh-keygen` printed. Use an `ssh-ed25519` key with a passphrase, or a hardware key.
+- **Retry-safe:** no
+
+(error-approval-used)=
+### `approval-used`
+
+**Request already used.** An approval counts for one run. That run finished, or another one came after it.
+
+- **Fix:** Plan again and have the new request signed.
+- **Retry-safe:** no
+
+(error-approvals-off)=
+### `approvals-off`
+
+**Server only plans.** `piceli mcp` was started without `--approvers`, so nothing can be approved and nothing is applied.
+
+- **Fix:** The person who runs the server starts it with `--approvers FILE`.
+- **Retry-safe:** no
+
+(error-approvers-invalid)=
+### `approvers-invalid`
+
+**Approvers list not usable.** The file given to `piceli mcp --approvers` cannot be read, names nobody, or has a line Piceli does not understand (`message` names the line). Piceli never skips a line it cannot honour.
+
+- **Fix:** Write one line per person: a name, the key type and the key, as in a `.pub` file. The types are `ssh-ed25519` and the hardware types `sk-ssh-ed25519@openssh.com` and `sk-ecdsa-sha2-nistp256@openssh.com`.
+- **Retry-safe:** no
+
+(error-mcp-extra-missing)=
+### `mcp-extra-missing`
+
+**MCP package not installed.** `piceli mcp` needs the official MCP package, which Piceli does not install by default.
+
+- **Fix:** Install it with `pip install 'piceli[mcp]'`.
+- **Retry-safe:** no
+
+(error-signed-approval-required)=
+### `signed-approval-required`
+
+**Plan needs a signature.** An agent made this plan through `piceli mcp`. Its hash approves nothing, in any command: the agent knows the hash too.
+
+- **Fix:** Read and sign the request with `piceli approve REQUEST`, and let the agent apply it. To do it without the agent, plan the same manifests yourself with `piceli apply`.
 - **Retry-safe:** no
 
 

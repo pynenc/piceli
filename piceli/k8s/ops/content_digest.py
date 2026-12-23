@@ -136,7 +136,8 @@ def pod_references(pod: Mapping[str, Any]) -> set[tuple[str, str]]:
     return refs
 
 
-def _template(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
+def pod_template(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The pod template that gets the digests (three kinds have one)."""
     if manifest.get("apiVersion") != "apps/v1" or manifest.get("kind") not in (
         ROLLED_KINDS
     ):
@@ -231,7 +232,7 @@ def _rebuilt(resource: ResourceIntent, manifest: dict[str, Any]) -> ResourceInte
 def _annotated(resource: ResourceIntent, digests: Mapping[str, str]) -> ResourceIntent:
     """``resource`` with exactly ``digests`` as its digest annotations."""
     manifest = resource.manifest
-    template = _template(manifest)
+    template = pod_template(manifest)
     if template is None:
         return resource
     metadata = template.setdefault("metadata", {})
@@ -435,7 +436,7 @@ def content_digests(
 
     def change(resource: ResourceIntent) -> ResourceIntent:
         manifest = resource.manifest
-        template = _template(manifest)
+        template = pod_template(manifest)
         if template is None or not rolls_on_change(manifest):
             return resource  # opted out: its annotations are left as declared
         if refresh and not _DIGESTS & set(
@@ -451,7 +452,7 @@ def content_digests(
 
 
 def _secret_digest(manifest: Mapping[str, Any]) -> str | None:
-    template = _template(manifest)
+    template = pod_template(manifest)
     if template is None:
         return None
     value = ((template.get("metadata") or {}).get("annotations") or {}).get(
@@ -466,7 +467,7 @@ def without_secret_digests(manifest: dict[str, Any]) -> dict[str, Any]:
     Two builds of one release compare equal this way: only the one that was
     planned knows the values the digest is made from.
     """
-    template = _template(manifest)
+    template = pod_template(manifest)
     annotations = ((template or {}).get("metadata") or {}).get("annotations")
     if isinstance(annotations, dict):
         annotations.pop(SECRET_DIGEST_ANNOTATION, None)
@@ -496,7 +497,7 @@ def carry_live_secret_digests(
         if kept is None or kept == desired:
             return resource
         manifest = resource.manifest
-        template = _template(manifest)
+        template = pod_template(manifest)
         assert template is not None
         template["metadata"]["annotations"][SECRET_DIGEST_ANNOTATION] = kept
         return _rebuilt(resource, manifest)
@@ -523,7 +524,7 @@ def strip_roll_markers(composition: DeploymentComposition) -> DeploymentComposit
 
     def change(resource: ResourceIntent) -> ResourceIntent:
         manifest = resource.manifest
-        if _template(manifest) is None:
+        if pod_template(manifest) is None:
             return resource
         metadata = manifest.get("metadata") or {}
         annotations = dict(metadata.get("annotations") or {})

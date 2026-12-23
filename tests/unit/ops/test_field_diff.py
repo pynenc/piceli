@@ -312,6 +312,19 @@ def test_field_changes_ops_paths_and_order() -> None:
     assert describe_change(field_changes({"n": 1}, {"n": 2})[0]) == "~ /n: 1 -> 2"
 
 
+def test_a_value_hidden_on_one_side_only_always_counts_as_changed() -> None:
+    def env(name: str) -> dict:
+        return {"spec": {"env": [{"name": name, "value": "hunter2"}]}}
+
+    changes = field_changes(env("DB_PASSWORD"), env("X"))
+    assert changes[1] == {
+        "path": "/spec/env/0/value",
+        "op": "replace",
+        "before": "<redacted>",
+        "after": "hunter2",
+    }
+
+
 def test_sensitive_values_are_redacted_in_changes_and_unified_diff() -> None:
     def pod(value: str) -> dict:
         manifest = deployment()
@@ -414,3 +427,24 @@ def test_capture_failures_leave_objects_without_evidence() -> None:
         source,
         (),
     )
+
+
+@pytest.mark.parametrize("guess", ["s3cret", "other"])
+def test_a_value_sent_in_the_open_is_a_change_where_the_live_one_is_hidden(
+    guess: str,
+) -> None:
+    """A custom resource whose merge keeps the live name that hides the value."""
+    from piceli.k8s.ops.plan import _sends_a_hidden_value
+
+    def widget(**variable: str) -> dict[str, Any]:
+        kind = {"apiVersion": "example.org/v1", "kind": "Widget"}
+        return {**kind, "spec": {"env": [variable]}}
+
+    named = widget(name="DB_PASSWORD", value="s3cret")
+    bare = widget(value=guess)
+    after = widget(name="DB_PASSWORD", value=guess)  # as merged
+    assert _sends_a_hidden_value(named, bare)
+    assert not _sends_a_hidden_value(named, after)
+    (change,) = field_changes(named, after, sent=bare)
+    assert change["path"] == "/spec/env/0/value"
+    assert "s3cret" not in str({**change, "after": None})

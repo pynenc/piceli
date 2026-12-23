@@ -26,6 +26,8 @@ from typing import Annotated, Any, NoReturn
 
 import typer
 
+from piceli.bounds import printable
+
 app = typer.Typer(
     rich_markup_mode=None,
     help=(
@@ -155,7 +157,9 @@ def _emit(value: dict[str, Any]) -> None:
 
 
 def _say(message: str) -> None:
-    typer.echo(message, err=True)
+    # Names and fields come from an input or a cluster: never let them rewrite
+    # the lines of a plan.
+    typer.echo("\n".join(map(printable, message.split("\n"))), err=True)
 
 
 def is_pipeline_target(spec: str) -> bool:
@@ -296,7 +300,7 @@ def _say_changes(diff: dict[str, Any] | None, limit: int | None) -> None:
     if diff["not_compared"]:
         _say(
             "            secret-bound values not shown: "
-            + ", ".join(diff["not_compared"])
+            + ", ".join(map(printable, diff["not_compared"]))
         )
 
 
@@ -305,6 +309,10 @@ def _diff_index(report: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]
         (item["resource"]["kind"], item["resource"]["name"]): item
         for item in report.get("diffs", ())
     }
+
+
+def _object_key(resource: dict[str, Any]) -> tuple[str, str, str]:
+    return resource["api_version"], resource["kind"], resource["name"]
 
 
 def _describe_plan(
@@ -319,8 +327,8 @@ def _describe_plan(
     counts = ", ".join(f"{n} {op}" for op, n in result.counts.items()) or "no actions"
     _say(f"release {result.release} ({result.mode}, {result.intent}): {counts}")
     report = result.to_dict()
-    diffs = _diff_index(report)
-    for action in report["actions"]:
+    diffs = {_object_key(item["resource"]): item for item in report["diffs"]}
+    for action, planned in zip(report["actions"], result.plan["actions"], strict=True):
         if action["operation"] != "no-op":
             _say(
                 f"  {action['operation']:>7} {action['kind']}/{action['name']}"
@@ -328,7 +336,7 @@ def _describe_plan(
                 + _write_note(action)
                 + ("  [cluster-scoped]" if action.get("cluster_scoped") else "")
             )
-            _say_changes(diffs.get((action["kind"], action["name"])), MAX_CHANGE_LINES)
+            _say_changes(diffs.get(_object_key(planned["resource"])), MAX_CHANGE_LINES)
     for item in report.get("versioned_secrets", ()):
         if item["operation"] == "create":
             _say(f"  secret {item['secret']} → {item['name']} ({item['why']})")
@@ -343,7 +351,7 @@ def _describe_plan(
         resource = item["resource"]
         _say(
             f"  drift   {resource['kind']}/{resource['name']}: desired fields "
-            f"also managed by {', '.join(item['managers'])}"
+            f"also managed by {', '.join(map(printable, item['managers']))}"
         )
     for item in report.get("autoscaled", ()):
         if item["mode"] == "initial":
@@ -415,7 +423,7 @@ def _write_note(action: dict[str, Any]) -> str:
     if action.get("metadata_only"):
         return (
             "  [retained, metadata-only: sets "
-            + ", ".join(action["metadata_only"])
+            + ", ".join(map(printable, action["metadata_only"]))
             + "; spec and data untouched]"
         )
     replace = action.get("replace")
@@ -428,11 +436,13 @@ def _write_note(action: dict[str, Any]) -> str:
     removes = action.get("removes")
     if action.get("updates_secret"):
         return "  [writes new values into this Secret" + (
-            "; removes " + ", ".join(removes) + "]" if removes else "]"
+            "; removes " + ", ".join(map(printable, removes)) + "]" if removes else "]"
         )
     if removes:
         return (
-            "  [removes fields an earlier release declared: " + ", ".join(removes) + "]"
+            "  [removes fields an earlier release declared: "
+            + ", ".join(map(printable, removes))
+            + "]"
         )
     return ""
 

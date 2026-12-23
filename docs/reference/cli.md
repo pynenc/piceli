@@ -26,6 +26,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli access`](#cli-access) | Forward the app's declared ports to 127.0.0.1 and keep them healthy. | reads | no |
 | [`piceli access stop`](#cli-access-stop) | Stop Piceli's stale forwards and servers for the app; never another process. | none | no |
 | [`piceli apply`](#cli-apply) | Plan, approve and apply any Kubernetes manifests (a file, a folder or -). | writes | yes |
+| [`piceli approve`](#cli-approve) | Read what an agent wants to change and approve it with your SSH key. | none | yes |
 | [`piceli codegen crd`](#cli-codegen-crd) | Generate pydantic models for one CRD version, from a file or a cluster. | reads | no |
 | [`piceli deploy`](#cli-deploy) | Deploy a pipeline: inputs → build → deliver → plan → apply → checks. | writes | yes |
 | [`piceli explain`](#cli-explain) | Explain an error code: cause, fix and whether a retry can succeed. | none | no |
@@ -34,6 +35,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli import yaml`](#cli-import-yaml) | Generate a typed module from a directory of manifests (no cluster). | none | no |
 | [`piceli login`](#cli-login) | Store a credential profile outside the repository (mode 0600). | none | no |
 | [`piceli logout`](#cli-logout) | Delete a stored profile (never the kubeconfig file it points at). | none | no |
+| [`piceli mcp`](#cli-mcp) | Let an agent plan, and apply only what a person signed (MCP, stdio). | writes | yes |
 | [`piceli profiles`](#cli-profiles) | List the stored credential profiles (references only, never secrets). | none | no |
 | [`piceli release apply`](#cli-release-apply) | Execute an approved plan (``--approve HASH``), or plan and confirm. | writes | yes |
 | [`piceli release check`](#cli-release-check) | Run the spec's [[checks]] now against a release; changes nothing. | reads | no |
@@ -332,6 +334,27 @@ Plan, approve and apply any Kubernetes manifests (a file, a folder or -).
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
 - **Notes:** --plan never changes the cluster and prints the plan hash; --approve HASH reads the input again and refuses one that changed (manifests-changed). Prints key names of Secrets, never values. After an interruption: `piceli release resume --spec .piceli/<name>/apply.json`.
+
+(cli-approve)=
+### `piceli approve`
+
+Read what an agent wants to change and approve it with your SSH key.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `REQUEST` | path | required |  |
+| `--key` | path | required | Your SSH private key: a hardware key, or an ed25519 key with a passphrase |
+
+**Contract**
+
+- **Reads:** the request file, the SSH key (through ssh-keygen)
+- **Writes:** REQUEST with the ending .sig
+- **Cluster:** none
+- **Approval required:** yes
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** For a person at a terminal, never for an agent. Contacts no cluster: it shows the request and signs those same bytes.
 
 (cli-artifacts-build)=
 ### `piceli artifacts build`
@@ -3145,6 +3168,37 @@ Print one workload's logs in an environment (kubectl, explicit context).
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** `piceli logs BRANCH WORKLOAD [--previous] [-f] [--tail N]`: after the checks, output and exit status are kubectl's own (log lines on stdout); a refusal is the JSON rejection object. WORKLOAD is a Deployment, StatefulSet, DaemonSet or Job of the app (env-workload-unknown otherwise).
+
+(cli-mcp)=
+### `piceli mcp`
+
+Let an agent plan, and apply only what a person signed (MCP, stdio).
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--name` | text | required | What to call the set of objects this server manages |
+| `--namespace` | text | required | The only namespace it changes |
+| `--kubeconfig` | path |  | Kubeconfig file |
+| `--context` | text |  | Context in that kubeconfig (never the current one) |
+| `--profile` | text |  | A profile made by `piceli login`, instead of --kubeconfig and --context |
+| `--approvers` | path |  | Who may approve: a file with one `NAME KEY-TYPE KEY` line per person. Without it the server only plans |
+| `--hardware-keys-only` | boolean | `False` | Refuse an approver whose key is not a hardware key |
+| `--valid-for` | integer | `15` | Minutes a plan can be approved and applied |
+| `--state-dir` | path |  | Folder of the history and the requests (default: .piceli/<name>); it holds Secret values |
+| `--allow-exec` | boolean | `False` | Allow the context's exec credential plugin (GKE, EKS, AKS, OIDC) |
+| `--exec-sha256` | text |  | Expected sha256:<hex> of the resolved exec plugin file |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+
+**Contract**
+
+- **Reads:** the approvers list, kubeconfig or profile
+- **Writes:** state_dir (.piceli/<name>: plans, requests, catalog, journal, secret store)
+- **Cluster:** writes
+- **Approval required:** yes
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** Speaks MCP on stdin and stdout until its client closes them. Its `apply` tool runs a request only with a valid signature by a key in --approvers; without --approvers it only plans. Needs piceli[mcp].
 
 (cli-observe-forward-command)=
 ### `piceli observe forward-command`

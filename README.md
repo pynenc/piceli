@@ -63,19 +63,22 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.122
+## What's new in 0.123
 
-- **Approve any manifests, no Python needed.** `piceli apply` takes the output of
-  `helm template`, or any YAML, shows what it would change in the cluster, and applies
-  only the plan you approve:
+- **Let an AI agent deploy, and approve the exact change yourself.** `piceli mcp` is a
+  server through which an agent plans and applies Kubernetes manifests. It cannot approve
+  its own plan: you read the request and sign it with your SSH key.
 
   ```bash
-  helm template shop ./chart > shop.yaml
-  piceli apply shop.yaml --name shop --namespace shop --kubeconfig F --context C --plan
-  piceli apply shop.yaml --name shop --namespace shop --kubeconfig F --context C --approve <hash>
+  pip install 'piceli[mcp]'
+  piceli mcp --name shop --namespace shop --kubeconfig F --context C --approvers approvers
+  piceli approve .piceli/shop/requests/<id>.json --key ~/.ssh/approve
   ```
 
-  [How it works and what it refuses](https://docs.pynenc.org/projects/piceli/en/latest/apply.html).
+  [How it works, and what it does not protect against](https://docs.pynenc.org/projects/piceli/en/latest/mcp.html).
+- **Approve any manifests, no Python needed** (0.122). `piceli apply` takes the output of
+  `helm template`, or any YAML, and applies only the plan you approve
+  ([guide](https://docs.pynenc.org/projects/piceli/en/latest/apply.html)).
 
 ## Installation
 

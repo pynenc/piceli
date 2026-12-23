@@ -14,10 +14,9 @@ change, ``3`` approval required.
 
 from __future__ import annotations
 
-import dataclasses
 import shlex
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -185,27 +184,15 @@ def apply(
             "--approve applies a stored plan, with the flags it was planned with; "
             "pass only the input, --name, the target and --approve",
         )
-    target = {
-        "namespace": namespace,
-        "transport": transport,
-        **(
-            {"credentials": profile}
-            if profile is not None
-            else {
-                key: value
-                for key, value in (
-                    (
-                        "kubeconfig",
-                        str(kubeconfig.expanduser().resolve()) if kubeconfig else None,
-                    ),
-                    ("context", context),
-                )
-                if value is not None
-            }
-        ),
-        **({"allow_exec": True} if allow_exec else {}),
-        **({"exec_sha256": exec_sha256} if exec_sha256 is not None else {}),
-    }
+    target = _target(
+        namespace=namespace,
+        kubeconfig=kubeconfig,
+        context=context,
+        profile=profile,
+        allow_exec=allow_exec,
+        exec_sha256=exec_sha256,
+        transport=transport,
+    )
     folder = state_dir or Path(".piceli") / name
     build = _builder(name, target, folder, state.value)
     try:
@@ -253,6 +240,33 @@ def apply(
 
 # --------------------------------------------------------------------- parts
 
+
+def _target(
+    *,
+    namespace: str,
+    kubeconfig: Path | None,
+    context: str | None,
+    profile: str | None,
+    allow_exec: bool,
+    exec_sha256: str | None,
+    transport: str,
+) -> dict[str, Any]:
+    """The ``[target]`` table of these options."""
+    target: dict[str, Any] = {"namespace": namespace, "transport": transport}
+    if profile is not None:
+        target["credentials"] = profile
+    else:
+        if kubeconfig is not None:
+            target["kubeconfig"] = str(kubeconfig.expanduser().resolve())
+        if context is not None:
+            target["context"] = context
+    if allow_exec:
+        target["allow_exec"] = True
+    if exec_sha256 is not None:
+        target["exec_sha256"] = exec_sha256
+    return target
+
+
 Build = Callable[[Any, bool, Mapping[str, Any]], "ManifestReleaseSpec"]
 
 
@@ -273,60 +287,10 @@ def _builder(name: str, target: Mapping[str, Any], folder: Path, state: str) -> 
     return build
 
 
-@contextmanager
-def _open(spec: ManifestReleaseSpec) -> Iterator[Callable[[Any], Any]]:
-    """The state of ``spec``, open for writing; yields ``runner(spec)``."""
-    from piceli.k8s.manifest_spec import write_apply_file
-    from piceli.k8s.release_runner import ReleaseRunner
-    from piceli.state import session
-    from piceli.state.scopes import release_scope
+def _open(spec: ManifestReleaseSpec) -> AbstractContextManager[Callable[[Any], Any]]:
+    from piceli.k8s.manifest_session import open_state
 
-    scope = release_scope(spec)
-    if scope.settings.backend == "local":
-        _refuse_second_history(scope)
-    with session(scope, write=True, say=_say) as held:
-        write_apply_file(spec)
-
-        def progress(text: str) -> None:
-            _progress(text)
-            held.checkpoint()
-
-        def runner(value: Any) -> Any:
-            opened = ReleaseRunner(value, progress=progress)
-            opened.checkpoint = lambda: held.checkpoint(force=True)
-            return opened
-
-        yield runner
-
-
-def _refuse_second_history(scope: Any) -> None:
-    """A local run is refused when the namespace already holds this name's state."""
-    from piceli.k8s.manifests import ManifestError
-    from piceli.state.backend import STORE_FACTORY, StateSettings
-    from piceli.state.errors import StateError
-
-    store = STORE_FACTORY[0](
-        dataclasses.replace(scope, settings=StateSettings("cluster"))
-    )
-    try:
-        _, manifest = store.head()
-    except StateError as error:
-        if error.code != "state-unavailable":
-            raise
-        _say(
-            "note: could not look for a shared history of this name in the "
-            "namespace (reading Secrets is not allowed)"
-        )
-        return
-    finally:
-        store.close()
-    if manifest is not None:
-        raise ManifestError(
-            "apply-state-in-cluster",
-            f"the namespace already holds the history of {scope.name!r}; pass "
-            "--state cluster to continue it (a second, local history would not "
-            "know what the first one did)",
-        )
+    return open_state(spec, say=_say, progress=_progress)
 
 
 def _planned(runner: Any, **authorized: Any) -> Any:
