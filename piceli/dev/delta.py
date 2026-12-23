@@ -8,7 +8,7 @@ first, when it may); the client then uploads only:
 - a ``git bundle`` of the commits from the nearest known base to ``head``
   (nothing when the mirror has ``head``; the whole history when it has no
   base at all, which seeds the mirror for every later run);
-- for a working tree, the uncommitted diff (``git diff --binary HEAD``) and
+- for a working tree, the uncommitted diff (``git diff --binary COMMIT``) and
   the untracked files Git does not ignore.
 
 A typical agent run uploads kilobytes. The run's wrapper unbundles into the
@@ -252,9 +252,22 @@ def pack_delta(
             if plan.diff:
                 # 0.50.0: renames as a delete and an add, whatever the user's
                 # diff.renames says (the builder reads every path it touches).
-                diff = _git(
-                    plan.path, "diff", "--binary", "--no-renames", "HEAD", binary=True
-                ).stdout
+                # 0.120.0: against the planned commit, never ``HEAD``: a commit
+                # made since the plan would leave the diff empty, and the run
+                # would build the older commit without the changes.
+                found = _git(
+                    plan.path,
+                    "diff",
+                    "--binary",
+                    "--no-renames",
+                    plan.head,
+                    binary=True,
+                )
+                if found.returncode != 0:
+                    raise DevError(
+                        "dev-source-invalid", f"git diff of {plan.name} failed"
+                    )
+                diff = found.stdout
                 if diff:
                     _add(archive, f"sources/{plan.name}/diff", diff)
                 entry["diff"] = bool(diff)
