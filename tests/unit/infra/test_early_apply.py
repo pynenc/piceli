@@ -328,6 +328,40 @@ def test_another_environment_on_the_same_key_waits_for_the_index(
     assert "early_platform" not in rc["components"]["api"]
 
 
+def test_a_build_that_is_running_is_not_counted_as_waiting_for_a_host(
+    world: dict[str, Any],
+) -> None:
+    """0.124.0: each environment that waited for the build has its times: the
+    one that applied a platform early, and the one that took all of it."""
+    channel, clock = world["channel"], world["clock"]
+    wanted = _wanted(_poll(world))
+    channel.add_request(*build_claim_request(wanted["id"], HOST))
+    _poll(world, 10)
+    channel.add_request(
+        *build_platform_request(
+            build=wanted["id"],
+            host=HOST,
+            platform="linux/arm64",
+            images=_single(wanted),
+            at=clock["now"],
+        )
+    )
+    status = _poll(world, 600)
+    main = status["envs"]["main"]
+    assert main["state"] == "deployed", main
+    phases = main["cycle"]["phases"]
+    assert phases["waiting-for-host"] == 10.0 and phases["building"] == 600.0
+    assert "waiters" not in _wanted(status)
+    # Both waited for it; the early one is not given a second build's times.
+    channel.add_request(*built_request(wanted["id"], HOST, _index(wanted), {}))
+    status = _poll(world, 300)
+    rc = status["envs"]["rc"]
+    assert rc["state"] == "approval-required", rc
+    phases = rc["cycle"]["phases"]
+    assert phases["waiting-for-host"] == 10.0
+    assert "host_build" not in status["envs"]["main"]
+
+
 def test_built_clears_completing_without_a_second_rollout(
     world: dict[str, Any],
 ) -> None:

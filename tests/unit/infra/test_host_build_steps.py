@@ -193,6 +193,26 @@ def test_a_steps_reuse_is_kept_and_shown() -> None:
     assert _commands_line(found[:2]) == "; 2 command(s) in 32s; reused site, built api"
 
 
+def test_the_wait_of_a_reuse_step_is_kept_and_shown() -> None:
+    """0.124.0: the run it waited for, and how long; an odd one is dropped."""
+    from piceli.k8s.cli.gitops import _commands_line
+
+    reuse = {"name": "site", "key": "a" * 64, "outcome": "reused"}
+    waited = {**reuse, "waited_for": "20261223t144946-588b", "waited_seconds": 321.5}
+    odd = [
+        {**waited, "waited_for": "a\nb"},
+        {**waited, "waited_seconds": True},
+        {**waited, "waited_seconds": -1},
+    ]
+    found = remote_builds.host_steps(
+        [{**STEPS[0], "reuse": item} for item in (waited, *odd)]
+    )
+    assert [item["reuse"] for item in found] == [waited, reuse, reuse, reuse]
+    assert _commands_line(found[:1]).endswith(
+        "; reused site after waiting 322s for run 20261223t144946-588b"
+    )
+
+
 # ------------------------------------------------------------ builder serve
 
 

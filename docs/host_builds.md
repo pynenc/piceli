@@ -576,9 +576,28 @@ read-only into its build container):
   build, and a build without `$PICELI_DEV_OUTPUTS` (in the cluster, on
   your laptop) always builds.
 
+(host-builds-reuse-wait)=
+**One build per key (0.124.0).** When a development run on the same host is
+making that key right now (it was started with `--publish` and has not
+ended), the step waits for it and takes its output:
+
+- the log says `waiting for run <id>, which is making site`, then once a
+  minute that it still waits, and at the end how long it waited;
+- when the run fails, is cancelled or dies, the step runs its own command at
+  once, as for any miss;
+- the wait has an end: the command's `timeout_seconds`, or half of the time
+  the whole build has left, whichever is shorter. Then the step runs its
+  command;
+- a cancelled build stops waiting.
+
+It works in one direction: a development run does not wait for a host build,
+which has the outputs read-only. The run's client and the builder must both
+be 0.124.0 or newer; with an older one, both build, as before.
+
 The receipt's step carries `reuse` (`name`, `key`, `outcome`: `reused` or
-`built`); `builder serve` sends it with the steps and `piceli gitops
-builds` shows it after the command times (`; reused site`).
+`built`, and after a wait `waited_for` and `waited_seconds`); `builder
+serve` sends it with the steps and `piceli gitops builds` shows it after the
+command times (`; reused site after waiting 320s for run <id>`).
 
 (host-builds-derived)=
 ## Derived images (0.89.0)

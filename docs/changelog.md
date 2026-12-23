@@ -4,6 +4,18 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.124.0
+
+- **A host build waits for the run that is already making its output**
+  ({ref}`one build per key <host-builds-reuse-wait>`). A `reuse` step whose key a live `piceli dev run
+  --publish` on the same host is making waits and takes that output, instead of
+  building the same thing beside it. When the run fails, is cancelled or dies, the step
+  builds it itself. The log and `piceli gitops builds` say which run it waited for, and
+  how long.
+- **`gitops history` counts a build host's work as `building`** for every environment
+  that waits for the build. When two environments waited for one build, or one applied a
+  platform early, the whole build was counted as `waiting-for-host`.
+
 ## Version 0.123.0
 
 - **`piceli mcp`: an agent plans, a person approves** ({doc}`mcp`). A server for AI agents

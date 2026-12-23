@@ -47,6 +47,12 @@ runs as before (``built <name> (no stored output for key <k>)``): a miss
 never fails the build. The step carries ``reuse``: ``name``, ``key`` and
 ``outcome`` (``reused`` or ``built``).
 
+0.124.0: when a live development run on the host is making that key, the step
+waits for it and takes its output; the log names the run and the time waited,
+and the step's ``reuse`` has ``waited_for`` and ``waited_seconds``. It runs
+its command when the run ends without the output, or after the command's time
+limit (or half the time the build has left, if less).
+
 Importing this module runs nothing.
 """
 
@@ -121,6 +127,12 @@ _SECRET_NAME = re.compile(
 #: serve --symbols-port``); only then does a build remove the symbol files it
 #: copied from its declared folder.
 MOVE_SYMBOLS_ENV = "PICELI_SYMBOLS_MOVE"
+
+
+#: 0.124.0: how often a step looks whether the run it waits for is done, and
+#: how often its log says that it still waits.
+REUSE_POLL_SECONDS = 1.0
+REUSE_SAY_SECONDS = 60.0
 
 
 class OutputTail:
@@ -1056,8 +1068,19 @@ class HostExecution:
         )
         found: dict[str, Any] = {"name": reuse.name, "key": key, "outcome": "built"}
         root = os.environ.get(outputs.OUTPUTS_ENV)
-        entry = outputs.lookup(Path(root), reuse.name, key) if root else None
-        why = f"no stored output for key {key[:16]}"
+        entry, waited = (
+            self._stored_or_made(Path(root), reuse.name, key, label, log)
+            if root
+            else (None, {})
+        )
+        found.update(waited)
+        after = (
+            f", after waiting {waited['waited_seconds']:.0f}s for run "
+            f"{waited['waited_for']}"
+            if waited
+            else ""
+        )
+        why = f"no stored output for key {key[:16]}{after}"
         if entry is not None:
             into = cwd.joinpath(*PurePosixPath(reuse.into).parts)
             if reuse.into.partition("/")[0] == _TARGET_PREFIX:
@@ -1075,13 +1098,61 @@ class HostExecution:
                     f"({type(error).__name__})"
                 )
         text = (
-            f"{label}: reused {reuse.name} (key {key[:16]})"
+            f"{label}: reused {reuse.name} (key {key[:16]}{after})"
             if found["outcome"] == "reused"
             else f"{label}: built {reuse.name} ({why})"
         )
         log.line(f"### {text}")
         log.say(f"[piceli] {text}")
         return found
+
+    def _reuse_wait_limit(self) -> float:
+        """0.124.0: how long a step waits for a run at most: its command's
+        time limit, and half of the time the build has left."""
+        left = max(0.0, self.grant.expires_at - time.time())
+        return min(float(self.spec.timeout_seconds), left / 2)
+
+    def _stored_or_made(
+        self, root: Path, name: str, key: str, label: str, log: Any
+    ) -> tuple[Path | None, dict[str, Any]]:
+        """0.124.0: the stored entry of ``name`` at ``key``; while a live run
+        is making it, wait for that run. Then what was waited for and how
+        long (``{}``: nothing). A cancelled build stops waiting."""
+        from piceli.dev import outputs
+
+        began = time.monotonic()
+        limit = self._reuse_wait_limit()
+        run: str | None = None
+        told = 0.0
+        while True:
+            # Who makes it is read before the store: a run that finishes
+            # between the two has stored its output already.
+            maker = outputs.making(root, name, key)
+            entry = outputs.lookup(root, name, key)
+            waited = time.monotonic() - began
+            if entry is not None or maker is None or waited >= limit:
+                break
+            text = ""
+            if maker != run:
+                run, told = maker, waited
+                text = f"waiting for run {maker}, which is making {name}"
+            elif waited - told >= REUSE_SAY_SECONDS:
+                told = waited
+                text = f"still waiting for run {maker} ({waited:.0f}s)"
+            if text:
+                text = f"{label}: {text} (key {key[:16]})"
+                log.line(f"### {text}")
+                log.say(f"[piceli] {text}")
+            self.stop.wait(REUSE_POLL_SECONDS)
+            if self.stop.is_set() and self.overlap:
+                raise _Stopped()
+            if self.stop.is_set() or (self.cancel is not None and self.cancel.is_set()):
+                raise BuildSpecError(
+                    "cancelled", "build cancelled", steps=tuple(self.steps)
+                )
+        if run is None:
+            return entry, {}
+        return entry, {"waited_for": run, "waited_seconds": round(waited, 3)}
 
     def _reuse_toolchain(
         self, reuse: CommandReuse, cwd: Path, env: Mapping[str, str]
