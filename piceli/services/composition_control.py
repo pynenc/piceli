@@ -53,7 +53,10 @@ from piceli.services.registration import Registration
 __all__ = ["COMPONENT_STATES", "CompositionControl", "sync_request"]
 
 #: Component states the status may carry (others are shown as ``unknown``).
-COMPONENT_STATES = ("synced", "building", "rolling", "failed", "unchanged")
+COMPONENT_STATES = (
+    "synced", "building", "rolling", "failed", "unchanged",
+    "waiting-build", "building-later",
+)  # fmt: skip
 _DNS = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 _NAME = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,126}[A-Za-z0-9])?")
 _SHA = re.compile(r"[0-9a-f]{7,64}")

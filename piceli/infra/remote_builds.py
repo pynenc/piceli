@@ -1614,12 +1614,21 @@ def clear_failures(state: dict[str, Any]) -> None:
     state.pop(FAILED_KEY, None)
 
 
+#: 0.125.0: ends the owner of a build that no deploy waits for: each environment
+#: has one wanted build it waits for, and one of this kind beside it.
+LATER_OWNER = ":later"
+
+
 def public(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
-    """``builds_wanted`` in the controller's status (oldest first)."""
+    """``builds_wanted`` in the controller's status (oldest first; 0.125.0:
+    ``later`` ones, which no deploy waits for, after all others)."""
     found = []
     for entry in sorted(
         (state.get(STATE_KEY) or {}).values(),
-        key=lambda item: float(item.get("requested_epoch") or 0),
+        key=lambda item: (
+            str(item.get("owner")).endswith(LATER_OWNER),
+            float(item.get("requested_epoch") or 0),
+        ),
     ):
         claimed = live_claim(entry, now) or {}
         item = {
@@ -1634,6 +1643,9 @@ def public(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
                 "waiters",
             }
         } | {"claimed": {k: v for k, v in claimed.items() if k != "epoch"} or None}
+        if str(entry.get("owner")).endswith(LATER_OWNER):
+            item["owner"] = str(entry["owner"]).removesuffix(LATER_OWNER)
+            item["later"] = True
         if entry.get("claimed") and not claimed:
             # 0.27.1: a dead host's claim, shown (any host may claim it).
             item["claim_expired"] = {

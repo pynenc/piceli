@@ -1364,6 +1364,9 @@ def status(
                 f"; applied {completing.get('platform')} early, completing "
                 + ", ".join(completing.get("platforms_left") or ("?",))
             )
+        later = (env.get("later") or {}).get("images")
+        if later:  # 0.125.0: no workload uses them, so no deploy waits
+            line += f"; still building {', '.join(later)} (used by no workload)"
         if env.get("blocked"):  # 0.27.1: nothing steps (no composition)
             line += f"; not stepped: {env['blocked']}"
         verification = env.get("verification") or {}
@@ -1486,7 +1489,8 @@ def wait(
         typer.Option(
             "--complete",
             help="An environment that applies early (early_apply): wait also "
-            "until its build ends (its other platforms); fail if it fails",
+            "until its build ends (its other platforms, and images that no workload "
+            "uses); fail if it fails",
         ),
     ] = False,
     as_json: JsonOption = False,
@@ -1507,6 +1511,7 @@ def wait(
         approval_pending,
         outcome,
         retry_cause,
+        still_building,
     )
 
     if not COMMIT.fullmatch(commit):
@@ -1584,7 +1589,7 @@ def wait(
             # 0.114.0: a retrying line names the last attempt's cause and detail.
             cause = retry_cause(body) if body.get("state") == "retrying" else None
             # 0.114.0: an early apply names the platforms still building.
-            left = (body.get("completing") or {}).get("platforms_left")
+            left = still_building(body)
             line = (
                 body.get("state"),
                 body.get("stage"),
@@ -1629,9 +1634,8 @@ def wait(
         )
         + (
             # 0.114.0: applied early; the other platforms still build.
-            f"; completing {', '.join(result['completing']['platforms_left'])}"
-            if result["state"] == "deployed"
-            and (result.get("completing") or {}).get("platforms_left")
+            f"; completing {', '.join(still_building(result))}"
+            if result["state"] == "deployed" and still_building(result)
             else ""
         )
         + (

@@ -4,6 +4,14 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.125.0
+
+- **A deploy no longer waits for images that its app does not use**
+  ({ref}`in environments with early_apply <images-no-workload-uses>`). They build after
+  the images the deploy needs, and the run's record gets their digests when they are
+  built, so a release still finds them. `piceli gitops status` shows them under `later`,
+  and `piceli gitops wait --complete` waits for them.
+
 ## Version 0.124.0
 
 - **A host build waits for the run that is already making its output**

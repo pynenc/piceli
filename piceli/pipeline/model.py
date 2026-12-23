@@ -475,6 +475,11 @@ class ImageHandle(str):
         return value
 
 
+def handle_images(text: str) -> set[str]:
+    """0.125.0: the image names of every handle placeholder in ``text``."""
+    return set(_HANDLE.findall(text))
+
+
 def handle_image(value: Any) -> str | None:
     """The image name of a rendered handle placeholder, else ``None``."""
     if not isinstance(value, str):

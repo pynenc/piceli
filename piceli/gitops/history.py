@@ -217,6 +217,11 @@ def _span(started: Any, finished: Any) -> dict[str, Any]:
 _BUILD_STATES = {"done", "failed", "cached", "running"}
 
 
+#: 0.125.0: the state of an image that no workload uses, while it builds after
+#: the deploy (``Environment(early_apply=True)``).
+LATER = "building-later"
+
+
 def _builds(value: Any) -> dict[str, dict[str, Any]]:
     """Per-build ``started_at``, ``finished_at`` and ``state`` (0.16.0)."""
     found: dict[str, dict[str, Any]] = {}
@@ -297,6 +302,75 @@ _TIMINGS = (
 # ------------------------------------------------------------------ events
 
 
+def component_entry(item: Mapping[str, Any], built: bool) -> dict[str, Any]:
+    """An event's entry of one component (its status entry after the step)."""
+    entry: dict[str, Any] = {
+        "source": _text(item.get("source")),
+        "commit": _text(item.get("commit"), 64),
+        "digest": _text(item.get("digest"), 80),
+        "state": _text(item.get("state"), 32),
+        "built": built,
+    }
+    image = _image_of(item.get("image"))
+    if image:
+        # Added in 0.83.0: the image's repository and pinned reference.
+        entry["image"] = image
+    current = _current_for(item)
+    if current:
+        # Added in 0.86.0: the commits this run's image stands for.
+        entry["current_for"] = current
+    platforms = _dict(item.get("platforms"))
+    if platforms:
+        # Added in 0.74.0: an image built for several platforms is one
+        # OCI index; each platform's manifest.
+        entry["media_type"] = _text(item.get("media_type"), 80)
+        entry["platforms"] = {
+            str(k)[:32]: str(v)[:80] for k, v in sorted(platforms.items())[:8]
+        }
+    built_on = _provenance(item.get("provenance"))
+    if built_on:
+        # Added in 0.22.0: where the image was built.
+        entry["provenance"] = built_on
+    base = _dict(item.get("derived_from"))
+    if base.get("digest"):
+        # Added in 0.89.0: a derived image's base, pinned by digest.
+        entry["derived_from"] = {
+            "image": _text(base.get("image"), 64),
+            "digest": _text(base.get("digest"), 80),
+        }
+    return entry
+
+
+def complete(
+    state: Mapping[str, Any],
+    env: str,
+    revision: Mapping[str, str],
+    items: Mapping[str, Mapping[str, Any]],
+    builds: Mapping[str, Any] | None = None,
+) -> None:
+    """0.125.0: the images that the deploys of ``revision`` did not wait for:
+    put them (or that they failed) in the events of those deploys, where a
+    release looks for them."""
+    for entry in _dict(state.get("history")).get(env) or ():
+        if not isinstance(entry, dict) or entry.get("revision") != dict(revision):
+            continue
+        components = _dict(entry.get("components"))
+        for name, item in items.items():
+            old = components.get(name)
+            if not isinstance(old, dict) or old.get("state") != LATER:
+                continue
+            found = component_entry(item, bool(item.get("digest")))
+            old.update({k: v for k, v in found.items() if v is not None})
+            kind = "built" if item.get("digest") else item.get("state")
+            if kind in {"built", "failed"}:  # given up (superseded) is neither
+                entry[kind] = sorted({*(entry.get(kind) or ()), name})
+            if (builds or {}).get(name):
+                entry["builds"] = {
+                    **_dict(entry.get("builds")),
+                    **_builds({name: _dict(builds).get(name)}),
+                }
+
+
 def event(
     record: Mapping[str, Any],
     *,
@@ -320,41 +394,7 @@ def event(
     built_set = set(built)
     entries: dict[str, dict[str, Any]] = {}
     for name, value in sorted(components.items()):
-        item = _dict(value)
-        entries[str(name)] = {
-            "source": _text(item.get("source")),
-            "commit": _text(item.get("commit"), 64),
-            "digest": _text(item.get("digest"), 80),
-            "state": _text(item.get("state"), 32),
-            "built": name in built_set,
-        }
-        image = _image_of(item.get("image"))
-        if image:
-            # Added in 0.83.0: the image's repository and pinned reference.
-            entries[str(name)]["image"] = image
-        current = _current_for(item)
-        if current:
-            # Added in 0.86.0: the commits this run's image stands for.
-            entries[str(name)]["current_for"] = current
-        platforms = _dict(item.get("platforms"))
-        if platforms:
-            # Added in 0.74.0: an image built for several platforms is one
-            # OCI index; each platform's manifest.
-            entries[str(name)]["media_type"] = _text(item.get("media_type"), 80)
-            entries[str(name)]["platforms"] = {
-                str(k)[:32]: str(v)[:80] for k, v in sorted(platforms.items())[:8]
-            }
-        built_on = _provenance(item.get("provenance"))
-        if built_on:
-            # Added in 0.22.0: where the image was built.
-            entries[str(name)]["provenance"] = built_on
-        base = _dict(item.get("derived_from"))
-        if base.get("digest"):
-            # Added in 0.89.0: a derived image's base, pinned by digest.
-            entries[str(name)]["derived_from"] = {
-                "image": _text(base.get("image"), 64),
-                "digest": _text(base.get("digest"), 80),
-            }
+        entries[str(name)] = component_entry(_dict(value), name in built_set)
     state = str(record.get("state") or "unknown")
     if state == "deployed" and record.get("health") == "degraded":
         state = "degraded"
