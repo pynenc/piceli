@@ -16,26 +16,31 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import json
+import math
 import re
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from piceli.k8s.ops.discovery import (
+    LAST_APPLIED_ANNOTATION,
     RELEASE_CLUSTER_KINDS,
     RELEASE_NAMESPACE_ANNOTATION,
     RELEASE_REFUSED_CLUSTER_KINDS,
-    public_manifest,
+    shown_manifest,
 )
 from piceli.k8s.ops.secret_versions import PRIVATE_VALUE, replace_pointer
 
 #: ``-`` reads standard input.
 STDIN = "-"
 MAX_INPUT_BYTES = 32_000_000
+_TEXT_MAPS = ("labels", "annotations")
+_CONTAINERS = frozenset({"containers", "initContainers"})
 _SUFFIXES = frozenset({".yaml", ".yml", ".json"})
 _HOOK = "helm.sh/hook"
 #: Helm runs these while it installs or upgrades: the app may need them.
@@ -134,9 +139,16 @@ class Manifests:
 
 
 def read_manifests(
-    source: str, namespace: str, *, skip_hooks: bool = False
+    source: str,
+    namespace: str,
+    *,
+    skip_hooks: bool = False,
+    state_dir: Path | None = None,
 ) -> Manifests:
     """Read ``source`` (a file, a folder or ``-``) for one namespace.
+
+    In a folder, whatever is hidden (its name starts with a dot) and
+    ``state_dir``, where this command keeps its own records, are not input.
 
     :raises ManifestError: ``manifests-unreadable``, ``manifests-invalid``,
         ``manifests-empty``, ``manifests-hooks``, ``manifests-namespace`` or
@@ -144,7 +156,7 @@ def read_manifests(
     """
     documents = [
         (where, item)
-        for where, text in _texts(source)
+        for where, text in _texts(source, state_dir)
         for item in _documents(where, text)
     ]
     objects, left_out, never_run = _without_hooks(documents, skip_hooks)
@@ -165,16 +177,20 @@ def read_manifests(
 # ------------------------------------------------------------------- reading
 
 
-def _texts(source: str) -> Iterator[tuple[str, str]]:
+def _texts(source: str, state_dir: Path | None) -> Iterator[tuple[str, str]]:
     if source == STDIN:
         yield "standard input", _decode("standard input", sys.stdin.buffer.read())
         return
     path = Path(source).expanduser()
     if path.is_dir():
+        own = state_dir.expanduser().resolve() if state_dir is not None else None
         files = [
             item
             for item in sorted(path.rglob("*"))
-            if item.is_file() and item.suffix in _SUFFIXES
+            if item.suffix in _SUFFIXES
+            and not any(part.startswith(".") for part in item.relative_to(path).parts)
+            and (own is None or not item.resolve().is_relative_to(own))
+            and item.is_file()
         ]
         if any((item / "Chart.yaml").is_file() for item in (path, *path.iterdir())):
             raise ManifestError(
@@ -208,53 +224,114 @@ def _decode(where: str, data: bytes) -> str:
         ) from None
 
 
-def _loader() -> Any:
-    """A YAML loader that reads scalars the way ``kubectl`` does.
+_TRUE = frozenset(
+    ["y", "Y", "yes", "Yes", "YES", "on", "On", "ON", "true", "True", "TRUE"]
+)
+_FALSE = frozenset(
+    ["n", "N", "no", "No", "NO", "off", "Off", "OFF", "false", "False", "FALSE"]
+)
+_NULL = frozenset(("", "~", "null", "Null", "NULL"))
+_INTEGER = re.compile(
+    r"([-+]?)(?:0[xX](?P<x>[0-9a-fA-F]+)|0[bB](?P<b>[01]+)|0[oO]?(?P<o>[0-7]+)"
+    r"|(?P<d>0|[1-9][0-9]*))"
+)
+_FLOAT = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?")
+_NOT_FINITE = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
+_BASES = {"x": 16, "b": 2, "o": 8, "d": 10}
+_YAML_TAG = "tag:yaml.org,2002:"
 
-    PyYAML turns ``on`` into true, ``12:30`` into a number and a date into an
-    object; in a manifest all three are strings.
+
+def _scalar(text: str) -> bool | int | float | str | None:
+    """An unquoted YAML value, read as ``kubectl`` reads it.
+
+    ``kubectl`` follows YAML 1.1: ``yes`` and ``on`` are true, ``0644`` and
+    ``0o644`` are octal. Times, dates and ``12:30`` stay text.
     """
+    if text in _TRUE or text in _FALSE:
+        return text in _TRUE
+    if text in _NULL:
+        return None
+    if _NOT_FINITE.fullmatch(text):
+        return float("nan")  # refused later: JSON has no such number
+    if text[0] not in "+-.0123456789":
+        return text
+    plain = text.replace("_", "")
+    if found := _INTEGER.fullmatch(plain):
+        base = str(found.lastgroup)
+        number = int(found[base], _BASES[base]) * (-1 if found[1] == "-" else 1)
+        if -(2**63) <= number < 2**64:
+            return number
+    if _FLOAT.fullmatch(plain) and math.isfinite(value := float(plain)):
+        return value
+    return text
+
+
+@functools.cache
+def _loader() -> Any:
+    """A YAML loader that reads unquoted values with :func:`_scalar`."""
     import yaml
 
-    class Loader(yaml.SafeLoader):
-        yaml_implicit_resolvers = {
-            first: [
-                (tag, pattern)
-                for tag, pattern in resolvers
-                if tag.rpartition(":")[2] not in {"timestamp", "bool", "int", "float"}
-            ]
-            for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
-        }
+    names = {bool: "bool", int: "int", float: "float", str: "str"}
 
-    for tag, pattern, first in (
-        ("bool", r"true|True|TRUE|false|False|FALSE", "tTfF"),
-        ("int", r"[-+]?(0|[1-9][0-9]*|0[0-7]+|0x[0-9a-fA-F]+)", "-+0123456789"),
-        (
-            "float",
-            r"[-+]?([0-9]+\.[0-9]*([eE][-+]?[0-9]+)?|\.[0-9]+([eE][-+]?[0-9]+)?"
-            r"|[0-9]+[eE][-+]?[0-9]+)",
-            "-+.0123456789",
-        ),
-    ):
-        Loader.add_implicit_resolver(
-            f"tag:yaml.org,2002:{tag}", re.compile(f"(?:{pattern})$"), list(first)
-        )
+    class Loader(yaml.SafeLoader):
+        def resolve(self, kind: Any, value: Any, implicit: Any) -> Any:
+            if kind is not yaml.ScalarNode or not implicit[0]:
+                return super().resolve(kind, value, implicit)
+            if value == "<<":
+                return f"{_YAML_TAG}merge"
+            return _YAML_TAG + names.get(type(_scalar(value)), "null")
+
+    def typed(*allowed: type) -> Callable[[Any, Any], Any]:
+        def construct(_loader: Any, node: Any) -> Any:
+            value = _scalar(node.value) if isinstance(node.value, str) else None
+            if type(value) not in allowed:
+                raise yaml.constructor.ConstructorError(
+                    None, None, "not of the type its tag says", node.start_mark
+                )
+            return value
+
+        return construct
+
+    Loader.add_constructor(f"{_YAML_TAG}bool", typed(bool))
+    Loader.add_constructor(f"{_YAML_TAG}int", typed(int))
+    Loader.add_constructor(f"{_YAML_TAG}float", typed(int, float))
+    Loader.add_constructor(f"{_YAML_TAG}merge", lambda _loader, node: node.value)
     return Loader
 
 
-def _documents(where: str, text: str) -> Iterator[dict[str, Any]]:
+def _load(where: str, text: str) -> list[Any]:
+    """The documents of one file: JSON as it is, anything else as YAML."""
     import yaml
 
+    if text.lstrip().startswith("{"):
+        try:
+            return _json_documents(text)
+        except (ValueError, RecursionError):
+            pass  # YAML that starts with a brace, or a mistake it will place
     try:
-        loaded = list(yaml.load_all(text, Loader=_loader()))
-    except yaml.YAMLError as error:
+        return list(yaml.load_all(text, Loader=_loader()))
+    except (yaml.YAMLError, ValueError, LookupError, TypeError) as error:
         mark = getattr(error, "problem_mark", None)
-        line = f", line {mark.line + 1}" if mark is not None else ""
-        # Never the parser's own message: it quotes the text, maybe a password.
-        raise ManifestError(
-            "manifests-invalid", f"{where}{line}: not valid YAML or JSON"
-        ) from None
-    for index, document in enumerate(loaded, 1):
+    except (AttributeError, RecursionError):
+        mark = None
+    line = f", line {mark.line + 1}" if mark is not None else ""
+    # Never the parser's own message: it quotes the text, maybe a password.
+    raise ManifestError("manifests-invalid", f"{where}{line}: not valid YAML or JSON")
+
+
+def _json_documents(text: str) -> list[Any]:
+    decoder = json.JSONDecoder()
+    found = []
+    text = text.strip()
+    while text:
+        value, end = decoder.raw_decode(text)
+        found.append(value)
+        text = text[end:].lstrip()
+    return found
+
+
+def _documents(where: str, text: str) -> Iterator[dict[str, Any]]:
+    for index, document in enumerate(_load(where, text), 1):
         if document is None:
             continue
         place = f"{where}, document {index}"
@@ -270,7 +347,12 @@ def _documents(where: str, text: str) -> Iterator[dict[str, Any]]:
 
 
 def _object(where: str, document: Any) -> dict[str, Any]:
-    value = _json(where, document)
+    try:
+        value = _json(where, document)
+    except RecursionError:
+        raise ManifestError(
+            "manifests-invalid", f"{where}: a value contains itself"
+        ) from None
     metadata = value.get("metadata") if isinstance(value, dict) else None
     if (
         not isinstance(value, dict)
@@ -292,8 +374,64 @@ def _object(where: str, document: Any) -> dict[str, Any]:
     annotations = metadata.get("annotations")
     if isinstance(annotations, dict):
         # kubectl's copy of the whole object, Secret values included.
-        annotations.pop("kubectl.kubernetes.io/last-applied-configuration", None)
+        annotations.pop(LAST_APPLIED_ANNOTATION, None)
+    if wrong := _not_text(value):
+        raise ManifestError(
+            "manifests-invalid",
+            f"{where}: {label(value)}: must be text, so put it in quotes: "
+            + ", ".join(wrong[:10]),
+        )
     return value
+
+
+def _not_text(manifest: Mapping[str, Any]) -> list[str]:
+    """Fields the API server takes only as text and that are often written
+    without quotes: labels, annotations, ConfigMap data and variables. Found
+    here, they stop the plan; found by the API server, they stop the apply
+    halfway."""
+    metadata = manifest["metadata"]
+    maps = [(f"/metadata/{key}", metadata.get(key)) for key in _TEXT_MAPS]
+    if manifest["kind"] == "ConfigMap":
+        maps.append(("/data", manifest.get("data")))
+    found = []
+    for where, entries in maps:
+        if entries is None:
+            continue
+        if not isinstance(entries, dict):
+            found.append(where)
+            continue
+        found += [
+            f"{where}/{pointer_token(key)}"
+            for key, item in entries.items()
+            if not isinstance(item, str)
+        ]
+    return found + [
+        pointer
+        for pointer, entry in _variables(manifest)
+        if not isinstance(entry.get("value", ""), str)
+    ]
+
+
+def _variables(value: Any, pointer: str = "") -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every environment variable of a manifest, with where its value sits."""
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _variables(item, f"{pointer}/{index}")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            here = f"{pointer}/{pointer_token(key)}"
+            if key in _CONTAINERS and isinstance(item, list):
+                for index, container in enumerate(item):
+                    env = container.get("env") if isinstance(container, dict) else None
+                    for place, entry in enumerate(env if isinstance(env, list) else ()):
+                        if isinstance(entry, dict):
+                            yield f"{here}/{index}/env/{place}/value", entry
+            else:
+                yield from _variables(item, here)
+
+
+def pointer_token(key: str) -> str:
+    return key.replace("~", "~0").replace("/", "~1")
 
 
 def _json(where: str, value: Any) -> Any:
@@ -303,6 +441,8 @@ def _json(where: str, value: Any) -> Any:
         result = {}
         for key, item in value.items():
             if not isinstance(key, str):
+                if isinstance(key, float) and key.is_integer():
+                    key = int(key)
                 key = json.dumps(key) if isinstance(key, bool | int | float) else None
             if key is None:
                 raise ManifestError("manifests-invalid", f"{where}: a key is not text")
@@ -313,7 +453,9 @@ def _json(where: str, value: Any) -> Any:
         return [_json(where, item) for item in value]
     if isinstance(value, float) and value.is_integer():
         return int(value)
-    if value is None or isinstance(value, str | bool | int | float):
+    if value is None or isinstance(value, str | bool | int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
         return value
     raise ManifestError(
         "manifests-invalid", f"{where}: a value is neither text, number, list nor map"
@@ -423,7 +565,7 @@ def _take_private(objects: Sequence[dict[str, Any]]) -> Manifests:
         if manifest["kind"] == "Secret" and manifest["apiVersion"] == "v1":
             _secret_data(manifest)
         fields = []
-        for pointer, value in list(_private(manifest, public_manifest(manifest)[0])):
+        for pointer, value in list(_private(manifest, shown_manifest(manifest))):
             item = PrivateField(label(manifest), pointer)
             replace_pointer(manifest, pointer, PRIVATE_VALUE)
             values[item.name] = value
@@ -466,8 +608,7 @@ def _private(value: Any, public: Any, pointer: str = "") -> Iterator[tuple[str, 
     """The fields the public view of an object hides, with their values."""
     if isinstance(value, dict) and isinstance(public, dict):
         for key, item in value.items():
-            token = key.replace("~", "~0").replace("/", "~1")
-            yield from _private(item, public[key], f"{pointer}/{token}")
+            yield from _private(item, public[key], f"{pointer}/{pointer_token(key)}")
     elif isinstance(value, list) and isinstance(public, list):
         for index, (item, shown) in enumerate(zip(value, public, strict=True)):
             yield from _private(item, shown, f"{pointer}/{index}")

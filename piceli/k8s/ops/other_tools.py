@@ -11,8 +11,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from piceli.k8s.ops.plan import ObservedResource
+if TYPE_CHECKING:
+    from piceli.k8s.ops.plan import ObservedResource
 
 _HELM_RELEASE = "meta.helm.sh/release-name"
 _ARGO_TRACKING = "argocd.argoproj.io/tracking-id"

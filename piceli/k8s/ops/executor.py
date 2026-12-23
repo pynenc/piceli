@@ -304,6 +304,11 @@ def precondition_text(precondition: Mapping[str, Any] | None) -> str:
             f"{text}: planned {precondition.get('planned') or []}, "
             f"found {precondition.get('found') or []}"
         )
+    if precondition.get("check") == "changed-since-the-plan":
+        return (
+            f"{item.get('kind')} {where} changed in the cluster after the plan; "
+            "nothing was written, so plan again"
+        )
     fields = [
         f"{entry.get('field')} differs (expected {entry.get('expected')}, "
         f"live {entry.get('live')})"
@@ -843,7 +848,7 @@ class PlanExecutor:
         rows = self.journal.actions(execution)
         for row, action in zip(rows, plan.actions, strict=False):
             if row["state"] != "pending":
-                return  # not a fresh execution: some of it already ran
+                return  # a resumed execution: some of it already ran
             current = self.provider.get(
                 _identity(action.resource.ref), deadline=deadline
             )
@@ -1649,8 +1654,7 @@ class PlanExecutor:
                             raise
                     deferred_rows.clear()
 
-                if not resume:
-                    self._check_unchanged(execution, plan, snapshot, deadline)
+                self._check_unchanged(execution, plan, snapshot, deadline)
                 total = len(plan.actions)
                 for index, (row, action) in enumerate(
                     zip(self.journal.actions(execution), plan.actions, strict=False),

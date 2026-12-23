@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -265,6 +266,7 @@ def test_the_node_agent_writes_the_mirror_and_removes_it_on_stop(
         env={"PATH": os.environ["PATH"], "PICELI_REGISTRY_SERVICE_HOST": "10.96.0.7"},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         deadline = time.monotonic() + 60
@@ -274,6 +276,9 @@ def test_the_node_agent_writes_the_mirror_and_removes_it_on_stop(
     finally:
         agent.send_signal(signal.SIGTERM)
         agent.wait(timeout=60)
+        # The script's ``sleep`` outlives it.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(agent.pid, signal.SIGKILL)
     assert not written.exists() and not written.parent.exists()
 
 

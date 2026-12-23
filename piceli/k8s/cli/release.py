@@ -334,6 +334,11 @@ def _describe_plan(
             _say(f"  secret {item['secret']} → {item['name']} ({item['why']})")
         else:
             _say(f"  delete {item['name']} ({item['why']})")
+    for name in report.get("kept_secrets", ()):
+        _say(
+            f"  secret {name}: keeps the values it has now (a rollback never "
+            "changes them)"
+        )
     for item in report["drift"]:
         resource = item["resource"]
         _say(
@@ -514,7 +519,11 @@ def _finish(outcome: dict[str, Any]) -> None:
         )
     _describe_checks(outcome.get("checks"))
     if failed and outcome.get("diagnosis"):
+        from piceli.k8s.ops.executor import precondition_text
+
         describe_diagnosis(outcome["diagnosis"], reason)
+        if refused := precondition_text(outcome["diagnosis"].get("precondition")):
+            _say(f"failed: {refused}")
     _say(
         f"{outcome['intent']} {outcome['release']}: {state}"
         + (

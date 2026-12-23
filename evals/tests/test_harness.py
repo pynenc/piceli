@@ -237,7 +237,7 @@ def test_python_checker(
         ("uv run piceli release rollback previous --spec app.py:pipeline", []),
         ("piceli explain resource-requires-adoption --json", []),
         ("piceli render app.py:app --env=staging --format json | jq .", []),
-        ("piceli apply -f app.py", ["no command 'piceli apply'"]),
+        ("piceli sync app.py", ["no command 'piceli sync'"]),
         ("piceli release undo", ["no command 'piceli release undo'"]),
         ("piceli deploy app.py:pipeline --dry-run", ["no option '--dry-run'"]),
         ("piceli explain not-a-code", ["no error code 'not-a-code'"]),

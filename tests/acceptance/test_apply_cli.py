@@ -21,7 +21,7 @@ kind: ConfigMap
 metadata:
   name: settings
 data:
-  mode: on
+  mode: "on"
   opens: 12:30
   since: 2026-01-01
 ---
@@ -197,7 +197,7 @@ def test_an_input_that_changed_after_the_plan_is_refused(shop):
 
 def test_an_object_that_changed_after_the_plan_stops_every_write(shop):
     shop.deploy()
-    shop.write(SHOP.replace("mode: on", "mode: off").replace("web:1", "web:2"))
+    shop.write(SHOP.replace('"on"', '"off"').replace("web:1", "web:2"))
     _, planned = shop.run("--plan")
     before = len(shop.changes())
     live = json.loads(json.dumps(shop.live("Deployment", "web")))
@@ -206,6 +206,18 @@ def test_an_object_that_changed_after_the_plan_stops_every_write(shop):
     code, refused = shop.run("--approve", planned["plan_hash"])
     assert code != 0, shop.output
     assert len(shop.changes()) == before, refused
+    assert "/web changed in the cluster after the plan; nothing was written" in (
+        shop.output
+    )
+
+    # Nor does a resume write what the approval refused.
+    code, _ = shop.release("resume")
+    assert code != 0
+    assert len(shop.changes()) == before
+
+    # A new plan shows the change, and goes through.
+    shop.deploy()
+    assert shop.live("Deployment", "web")["spec"]["replicas"] == 1
 
 
 def test_standard_input(shop):
@@ -400,6 +412,91 @@ def test_prune_never_deletes_a_secret_or_a_kept_object(shop):
     assert "delete" not in planned["summary"]
     assert ("ConfigMap", "settings") in shop.api.objects
     assert ("Secret", "db") in shop.api.objects
+
+
+@pytest.mark.parametrize(
+    ("annotation", "tool"),
+    [
+        ("argocd.argoproj.io/tracking-id", "Argo CD (application other)"),
+        ("meta.helm.sh/release-name", "Helm (release other)"),
+    ],
+)
+def test_prune_keeps_what_another_tool_manages_by_now(shop, annotation, tool):
+    shop.deploy()
+    live = json.loads(json.dumps(shop.live("ConfigMap", "settings")))
+    live["metadata"]["annotations"][annotation] = "other"
+    shop.api.put(live)
+    shop.write(without("ConfigMap"))
+    planned = shop.deploy("--prune")
+    assert "delete" not in planned["summary"]
+    assert planned["kept_orphaned"] == []
+    assert f"kept: ConfigMap/settings ({tool} manages it now)" in shop.output or (
+        planned["dropped"][0]["managed_by"] == tool
+    )
+    assert ("ConfigMap", "settings") in shop.api.objects
+
+
+def test_adopting_never_prints_the_copy_kubectl_keeps(shop):
+    """``kubectl apply`` stores the whole object, values included, in an
+    annotation of the live object."""
+    shop.deploy()
+    for kind, name in (("Secret", "db"), ("Deployment", "web")):
+        live = json.loads(json.dumps(shop.live(kind, name)))
+        live["metadata"]["annotations"] = {
+            "kubectl.kubernetes.io/last-applied-configuration": json.dumps(live)
+        }
+        live["metadata"]["labels"] = {}
+        shop.api.put(live)
+    shop.write(SHOP.replace("  name: ", "  labels: {team: a}\n  name: "))
+    code, _ = shop.run("--plan", "--adopt=Secret/db", "--adopt=Deployment/web")
+    assert code == 0, shop.output  # run() checks that no value was printed
+    assert "last-applied" not in shop.output
+
+
+def test_variables_with_other_usual_names_stay_private(shop):
+    shop.write(SHOP.replace("DB_PASSWORD", "PGPASSWORD"))
+    shop.deploy()
+    shop.write(
+        SHOP.replace("DB_PASSWORD", "PGPASSWORD").replace(
+            f"value: {PASSWORD}", "value: another-password"
+        )
+    )
+    shop.deploy()
+    assert "another-password" not in shop.output
+    # A variable that left the input was private too.
+    shop.write(SHOP.replace(f"- {{name: DB_PASSWORD, value: {PASSWORD}}}\n", ""))
+    shop.run("--plan")
+    assert "another-password" not in shop.output
+
+
+def test_the_folder_with_the_history_can_be_the_input(shop, monkeypatch):
+    monkeypatch.chdir(shop.folder)
+    code, planned = shop.run("--plan", source=".")
+    assert code == 0, shop.output
+    code, _ = shop.run("--approve", planned["plan_hash"], source=".")
+    assert code == 0, shop.output
+
+
+def test_a_rollback_keeps_the_values_a_secret_has_now(shop):
+    shop.deploy()
+    shop.write(
+        SHOP.replace(f"password: {PASSWORD}", "password: another-password").replace(
+            "web:1", "web:2"
+        )
+    )
+    shop.deploy("--update-secret=db")
+    code, planned = shop.release("rollback", "previous")
+    assert code == 3, shop.output
+    assert planned["kept_secrets"] == ["db"]
+    assert "secret db: keeps the values it has now" in shop.output
+    code, _ = shop.release("rollback", "previous", "--approve", planned["plan_hash"])
+    assert code == 0, shop.output
+    pod = shop.live("Deployment", "web")["spec"]["template"]["spec"]
+    assert pod["containers"][0]["image"] == "example.org/web:1"
+    stored = shop.live("Secret", "db")["data"]["password"]
+    assert base64.b64decode(stored) == b"another-password"
+    code, _ = shop.release("status")
+    assert code == 0, shop.output
 
 
 def test_prune_leaves_other_names_alone(shop):

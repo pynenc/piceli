@@ -23,13 +23,14 @@ piceli apply shop.yaml --name shop --namespace shop \
   --kubeconfig cluster.kubeconfig --context kind-shop --approve <hash> # 3. apply
 ```
 
-The input is a file, a folder (every `.yaml`, `.yml` and `.json` below it) or `-`
-for standard input. `--name` says which objects belong together from one run to the
+The input is a file, a folder (every `.yaml`, `.yml` and `.json` below it, except
+hidden files and folders) or `-` for standard input. Values are read as `kubectl` reads
+them. `--name` says which objects belong together from one run to the
 next. The namespace must exist.
 
-`--approve` **reads the input again**. If it no longer says what you approved, or an
-object in the cluster changed in between, nothing runs, and the message names the
-fields. Without `--plan` or `--approve`, the plan is shown and you confirm it at the
+`--approve` **reads the input again**. If it no longer says what you approved, nothing
+runs and the message names the fields. If an object in the cluster changed in between,
+nothing runs and the message names the object. Without `--plan` or `--approve`, the plan is shown and you confirm it at the
 prompt.
 
 Running it again with the same input changes nothing.
@@ -61,15 +62,16 @@ A custom resource that belongs to the whole cluster needs the annotation
 
 An object that you take out of the input stays in the cluster, and the plan lists it.
 `--prune` deletes it: one line per object, inside the hash you approve. Only objects of
-this `--name` can be deleted, and never a volume claim, a Secret or an object marked
-`helm.sh/resource-policy: keep`.
+this `--name` can be deleted, and never a volume claim, a Secret, an object marked
+`helm.sh/resource-policy: keep` or one that Argo CD, Flux or Helm manages by now.
 
 ## Secrets
 
 Charts print passwords in plain text. Piceli takes them out of the manifests as soon as
-it reads them: the values of every Secret, and any field whose name says it holds one,
-such as an environment variable called `DB_PASSWORD`. Plans, errors and records show
-names only. The values are kept in the state folder.
+it reads them: the values of every Secret, any field whose name says it holds one, such
+as an environment variable called `DB_PASSWORD` or `API_KEY`, and any URL with a password
+in it. Plans, errors and records show names only. A password under a name that says
+nothing, such as `GREETING`, is shown like any other value. The values are kept in the state folder.
 
 Some charts invent a new password every time they are rendered. Then the approved input
 never matches the next one. Render once to a file, as above, and use that file for both
@@ -96,8 +98,9 @@ piceli release resume   --spec .piceli/shop/apply.json            # after an int
 piceli release rollback previous --spec .piceli/shop/apply.json   # prints a hash to approve
 ```
 
-A rollback never puts old values back into a Secret. Apply the older manifests with
-`--update-secret` for that.
+A rollback never puts old values back into a Secret: the plan says which Secrets keep
+the values they have now, and the rest rolls back. To restore old values, apply the older
+manifests with `--update-secret`.
 
 ## Limits
 

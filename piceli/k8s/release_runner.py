@@ -322,6 +322,7 @@ def _plan_authorization(
     secret_adoptions: Sequence[Mapping[str, Any]] = (),
     update_secrets: Sequence[Mapping[str, str]] = (),
     left_out: Sequence[str] = (),
+    keep_other_tools: bool = False,
 ) -> PlanAuthorization:
     if isinstance(policy, Mapping):
         policy = ApprovalPolicy.from_identity(policy)
@@ -344,6 +345,7 @@ def _plan_authorization(
         ),
         update_secrets=tuple(ResourceRef(**item) for item in update_secrets),
         left_out=tuple(left_out),
+        keep_other_tools=keep_other_tools,
     )
 
 
@@ -997,14 +999,48 @@ def _reapplied(
     scope: Collection[Mapping[str, Any]] | None,
     companions: str | None,
     catalog: Any,
+    kept_secrets: Collection[str] = (),
 ) -> DeploymentComposition:
     """What a re-apply declares: ``composition`` scoped, with the companions
-    of release ``companions`` when one is named (0.60.0)."""
+    of release ``companions`` when one is named (0.60.0), and without the
+    Secrets it leaves as they are."""
     composition = scoped_rollback(composition, scope)
+    if kept_secrets:
+        composition = scoped_rollback(
+            composition,
+            [
+                resource.ref.__dict__
+                for component in composition.components
+                for resource in component.resources
+                if resource.ref.kind != "Secret"
+                or resource.ref.name not in kept_secrets
+            ],
+        )
     if companions is None:
         return composition
     return current_companions(
         composition, composition_from_archive(catalog.get(companions).archive)
+    )
+
+
+def _changed_secrets(
+    composition: DeploymentComposition,
+    snapshot: ObservedSnapshot,
+    private: PrivateEvidence,
+) -> list[str]:
+    """The live Secrets of this release whose values are not ``composition``'s."""
+    observed = {item.intent.ref: item for item in snapshot.resources}
+    return sorted(
+        resource.ref.name
+        for component in composition.components
+        for resource in component.resources
+        if resource.ref.kind == "Secret"
+        and (current := observed.get(resource.ref)) is not None
+        and current.ownership is Ownership.MANAGED
+        and (
+            private.retained_differs.get(resource.ref)
+            or not retained_content_contained(resource, current)
+        )
     )
 
 
@@ -1069,15 +1105,21 @@ def _dropped(
         for component in composition.components
         for resource in component.resources
     }
-    return [
-        {"kind": ref.kind, "name": ref.name, "namespace": ref.namespace or None}
-        for ref in sorted(
-            item.intent.ref
-            for item in snapshot.resources
-            if item.ownership is Ownership.MANAGED and not item.owner_uids
+    found = []
+    for item in sorted(snapshot.resources, key=lambda item: item.intent.ref):
+        ref = item.intent.ref
+        if item.ownership is not Ownership.MANAGED or item.owner_uids or ref in desired:
+            continue
+        tool = owning_tool(item)
+        found.append(
+            {
+                "kind": ref.kind,
+                "name": ref.name,
+                "namespace": ref.namespace or None,
+                **({"managed_by": str(tool)} if tool is not None else {}),
+            }
         )
-        if ref not in desired
-    ]
+    return found
 
 
 def _execution_summary(result: Mapping[str, Any]) -> dict[str, Any]:
@@ -1221,6 +1263,8 @@ class PlanResult:
     # Live objects of this release that it no longer declares and that this
     # plan keeps (listed for a spec that reports them; not in the hash).
     dropped: list[dict[str, Any]] = field(default_factory=list)
+    # Secrets a rollback leaves as they are, because their values changed since.
+    kept_secrets: list[str] = field(default_factory=list)
 
     @property
     def secret_adoptions(self) -> list[dict[str, Any]]:
@@ -1259,11 +1303,24 @@ class PlanResult:
             "diffs": self.diffs,
             "dry_run_unavailable": self.dry_run_unavailable,
             "autoscaled": self.autoscaled,
-            "kept_orphaned": kept_orphaned(self.plan),
+            "kept_orphaned": self._kept_orphaned(),
             "versioned_secrets": versioned_secrets(self.plan),
             **({"dropped": self.dropped} if self.dropped else {}),
+            **({"kept_secrets": self.kept_secrets} if self.kept_secrets else {}),
             **({"plan": self.plan} if full else {}),
         }
+
+    def _kept_orphaned(self) -> list[dict[str, Any]]:
+        """Without what is reported with a better reason, and no ``kubectl
+        delete`` to suggest."""
+        reported = {(item["kind"], item["name"]) for item in self.dropped} | {
+            ("Secret", name) for name in self.kept_secrets
+        }
+        return [
+            item
+            for item in kept_orphaned(self.plan)
+            if (item["kind"], item["name"]) not in reported
+        ]
 
 
 class _History:
@@ -2410,6 +2467,7 @@ class ReleaseRunner:
             policy=settings.approval_policy,
             update_secrets=resolved.update_secrets,
             left_out=self.spec.left_out,
+            keep_other_tools=self.spec.other_tools,
         )
         window = settings.approval_window_seconds
         expires_at = (_now() + timedelta(seconds=window)).isoformat()
@@ -2630,6 +2688,14 @@ class ReleaseRunner:
             kinds |= self._prune_kinds(catalog.records())
         artifact, unavailable = self._observe(binding, composition, kinds)
         snapshot = ObservedSnapshot.from_discovery(artifact)
+        kept_secrets: list[str] = []
+        if self.spec.other_tools:
+            # ``--update-secret`` changed them after this release: the older
+            # values stay out, and the rest still rolls back.
+            kept_secrets = _changed_secrets(
+                composition, snapshot, _private(composition, snapshot, store)
+            )
+            composition = _reapplied(composition, None, None, catalog, kept_secrets)
         inherited = list(settings.inherited_owners)
         resolved = requested.resolve(
             composition, snapshot, inherited, settings.field_manager
@@ -2650,6 +2716,7 @@ class ReleaseRunner:
                 policy=settings.approval_policy,
                 update_secrets=resolved.update_secrets,
                 left_out=self.spec.left_out,
+                keep_other_tools=self.spec.other_tools,
             ),
             private=_private(composition, snapshot, store),
         )
@@ -2673,7 +2740,12 @@ class ReleaseRunner:
             plan_diffs(plan, snapshot),
             unavailable,
             _autoscaled(composition, snapshot, settings.field_manager),
-            self._reported_drops(composition, snapshot),
+            [
+                item
+                for item in self._reported_drops(composition, snapshot)
+                if item["kind"] != "Secret" or item["name"] not in kept_secrets
+            ],
+            kept_secrets,
         )
         self._persist_plan(
             result,
@@ -2692,9 +2764,13 @@ class ReleaseRunner:
     def _reported_drops(
         self, composition: DeploymentComposition, snapshot: ObservedSnapshot
     ) -> list[dict[str, Any]]:
-        if not self.spec.lists_dropped or self.spec.model.release.prune:
+        if not self.spec.lists_dropped:
             return []
-        return _dropped(composition, snapshot)
+        found = _dropped(composition, snapshot)
+        if self.spec.model.release.prune:
+            # A prune deletes the others, or lists them as kept.
+            found = [item for item in found if "managed_by" in item]
+        return found
 
     def _persist_plan(
         self,
@@ -2735,6 +2811,11 @@ class ReleaseRunner:
                     ),
                     **({"scope": scope} if scope is not None else {}),
                     **({"companions_from": companions} if companions else {}),
+                    **(
+                        {"kept_secrets": result.kept_secrets}
+                        if result.kept_secrets
+                        else {}
+                    ),
                     # What apply checks is what was reviewed, not a later spec.
                     "checks": [check.public_dict() for check in self.spec.model.checks],
                     "rollback_on_failed_checks": (
@@ -2893,6 +2974,7 @@ class ReleaseRunner:
                 secret_adoptions=sidecar.get("secret_adoptions", ()),
                 update_secrets=sidecar.get("update_secrets", ()),
                 left_out=sidecar.get("left_out", ()),
+                keep_other_tools=self.spec.other_tools,
             ),
             grant,
             journal,
@@ -2983,12 +3065,14 @@ class ReleaseRunner:
                         policy=pending.get("approval_policy"),
                         update_secrets=pending.get("update_secrets", ()),
                         left_out=pending.get("left_out", ()),
+                        keep_other_tools=self.spec.other_tools,
                     )
                     composition = _reapplied(
                         composition_from_archive(record.archive),
                         pending.get("scope"),
                         pending.get("companions_from"),
                         catalog,
+                        pending.get("kept_secrets", ()),
                     )
                     approved_plan = build_plan(
                         composition,
@@ -3042,6 +3126,7 @@ class ReleaseRunner:
                                 pending.get("scope"),
                                 pending.get("companions_from"),
                                 catalog,
+                                pending.get("kept_secrets", ()),
                             ),
                         )
 

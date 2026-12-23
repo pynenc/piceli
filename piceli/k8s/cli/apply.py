@@ -215,7 +215,9 @@ def apply(
             options = {"skip_hooks": skip_hooks}
             from piceli.k8s.manifests import read_manifests
 
-            found = read_manifests(source, namespace, skip_hooks=skip_hooks)
+            found = read_manifests(
+                source, namespace, skip_hooks=skip_hooks, state_dir=folder
+            )
             spec = build(found, prune, options)
             if state_dir is None:
                 _ignore_in_git(folder.parent)
@@ -369,7 +371,12 @@ def _approved(source: str, namespace: str, build: Build, approve: str) -> Any:
                 "this hash is a rollback; approve it with `piceli release "
                 "rollback` and the same --spec it was planned with",
             )
-        found = read_manifests(source, namespace, skip_hooks=options["skip_hooks"])
+        found = read_manifests(
+            source,
+            namespace,
+            skip_hooks=options["skip_hooks"],
+            state_dir=bare.state_dir,
+        )
         runner = open_runner(build(found, bool(pending["prune"]), options))
         changed = runner.changed_since(pending["release"])
         if list(found.left_out) != list(pending.get("left_out", ())):
@@ -412,7 +419,11 @@ def _describe(result: Any, spec: ManifestReleaseSpec, command: str) -> None:
     for item in result.dropped:
         _say(
             f"  no longer in the input, kept: {item['kind']}/{item['name']} "
-            "(--prune deletes it)"
+            + (
+                f"({item['managed_by']} manages it now)"
+                if "managed_by" in item
+                else "(--prune deletes it)"
+            )
         )
     for item in report["kept_orphaned"]:
         _say(

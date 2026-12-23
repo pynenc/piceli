@@ -22,40 +22,126 @@ def refused(tmp_path, text: str, **options) -> ManifestError:
     return caught.value
 
 
+THING = "apiVersion: example.org/v1\nkind: Thing\nmetadata: {name: a}\n"
+
+
 def config(name: str, body: str = "") -> str:
     return f"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {name}\n{body}"
 
 
+#: What ``kubectl annotate --local -o json`` (1.36.3) makes of each value.
+KUBECTL = {
+    **dict.fromkeys(("y", "Y", "yes", "Yes", "YES", "on", "On", "true", "True"), True),
+    **dict.fromkeys(("n", "no", "off", "OFF", "false"), False),
+    **{"08": 8, "010": 8, "0o644": 420, "0644": 420, "0777": 511, "0o9": "0o9"},
+    **{"1_000": 1000, "1_0.5": 10.5, "0b11": 3, "0x1F": 31, "0x1_F": 31, "1_": 1},
+    **{"-5": -5, "+5": 5, "-010": -8, "-0b11": -3, "-0x1F": -31, "-0o7": -7},
+    **{"1e3": 1000, "1E+3": 1000, "1.e3": 1000, "1.0": 1, "5.": 5, "1.5": 1.5},
+    **{".5": 0.5, "08.5": 8.5, "1e-7": 1e-07, "1e400": "1e400", "1e3.5": "1e3.5"},
+    **{"0x": "0x", "0b": "0b", "_1": "_1", "NaN": "NaN", "inf": "inf", "=": "="},
+    **{"12:30": "12:30", "190:20:30.15": "190:20:30.15", "1.2.3": "1.2.3"},
+    **{"2026-01-01": "2026-01-01", "<<": "<<", '"5"': "5", '"yes"': "yes"},
+    **{"2026-01-01T10:00:00Z": "2026-01-01T10:00:00Z", "!!str 5": "5", "!!float 5": 5},
+}
+
+
+@pytest.mark.parametrize(("text", "value"), KUBECTL.items())
+def test_scalars_are_read_as_kubectl_reads_them(tmp_path, text, value):
+    found = read(tmp_path, THING + f"spec: {{x: {text}}}\n").objects[0]
+    assert found["spec"]["x"] == value
+    assert type(found["spec"]["x"]) is type(value)
+
+
+def test_keys_and_merges_are_read_as_kubectl_reads_them(tmp_path):
+    text = "spec: {yes: 1, 2: a, 1.5: b, 0o7: c, b: &b {x: 1}, c: {<<: *b, k: 2}}\n"
+    assert read(tmp_path, THING + text).objects[0]["spec"] == {
+        **{"true": 1, "2": "a", "1.5": "b", "7": "c"},
+        **{"b": {"x": 1}, "c": {"x": 1, "k": 2}},
+    }
+
+
+def test_json_may_be_indented_with_tabs(tmp_path):
+    one = '{\n\t"apiVersion": "v1",\n\t"kind": "ConfigMap",\n\t"metadata": {"name": "%s"}}'
+    assert len(read(tmp_path, one % "a" + "\n" + one % "b").objects) == 2
+
+
 @pytest.mark.parametrize(
-    ("text", "value"),
+    ("body", "where"),
     [
-        ("on", "on"),
-        ("yes", "yes"),
-        ("true", True),
-        ("2026-01-01", "2026-01-01"),
-        ("12:30:45", "12:30:45"),
-        ("1_000", "1_000"),
-        ("0644", 420),
-        ("0x1f", 31),
-        ("1e3", 1000),
-        ("1.0", 1),
-        ("1.5", 1.5),
-        ("1.2.3", "1.2.3"),
-        ("08", "08"),
-        ('"5"', "5"),
-        ("-7", -7),
+        (
+            "data: {mode: on}\n",
+            "ConfigMap/a: must be text, so put it in quotes: /data/mode",
+        ),
+        ("  labels: {port: 80}\n", "/metadata/labels/port"),
+        ("  annotations: secret-word\n", "/metadata/annotations"),
     ],
 )
-def test_scalars_are_read_as_kubectl_reads_them(tmp_path, text, value):
-    found = read(tmp_path, config("a", f"data: {{x: {text}}}\n")).objects[0]
-    assert found["data"]["x"] == value
-    assert type(found["data"]["x"]) is type(value)
+def test_what_must_be_text_is_refused_before_the_api_server_does(tmp_path, body, where):
+    error = refused(tmp_path, config("a", body))
+    assert error.code == "manifests-invalid"
+    assert where in str(error)
+    assert "secret-word" not in str(error)
+
+
+def test_a_variable_must_be_text(tmp_path):
+    env = "[{name: A, value: '1'}, {name: B, value: 5}, {name: C}]"
+    text = f"""
+apiVersion: v1
+kind: Pod
+metadata: {{name: a}}
+spec: {{containers: [{{name: c, env: {env}}}]}}
+"""
+    error = refused(tmp_path, text)
+    assert str(error).endswith("in quotes: /spec/containers/0/env/1/value")
+
+
+def test_hidden_files_and_the_state_folder_are_not_input(tmp_path):
+    (tmp_path / "a.yaml").write_text(config("a"))
+    for folder in (".piceli/shop", "state"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "apply.json").write_text('{"schema": "x"}')
+    found = read_manifests(str(tmp_path), "shop", state_dir=tmp_path / "state")
+    assert len(found.objects) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "private"),
+    [
+        ("PGPASSWORD", "x", True),
+        ("DB_PASS", "x", True),
+        ("MYSQL_PWD", "x", True),
+        ("API_KEY", "x", True),
+        ("apiKey", "x", True),
+        ("REDISCLI_AUTH", "x", True),
+        ("DB_PASSWORDS", "x", True),
+        ("DB_PASSWORD", "/aB3xY9zz+Q", True),
+        ("DATABASE_URL", "postgres://app:x@db/shop", True),
+        ("DATABASE_URL", "postgres://app:$(DB_PASSWORD)@db/shop", False),
+        ("DATABASE_URL", "postgres://db/shop", False),
+        ("PGPASSWORD", "$(OTHER)", False),
+        ("API_KEY", "/var/run/secrets/key", False),
+        ("PASSWORD_FILE", "/secret", False),
+        ("AUTH_URL", "https://example.org", False),
+        ("COMPASS", "north", False),
+        ("PARTITION_KEY", "id", False),
+    ],
+)
+def test_usual_names_of_private_values(tmp_path, name, value, private):
+    text = f"""
+apiVersion: v1
+kind: Pod
+metadata: {{name: a}}
+spec: {{containers: [{{name: c, env: [{{name: {name}, value: '{value}'}}]}}]}}
+---
+""" + config("b", f"data: {{{name}: '{value}'}}\n")
+    found = read(tmp_path, text)
+    assert [len(fields) for fields in found.private] == [private, private]
 
 
 def test_a_null_field_is_an_absent_field(tmp_path):
-    found = read(tmp_path, config("a", "  labels:\ndata: {x: null, y: v}\n"))
+    found = read(tmp_path, config("a", "  labels:\ndata: {gone: null, kept: v}\n"))
     assert found.objects[0]["metadata"] == {"name": "a", "namespace": "shop"}
-    assert found.objects[0]["data"] == {"y": "v"}
+    assert found.objects[0]["data"] == {"kept": "v"}
 
 
 def test_a_folder_is_read_in_order_and_lists_are_expanded(tmp_path):
@@ -141,6 +227,13 @@ def test_the_digest_does_not_depend_on_private_values(tmp_path):
         config("a") + "---\n" + config("a"),
         "apiVersion: v1\nkind: Secret\nmetadata: {name: a}\ndata: {k: 'secret-word!'}\n",
         "apiVersion: v1\nkind: Secret\nmetadata: {name: a}\nstringData: {k: 5}\n",
+        THING + "spec: {k: !!int secret-word}\n",
+        THING + "spec: {k: !!bool secret-word}\n",
+        THING + "spec: {k: !!timestamp secret-word}\n",
+        THING + "spec: {k: !!binary secret-word}\n",
+        THING + "spec: {k: .inf}\n",
+        THING + "spec: &a {b: *a}\n",
+        '{"kind": "secret-word", }',
     ],
 )
 def test_invalid_input_is_refused_without_quoting_it(tmp_path, text):

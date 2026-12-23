@@ -20,6 +20,10 @@ For detailed information on each version, please visit the [Piceli GitHub Releas
 - **Every release checks all its objects before the first write.** When one of them
   changed after the plan, nothing is written. Before, the objects ahead of it already
   were.
+- **A plan no longer prints the copy of an object that `kubectl apply` keeps in an
+  annotation**, in every command that shows a diff. With `--adopt`, it showed the values
+  of a Secret in base64. Diffs now also hide variables with other usual names for a
+  private value, such as `API_KEY` or `PGPASSWORD`, and URLs with a password in them.
 - `piceli release --spec` also accepts the `apply.json` that `piceli apply` writes.
 
 ## Version 0.121.0

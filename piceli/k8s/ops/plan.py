@@ -29,6 +29,7 @@ from piceli.k8s.ops.discovery import (
     ServerDryRun,
     public_manifest,
 )
+from piceli.k8s.ops.other_tools import owning_tool
 from piceli.k8s.ops.secret_names import (
     pod_specs,
     secret_names,
@@ -816,6 +817,9 @@ class PlanAuthorization:
     # What the caller left out of the desired state (``Job/shop-migrate``):
     # recorded in the plan and so in its hash; it decides nothing here.
     left_out: tuple[str, ...] = ()
+    # A prune keeps what Argo CD, Flux or Helm manages by now, although this
+    # owner once wrote it (``piceli apply``).
+    keep_other_tools: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -2374,6 +2378,7 @@ def build_plan(
             if resource.retained
             or deletes_claims(resource.intent.manifest)
             or keeps_itself(resource.intent.manifest)
+            or (authorization.keep_other_tools and owning_tool(resource) is not None)
         ]
         candidates = [resource for resource in candidates if resource not in kept]
         protected.extend(resource.intent.ref for resource in kept)

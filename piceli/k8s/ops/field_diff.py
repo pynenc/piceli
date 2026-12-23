@@ -20,7 +20,7 @@ removal, :attr:`~piceli.k8s.ops.plan.PlanAction.removals`) appear as
 ``remove`` changes.
 
 Values are redacted with the same rules as public plans and discovery
-(:func:`~piceli.k8s.ops.discovery.public_manifest`): a secret value is shown as
+(:func:`~piceli.k8s.ops.discovery.shown_manifest`): a secret value is shown as
 ``"<redacted>"``, never printed.
 
 This module is pure: no Kubernetes client, no I/O.
@@ -35,7 +35,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from piceli.k8s.ops.discovery import public_manifest
+from piceli.k8s.ops.discovery import LAST_APPLIED_ANNOTATION, shown_manifest
 from piceli.k8s.ops.plan import (
     DeploymentPlan,
     ObservedSnapshot,
@@ -110,8 +110,8 @@ def field_changes(
     """
     masked_before = _masked(before, private_pointers)
     masked_after = _masked(after, private_pointers)
-    public_before = public_manifest(masked_before)[0]
-    public_after = public_manifest(masked_after)[0]
+    public_before = shown_manifest(masked_before)
+    public_after = shown_manifest(masked_after)
     raw: list[dict[str, Any]] = []
     _walk(masked_before, masked_after, "", raw)
     changes = []
@@ -134,6 +134,10 @@ def field_changes(
 
 def _masked(manifest: Mapping[str, Any], pointers: tuple[str, ...]) -> dict[str, Any]:
     value = copy.deepcopy(dict(manifest))
+    annotations = (value.get("metadata") or {}).get("annotations")
+    if isinstance(annotations, dict):
+        # kubectl's copy of the whole object, Secret values included.
+        annotations.pop(LAST_APPLIED_ANNOTATION, None)
     for pointer in pointers:
         try:
             replace_pointer(value, pointer, REDACTED)
@@ -155,7 +159,7 @@ def unified_diff(
     def lines(value: Mapping[str, Any] | None) -> list[str]:
         if value is None:
             return []
-        public = public_manifest(_masked(value, private_pointers))[0]
+        public = shown_manifest(_masked(value, private_pointers))
         return yaml.safe_dump(
             public, sort_keys=True, default_flow_style=False, width=1000
         ).splitlines(keepends=True)

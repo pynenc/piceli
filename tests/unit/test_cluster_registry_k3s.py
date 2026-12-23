@@ -9,6 +9,7 @@ on stop leaves the file exactly as it found it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -87,6 +88,9 @@ def agent(
     finally:
         os.killpg(process.pid, stop)
         process.wait(timeout=60)
+        # Its ``sleep`` misses the signal when it was just being started.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
         if process.stdout is not None:
             process.stdout.close()
 
