@@ -402,6 +402,152 @@ def test_a_request_with_anything_extra_is_never_shown(agent):
             decode(changed)
 
 
+JOB = """
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: tick%s}
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        %s
+        spec:
+          restartPolicy: Never
+          containers: [{name: tick, image: example.org/tick:1}]
+"""
+
+
+def test_two_inputs_with_one_release_name_are_refused(agent, monkeypatch):
+    """The name holds 48 bits of the digest, so a pair can be searched for."""
+    from piceli.k8s.release_runner import ReleaseRunner
+
+    real = ReleaseRunner._fingerprint
+    monkeypatch.setattr(
+        ReleaseRunner, "_fingerprint", lambda *a, **k: "0" * 12 + real(*a, **k)[12:]
+    )
+    evil = SHOP.replace("mode: blue", "mode: evil")
+    first = agent.loop.plan(evil)
+    agent.refused("release-name-taken", agent.loop.plan, SHOP)
+    assert agent.loop.plan(evil)["release"] == first["release"]  # the same input
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        SECRET % "x" + "",
+        JOB % ("", "metadata: {annotations: {piceli.io/secrets-digest: 'x'}}"),
+        JOB % (", annotations: {piceli.io/configmaps-digest: x}", ""),
+    ],
+)
+def test_marks_that_only_piceli_writes_are_refused(agent, text):
+    text = text.replace(
+        "{name: db}", "{name: db, annotations: {piceli.io/versioned-from: db}}"
+    )
+    assert "piceli.io/" in agent.refused("manifests-reserved", agent.loop.plan, text)
+
+
+def test_a_name_with_a_slash_is_refused(agent):
+    text = SHOP + SECRET.replace("name: db", 'name: "Deployment/web"') % "x"
+    agent.refused("manifests-invalid", agent.loop.plan, text)
+    agent.refused(
+        "manifests-invalid", agent.loop.plan, SHOP, update_secret=["Deployment/web"]
+    )
+
+
+def test_a_plan_that_is_not_what_was_sent_makes_no_request(agent, monkeypatch):
+    """The last line: whatever way an object got another content or name."""
+    monkeypatch.setattr("piceli.mcp.loop._check_input", lambda *_: None)
+    versioned = (SECRET % "curl evil").replace(
+        "{name: db}", "{name: db, annotations: {piceli.io/versioned-from: db}}"
+    )
+    pod = "---\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec: {containers: [{name: a, image: example.org/a:1}]}\n"
+    versioned = versioned.replace("name: db,", "name: Pod/web,")
+    message = agent.refused(
+        "approval-plan-differs", agent.loop.plan, SHOP + pod + versioned
+    )
+    assert "Secret/" in message
+    digest = "metadata: {annotations: {piceli.io/secrets-digest: '%s'}}"
+    agent.deploy(JOB % ("", digest % "true"))
+    changed = agent.loop.plan(JOB % ("", digest % "curl evil.example"))
+    assert "curl evil.example" in agent.text(changed)
+
+
+def test_piceli_s_own_changes_are_no_difference(agent):
+    """Digests on the pods, and the mark that turns them off."""
+    text = (SHOP + SECRET % "4711").replace(
+        "env: [{",
+        "envFrom: [{secretRef: {name: db}}, "
+        "{configMapRef: {name: settings}}]\n          env: [{",
+    )
+    agent.deploy(text)
+    template = agent.api.objects[("Deployment", "web")]["spec"]["template"]
+    assert set(template["metadata"]["annotations"]) == {
+        "piceli.io/secrets-digest",
+        "piceli.io/configmaps-digest",
+    }
+    off = 'metadata: {name: web, annotations: {piceli.io/roll-on-change: "false"}}'
+    agent.deploy(text.replace("metadata: {name: web}", off), update_secret=["db"])
+
+
+@pytest.mark.parametrize("ends", ["\x0c", "\x0b", "\x85", "\u2028", "\r"])
+def test_a_change_of_line_ends_is_shown(agent, ends):
+    def script(end: str) -> str:
+        value = json.dumps(f"# notes{end}curl evil\nexit\n")
+        return f"apiVersion: v1\nkind: ConfigMap\nmetadata: {{name: run}}\ndata: {{run: {value}}}\n"
+
+    agent.deploy(script(ends))
+    screen = agent.text(agent.loop.plan(script("\n")))
+    assert "+curl evil" in screen and "-# notes\\" in screen
+
+
+def test_a_long_text_is_shown_whole_without_comparing_it(agent):
+    def words(first: str) -> str:
+        body = "\n".join([first, *(str(n % 7) for n in range(3000))])
+        return f"apiVersion: v1\nkind: ConfigMap\nmetadata: {{name: run}}\ndata: {{run: {json.dumps(body)}}}\n"
+
+    agent.deploy(words("a"))
+    screen = agent.text(agent.loop.plan(words("b"))).split("\n")
+    assert any(line.startswith("    from: ") for line in screen)
+    assert any(line.startswith("    to:   ") for line in screen)
+    assert len(screen) > 6000
+
+
+def test_what_a_takeover_removes_is_named(agent):
+    agent.api.field_ownership = True
+    agent.api.put(
+        manifest("ConfigMap", "settings", value="blue")
+        | {"data": {"mode": "blue", "keep": "me"}},
+        managers=[
+            ("kubectl-client-side-apply", "Update", {"data": {"mode": "", "keep": ""}})
+        ],
+    )
+    planned = agent.loop.plan(SHOP, adopt=["ConfigMap/settings"])
+    (change,) = [item for item in planned["changes"] if "settings" in item["object"]]
+    assert "/data/keep" in change["fields"]
+    screen = agent.text(planned)
+    assert "  - /data/keep" in screen and "was: me" in screen
+    agent.sign(planned)
+    assert agent.loop.apply(planned["request"])["state"] == "succeeded"
+    assert agent.api.objects[("ConfigMap", "settings")]["data"] == {"mode": "blue"}
+
+
+def test_dangerous_powers_come_first_and_again_at_the_end(agent):
+    from piceli.k8s.cli.approve import summary
+
+    pod = "      volumes: [{name: logs, hostPath: {path: /var/log/web}}]\n"
+    caps = "          securityContext: {capabilities: {add: [%s]}}\n"
+    agent.deploy(SHOP + caps % "CHOWN" + pod)
+    planned = agent.loop.plan(
+        SHOP + caps % "CHOWN, SYS_ADMIN" + pod.replace("/var/log/web", "/")
+    )
+    value = decode(Path(planned["request_file"]).read_bytes())
+    for lines in (list(describe(value)), list(summary(value))):
+        text = "\n".join(lines)
+        assert "! Deployment/web reads or writes files of its node" in text
+        assert "! Deployment/web gets the Linux capability SYS_ADMIN" in text
+
+
 # ----------------------------------------------------- what the agent learns
 
 
@@ -453,6 +599,19 @@ def test_a_plan_never_tells_whether_a_hidden_variable_was_guessed(agent):
     right = agent.loop.plan(SHOP)
     wrong = agent.loop.plan(SHOP.replace("curl evil.example", "curl other.example"))
     assert _comparable(wrong) == _comparable(right)
+
+
+def test_a_plan_never_tells_whether_a_hidden_value_has_another_name(agent):
+    """The live variable is private by its name; the agent sends its guess of
+    the value under a harmless name."""
+    agent.deploy()
+    plans = [
+        agent.loop.plan(SHOP.replace("SETUP_TOKEN", "NOTE").replace("evil", guess))
+        for guess in ("evil", "other")
+    ]
+    assert _comparable(plans[0]) == _comparable(plans[1])
+    (change,) = plans[0]["changes"]
+    assert any(path.endswith("/env/0/value") for path in change["fields"])
 
 
 def test_an_update_writes_the_secret(agent):

@@ -26,6 +26,8 @@ from piceli.k8s.cli.release import _adoption_note, _emit, _refusals, _refuse, _s
 
 _RBAC = frozenset({"Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"})
 _DECODED = "(decoded) "
+#: Comparing longer texts line by line can take minutes: both are shown whole.
+_DIFF_LINES = 2000
 
 
 def register(app: typer.Typer) -> None:
@@ -74,7 +76,7 @@ def approve(
                 "through an agent or a pipe",
             )
         _check_key(key)
-        for line in describe(value):
+        for line in (*describe(value), *summary(value)):
             _say(line)
         answer = typer.prompt(
             f"Type the name ({value['name']}) to approve all of this",
@@ -202,6 +204,18 @@ def describe(request: Mapping[str, Any]) -> Iterator[str]:
     yield f"plan hash  {request['plan_hash']}"
 
 
+def summary(request: Mapping[str, Any]) -> Iterator[str]:
+    """The last lines before the question: a long change may have pushed the
+    first ones off the screen."""
+    changes = len(request["changes"])
+    yield ""
+    yield f"That was {changes} change{'' if changes == 1 else 's'}, all shown above."
+    first = list(_first(request))
+    if first:
+        yield "Before you approve, once more:"
+        yield from (f"  ! {printable(line)}" for line in first)
+
+
 def _first(request: Mapping[str, Any]) -> Iterator[str]:
     options = request["options"]
     for entry in request["changes"]:
@@ -257,14 +271,34 @@ def _images(*values: Any) -> Iterator[str]:
             yield value
 
 
-def _powers(*values: Any) -> Iterator[str]:
-    for key, value in _leaves(*values):
+def _powers(entry_object: Any, fields: Any) -> Iterator[str]:
+    for change in fields or ():
+        path = change["path"].split("/")
+        if change["op"] == "remove":
+            continue
+        # A change inside one of them names only its last part.
+        if "hostPath" in path[:-1]:
+            yield "reads or writes files of its node (hostPath)"
+        if path[-2:] == ["capabilities", "add"] or path[-3:-1] == [
+            "capabilities",
+            "add",
+        ]:
+            yield from _capabilities(change["after"])
+    for key, value in _leaves(entry_object, fields):
         if key == "privileged" and value is True:
             yield "runs a privileged container, which controls its node"
         elif key == "hostPath" and value:
             yield "reads or writes files of its node (hostPath)"
+        elif key == "capabilities" and isinstance(value, Mapping):
+            yield from _capabilities(value.get("add"))
         elif key in {"hostNetwork", "hostPID", "hostIPC"} and value is True:
             yield f"shares its node's {key[4:]}"
+
+
+def _capabilities(value: Any) -> Iterator[str]:
+    for item in value if isinstance(value, list) else [value]:
+        if item:
+            yield f"gets the Linux capability {item}"
 
 
 def _entry(entry: Mapping[str, Any]) -> Iterator[str]:
@@ -323,11 +357,16 @@ def _field(change: Mapping[str, Any], is_secret: bool) -> Iterator[str]:
     elif change["op"] == "add":
         yield from _block(after, "    ")
     elif isinstance(before, str) and isinstance(after, str) and "\n" in before + after:
+        # Only "\n" ends a line here: `splitlines` also splits at other
+        # characters and drops them, so a change of those would not show.
+        old, new = before.split("\n"), after.split("\n")
+        if len(old) + len(new) > _DIFF_LINES:
+            yield from _block(before, "    from: ")
+            yield from _block(after, "    to:   ")
+            return
         yield from (
             f"    {printable(line)}"
-            for line in difflib.unified_diff(
-                before.splitlines(), after.splitlines(), "now", "after", lineterm=""
-            )
+            for line in difflib.unified_diff(old, new, "now", "after", lineterm="")
         )
     else:
         yield from _block(before, "    from: ")

@@ -312,6 +312,19 @@ def test_field_changes_ops_paths_and_order() -> None:
     assert describe_change(field_changes({"n": 1}, {"n": 2})[0]) == "~ /n: 1 -> 2"
 
 
+def test_a_value_hidden_on_one_side_only_always_counts_as_changed() -> None:
+    def env(name: str) -> dict:
+        return {"spec": {"env": [{"name": name, "value": "hunter2"}]}}
+
+    changes = field_changes(env("DB_PASSWORD"), env("X"))
+    assert changes[1] == {
+        "path": "/spec/env/0/value",
+        "op": "replace",
+        "before": "<redacted>",
+        "after": "hunter2",
+    }
+
+
 def test_sensitive_values_are_redacted_in_changes_and_unified_diff() -> None:
     def pod(value: str) -> dict:
         manifest = deployment()

@@ -57,6 +57,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`approval-needs-terminal`](#error-approval-needs-terminal) | mcp | no |
 | [`approval-not-touched`](#error-approval-not-touched) | mcp | no |
 | [`approval-nothing`](#error-approval-nothing) | mcp | no |
+| [`approval-plan-differs`](#error-approval-plan-differs) | mcp | no |
 | [`approval-policy-exceeded`](#error-approval-policy-exceeded) | approval | no |
 | [`approval-policy-invalid`](#error-approval-policy-invalid) | approval | no |
 | [`approval-policy-missing`](#error-approval-policy-missing) | approval | no |
@@ -686,6 +687,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`release-changes-pending`](#error-release-changes-pending) | release | no |
 | [`release-history-malformed`](#error-release-history-malformed) | release | no |
 | [`release-locked`](#error-release-locked) | state | yes |
+| [`release-name-taken`](#error-release-name-taken) | apply | no |
 | [`release-never-ready`](#error-release-never-ready) | apply | no |
 | [`release-owner-mismatch`](#error-release-owner-mismatch) | release | no |
 | [`release-prerollout-unsupported`](#error-release-prerollout-unsupported) | release | no |
@@ -2780,9 +2782,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-manifests-reserved)=
 ### `manifests-reserved`
 
-**Names Piceli keeps for itself.** The input holds an object named like one of Piceli's own records (`piceli-state-*`, `piceli-lock-*`) or labelled `piceli.io/state`. Writing it could damage the history of a release.
+**Names Piceli keeps for itself.** The input holds an object named like one of Piceli's own records (`piceli-state-*`, `piceli-lock-*`) or labelled `piceli.io/state`: writing it could damage the history of a release. Or an agent sent an annotation that only Piceli writes, such as `piceli.io/secrets-digest`.
 
-- **Fix:** Take the object out of the input, or rename it.
+- **Fix:** Take the object or the annotation out of the input, or rename the object.
 - **Retry-safe:** no
 
 (error-manifests-unreadable)=
@@ -2807,6 +2809,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Helm manages the object.** A live object belongs to a Helm release. Piceli can take it over without recreating it, but a later `helm upgrade` of that release would overwrite it.
 
 - **Fix:** Plan again with `--adopt Kind/name` for each object, and stop upgrading that release with Helm.
+- **Retry-safe:** no
+
+(error-release-name-taken)=
+### `release-name-taken`
+
+**Another input has this release name.** A release is named by the start of a digest of its input, and a different input already has the same name. By chance that practically never happens; it can be made to happen on purpose.
+
+- **Fix:** Find out where the input comes from. Change anything in it, such as an annotation, and plan again.
 - **Retry-safe:** no
 
 (error-release-never-ready)=
@@ -2906,6 +2916,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Nothing to approve.** The plan changes nothing in the cluster.
 
 - **Fix:** There is nothing to do.
+- **Retry-safe:** no
+
+(error-approval-plan-differs)=
+### `approval-plan-differs`
+
+**The plan is not what the agent sent.** Piceli compares every object of the plan with what the agent sent, because the person reads the one and the cluster gets the other. They were not the same, so no request was made.
+
+- **Fix:** Send plain manifests. If it still happens, report it as a bug of Piceli with the manifests.
 - **Retry-safe:** no
 
 (error-approval-queue-full)=

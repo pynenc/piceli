@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -90,6 +90,7 @@ class AgentLoop:
                     "person does that with `piceli apply --adopt`",
                 )
         updated = {entry.removeprefix("Secret/") for entry in update_secret}
+        _check_input(found, updated)
         options = {
             "adopt": sorted(set(adopt)),
             "replace": sorted(set(replace)),
@@ -461,6 +462,56 @@ class AgentLoop:
                     approval=approval,
                 )
         return _answer(outcome, approval)
+
+
+def _check_input(found: Manifests, updated: set[str]) -> None:
+    """Refuse what would make Piceli treat an agent's object as its own work."""
+    from piceli.k8s.manifests import ManifestError, label
+    from piceli.k8s.ops.content_digest import (
+        CONFIG_DIGEST_ANNOTATION,
+        SECRET_DIGEST_ANNOTATION,
+    )
+    from piceli.k8s.ops.secret_names import VERSIONED_SECRET_ANNOTATION
+
+    marks = {
+        CONFIG_DIGEST_ANNOTATION,
+        SECRET_DIGEST_ANNOTATION,
+        VERSIONED_SECRET_ANNOTATION,
+    }
+    reserved = sorted(
+        {
+            f"{label(item)}: {key}"
+            for item in found.objects
+            for key in _keys(item)
+            if key in marks
+        }
+    )
+    if reserved:
+        raise ManifestError(
+            "manifests-reserved",
+            "only Piceli writes these annotations; take them out: "
+            + ", ".join(reserved),
+            details={"objects": reserved},
+        )
+    odd = sorted(
+        {label(item) for item in found.objects if "/" in item["metadata"]["name"]}
+        | {f"Secret/{name}" for name in updated if "/" in name}
+    )
+    if odd:
+        raise ManifestError(
+            "manifests-invalid",
+            f"no name in Kubernetes has a slash: {', '.join(odd)}",
+        )
+
+
+def _keys(value: Any) -> Iterator[str]:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            yield str(key)
+            yield from _keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _keys(item)
 
 
 def _used(entries: Sequence[Mapping[str, Any]]) -> set[str]:

@@ -9,6 +9,9 @@ text of ``piceli apply``:
   never says whether a hidden value is the one the agent sent. The agent may
   carry the request, so it must not be able to test a guess.
 * **Nothing is shortened or left out.**
+* **What is shown is what is planned.** :func:`build` compares each object the
+  agent sent with the one in the plan, and refuses any difference that is not
+  one of the few that Piceli itself makes (:func:`_same`).
 
 :func:`encode` gives the bytes to sign; :func:`decode` accepts only bytes that
 :func:`encode` would write, with exactly the fields listed here. So everything
@@ -28,7 +31,14 @@ from typing import Any
 from piceli.approval.keys import ApprovalError
 from piceli.bounds import strict_json, timestamp
 from piceli.k8s.manifests import Manifests, pointer_token
-from piceli.k8s.ops.content_digest import SECRET_DIGEST_ANNOTATION
+from piceli.k8s.ops.content_digest import (
+    CONFIG_DIGEST_ANNOTATION,
+    ROLL_ON_CHANGE_ANNOTATION,
+    ROLLED_KINDS,
+    SECRET_DIGEST_ANNOTATION,
+)
+from piceli.k8s.ops.discovery import shown_manifest
+from piceli.k8s.ops.secret_versions import replace_pointer
 
 SCHEMA = "piceli.approval-request.v1"
 #: Instead of a private value the cluster holds.
@@ -66,6 +76,9 @@ ENTRY_FIELDS = frozenset(
 )
 FIELD_FIELDS = frozenset({"path", "op", "before", "after"})
 NOTES = frozenset({"adoption", "replace", "removes", "metadata_only", "updates_secret"})
+_FOLLOWS = "/spec/template/metadata/annotations/" + pointer_token(
+    SECRET_DIGEST_ANNOTATION
+)
 _OPERATIONS = frozenset({"create", "apply", "adopt", "replace", "delete"})
 
 
@@ -96,6 +109,8 @@ def build(
         if given is not None
         else {}
     )
+    if given is not None:
+        _check_planned(sent, plan["actions"], report["autoscaled"])
     diffs = {_key(item["resource"]): item for item in report["diffs"]}
     changes: list[dict[str, Any]] = []
     unchanged: list[str] = []
@@ -140,6 +155,82 @@ def build(
     }
 
 
+def _check_planned(
+    sent: Mapping[tuple[str, str, str], tuple[dict[str, Any], dict[str, Any]]],
+    actions: Sequence[Mapping[str, Any]],
+    autoscaled: Sequence[Mapping[str, Any]],
+) -> None:
+    """Refuse a plan that holds anything but what the agent sent.
+
+    :raises ApprovalError: ``approval-plan-differs``.
+    """
+    replicas = {_key(item["resource"]) for item in autoscaled}
+    planned = {
+        _key(action["resource"]): action["manifest"]
+        for action in actions
+        if action["operation"] != "delete"
+    }
+    different = [
+        key
+        for key in sorted({*sent, *planned})
+        if key not in sent
+        or key not in planned
+        or not _same(*sent[key], planned[key], replicas=key not in replicas)
+    ]
+    if different:
+        raise ApprovalError(
+            "approval-plan-differs",
+            "the plan does not hold exactly what was sent, so a person could not "
+            "read what they approve: "
+            + ", ".join(f"{kind}/{name}" for _, kind, name in different),
+        )
+
+
+def _same(
+    sent: Mapping[str, Any],
+    private: Mapping[str, Any],
+    planned: Mapping[str, Any],
+    *,
+    replicas: bool,
+) -> bool:
+    """Whether ``planned`` is ``sent``, private values aside, but for what
+    Piceli writes itself: the digests on a pod template, no mark that turns
+    them off, and with ``replicas`` false the number an autoscaler decides."""
+    masked = json.loads(json.dumps(sent))
+    for pointer in private:
+        replace_pointer(masked, pointer, _REDACTED)
+    sides = [shown_manifest(masked), shown_manifest(planned)]
+    for side in sides:
+        for metadata, ours in (
+            (side.get("metadata", {}), {ROLL_ON_CHANGE_ANNOTATION}),
+            (
+                _pod_template(side).get("metadata") or {},
+                {CONFIG_DIGEST_ANNOTATION, SECRET_DIGEST_ANNOTATION},
+            ),
+        ):
+            left = {
+                key: item
+                for key, item in (metadata.get("annotations") or {}).items()
+                if key not in ours
+            }
+            metadata.pop("annotations", None)
+            if left:
+                metadata["annotations"] = left
+        if not replicas:
+            side.get("spec", {}).pop("replicas", None)
+    return bool(sides[0] == sides[1])
+
+
+def _pod_template(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The pod template on which Piceli writes its digests, or ``{}``."""
+    if manifest.get("apiVersion") != "apps/v1" or (
+        manifest.get("kind") not in ROLLED_KINDS
+    ):
+        return {}
+    found = (manifest.get("spec") or {}).get("template")
+    return found if isinstance(found, dict) else {}
+
+
 def _entry(
     action: Mapping[str, Any],
     planned: Mapping[str, Any],
@@ -149,12 +240,16 @@ def _entry(
     """One change, or ``None`` for an object that certainly stays as it is."""
     operation = action["operation"]
     private = sent[1] if sent is not None else {}
-    follows = f"/metadata/annotations/{pointer_token(SECRET_DIGEST_ANNOTATION)}"
-    follows_secrets = SECRET_DIGEST_ANNOTATION in json.dumps(planned["manifest"])
+    # Piceli's own digest of the Secrets the pods read: a change of it would
+    # tell that a value differs. Only there; anywhere else it is just a field.
+    template = _pod_template(planned["manifest"])
+    follows_secrets = SECRET_DIGEST_ANNOTATION in (
+        (template.get("metadata") or {}).get("annotations") or {}
+    )
     fields = [
         dict(item)
         for item in (diff or {}).get("changes", ())
-        if not item["path"].endswith(follows)
+        if not (follows_secrets and item["path"] == _FOLLOWS)
     ]
     hidden = sorted((diff or {}).get("not_compared", ())) if sent is None else []
     is_secret = action["kind"] == "Secret"

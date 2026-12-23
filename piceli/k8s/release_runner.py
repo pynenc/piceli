@@ -2104,6 +2104,14 @@ class ReleaseRunner:
                             requested,
                             external,
                         )
+                    if self._sidecar(name).get("fingerprint") != fingerprint:
+                        # The name holds 12 characters of it: with some hours of
+                        # searching, two inputs can be made to share a name.
+                        raise ReleaseError(
+                            f"another input already has the release name {name}; "
+                            "change anything in this one and plan again",
+                            code="release-name-taken",
+                        )
                     intent = "apply"
                 else:
                     if rotate:
@@ -2150,6 +2158,11 @@ class ReleaseRunner:
         finally:
             binding.close()
 
+    @property
+    def _signed(self) -> bool:
+        """Whether an agent made the input, so only a signature approves it."""
+        return bool(getattr(self.spec, "signed", False))
+
     def _fingerprint(
         self,
         images: Mapping[str, ImageRef],
@@ -2172,7 +2185,7 @@ class ReleaseRunner:
         }
         if external:
             document["sources"] = {n: item.digest for n, item in external.items()}
-        if getattr(self.spec, "signed", False):
+        if self._signed:
             # A name says that two inputs are equal, private values included: an
             # agent's release never shares one with a person's.
             document["signed"] = True
@@ -2647,7 +2660,7 @@ class ReleaseRunner:
                     ),
                     **({"secret_unavailable": keyless} if keyless else {}),
                     "prune": settings.prune,
-                    **({"signed": True} if getattr(self.spec, "signed", False) else {}),
+                    **({"signed": True} if self._signed else {}),
                     # The plan authorization, so the session reopens exactly.
                     "adopt": adopt,
                     "inherited_owners": inherited,
@@ -2691,7 +2704,7 @@ class ReleaseRunner:
             resolved.adopt_not_needed,
             requested.report(resolved),
             self._checks_policy(),
-            plan_diffs(planned, snapshot),
+            plan_diffs(planned, snapshot, text=not self._signed),
             unavailable,
             _autoscaled(stored, snapshot, settings.field_manager),
             self._reported_drops(composition, snapshot),
@@ -2780,7 +2793,7 @@ class ReleaseRunner:
             resolved.adopt_not_needed,
             requested.report(resolved),
             self._checks_policy(),
-            plan_diffs(plan, snapshot),
+            plan_diffs(plan, snapshot, text=not self._signed),
             unavailable,
             _autoscaled(composition, snapshot, settings.field_manager),
             [
@@ -2838,7 +2851,7 @@ class ReleaseRunner:
                     "mode": result.mode,
                     "intent": result.intent,
                     "prune": prune,
-                    **({"signed": True} if getattr(self.spec, "signed", False) else {}),
+                    **({"signed": True} if self._signed else {}),
                     "expires_at": result.expires_at,
                     "discovery": discovery,
                     "adopt": list(adopt),

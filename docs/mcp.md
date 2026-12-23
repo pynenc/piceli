@@ -70,12 +70,14 @@ name and touch your key, or type its passphrase. The agent can now apply it, onc
 - **What the agent sent is shown in full**, passwords included. Otherwise it could hide a
   command in a variable called `TOKEN`.
 - **What only the cluster knows is shown as `<hidden>`.**
+- **What you see is what is planned.** Piceli compares the plan with what the agent sent,
+  and makes no request when they differ.
 - **You sign what you see.** If the request on the server is not exactly the one you read,
   the signature does not count.
 
 The server refuses to apply when nobody signed, when the signature is by somebody else or
-for something else, when the request expired (15 minutes, or `--valid-for`), when it was
-used before, and when an object changed in the cluster after the plan. The engine itself
+for something else, when the request expired before it ran (15 minutes, or
+`--valid-for`), when it was used before, and when an object changed in the cluster after the plan. The engine itself
 also refuses these plans in `piceli apply --approve` and `piceli release`.
 
 ## The tools
@@ -84,9 +86,15 @@ also refuses these plans in `piceli apply --approve` and `piceli release`.
 | --- | --- |
 | `plan` | Plans manifests, given as text. Can ask for `adopt`, `replace`, `prune`, `update_secret` and `skip_hooks`, which you then see in the request |
 | `plan_rollback` | Plans the return to a release that was ready |
-| `apply` | Applies a signed request. Called again, it goes on with that run if it was interrupted and nothing ran after it |
+| `apply` | Applies a signed request. Called again, it may go on with an interrupted run (see below) |
 | `status` | What is deployed, what each run did, which requests wait |
 | `explain` | What an error code means |
+
+**An interrupted run.** When the server stops in the middle of a run, the agent calls
+`apply` with the same request and it finishes, also after the request expired: you
+approved that run, and it had begun. It works only for the first run of a release, and
+only while nothing ran after it. A rollback, or a return to an input that ran before, is
+planned and signed again.
 
 There is no tool to render a typed app: rendering runs its Python code, which the agent
 may have written, next to the cluster's credentials. The agent runs `piceli render`
@@ -117,6 +125,8 @@ It does not matter that the agent carries both: a changed request or signature i
 - A plan does not tell the agent whether a value it sent is the one in the cluster. So a
   Secret that exists already always needs `update_secret`, and an agent cannot take one
   over: you do that with `piceli apply --adopt`.
+- Annotations that only Piceli writes, such as `piceli.io/secrets-digest`, are refused in
+  the agent's manifests.
 - A plan does show the agent the other fields of the objects it names. Limit what the
   Kubernetes account can read.
 - The state folder holds the values the agent sent, readable by its owner only. Those of

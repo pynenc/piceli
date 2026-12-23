@@ -32,17 +32,19 @@ import copy
 import difflib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from piceli.k8s.ops.bounds import printable
 from piceli.k8s.ops.discovery import LAST_APPLIED_ANNOTATION, shown_manifest
 from piceli.k8s.ops.plan import (
+    AdoptionMode,
     DeploymentPlan,
     ObservedSnapshot,
     PlanAction,
     PlanOperation,
     ResourceIntent,
+    is_transferable,
     normalized_manifest,
     removal_patch,
     usable_dry_run,
@@ -64,7 +66,21 @@ def _escape(token: str) -> str:
     return token.replace("~", "~0").replace("/", "~1")
 
 
-def _walk(before: Any, after: Any, pointer: str, out: list[dict[str, Any]]) -> None:
+def _inner(value: Any, key: Any) -> Any:
+    """The item of a public object; below a hidden value, that value."""
+    if isinstance(value, dict | list):
+        return value[key]
+    return value
+
+
+def _walk(
+    before: Any,
+    after: Any,
+    shown: tuple[Any, Any],
+    pointer: str,
+    out: list[dict[str, Any]],
+) -> None:
+    """Collect the changes; ``shown`` are the two sides as people see them."""
     if isinstance(before, dict) and isinstance(after, dict):
         for key in sorted(set(before) | set(after)):
             path = f"{pointer}/{_escape(str(key))}"
@@ -73,11 +89,13 @@ def _walk(before: Any, after: Any, pointer: str, out: list[dict[str, Any]]) -> N
             elif key not in before:
                 out.append({"path": path, "op": "add", "after": after[key]})
             else:
-                _walk(before[key], after[key], path, out)
+                inner = (_inner(shown[0], key), _inner(shown[1], key))
+                _walk(before[key], after[key], inner, path, out)
     elif isinstance(before, list) and isinstance(after, list):
         common = min(len(before), len(after))
         for index in range(common):
-            _walk(before[index], after[index], f"{pointer}/{index}", out)
+            inner = (_inner(shown[0], index), _inner(shown[1], index))
+            _walk(before[index], after[index], inner, f"{pointer}/{index}", out)
         for index in range(common, len(after)):
             out.append(
                 {"path": f"{pointer}/{index}", "op": "add", "after": after[index]}
@@ -86,7 +104,11 @@ def _walk(before: Any, after: Any, pointer: str, out: list[dict[str, Any]]) -> N
             out.append(
                 {"path": f"{pointer}/{index}", "op": "remove", "before": before[index]}
             )
-    elif before != after or type(before) is not type(after):
+    elif (
+        before != after or type(before) is not type(after) or shown[0] != shown[1]
+        # The last: one side is hidden and the other is not. Without a change
+        # here, whoever sent the visible one learns that it guessed the other.
+    ):
         out.append({"path": pointer, "op": "replace", "before": before, "after": after})
 
 
@@ -114,7 +136,7 @@ def field_changes(
     public_before = shown_manifest(masked_before)
     public_after = shown_manifest(masked_after)
     raw: list[dict[str, Any]] = []
-    _walk(masked_before, masked_after, "", raw)
+    _walk(masked_before, masked_after, (public_before, public_after), "", raw)
     changes = []
     for change in raw:
         path = change["path"]
@@ -188,14 +210,36 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return result
 
 
+def _taken_away(
+    fields: Mapping[str, Any], live: Any, desired: Any, pointer: str = ""
+) -> Iterator[str]:
+    """Fields of the live object that a takeover removes: ``fields`` (a FieldsV1
+    set) owns them and the manifest does not declare them. Lists are left out:
+    the client merge replaces them whole, so their diff already shows it."""
+    for raw, child in fields.items():
+        prefix, _, name = raw.partition(":")
+        if prefix != "f" or not isinstance(live, Mapping) or name not in live:
+            continue
+        path = f"{pointer}/{_escape(name)}"
+        if path == f"/metadata/annotations/{_escape(LAST_APPLIED_ANNOTATION)}":
+            continue
+        if not isinstance(desired, Mapping) or name not in desired:
+            yield path
+        elif isinstance(child, Mapping):
+            yield from _taken_away(child, live[name], desired[name], path)
+
+
 def _label(intent: ResourceIntent) -> str:
     return f"{intent.ref.kind}/{intent.ref.name}"
 
 
 def action_diff(
-    action: PlanAction, snapshot: ObservedSnapshot
+    action: PlanAction, snapshot: ObservedSnapshot, *, text: bool = True
 ) -> dict[str, Any] | None:
-    """The field diff of one action, or ``None`` when it changes nothing."""
+    """The field diff of one action, or ``None`` when it changes nothing.
+
+    Without ``text``, ``unified`` is empty: it takes far longer than the rest
+    for a large object."""
     if action.operation not in DIFFED_OPERATIONS:
         return None
     current = next(
@@ -227,6 +271,19 @@ def action_diff(
     private = tuple(
         sorted(binding.json_pointer for binding in action.resource.secret_bindings)
     )
+    if (
+        action.operation is PlanOperation.ADOPT
+        and action.adoption is not None
+        and action.adoption.mode is AdoptionMode.TAKEOVER
+    ):
+        # The write takes the other managers' fields and drops the undeclared.
+        paths = {
+            path
+            for entry in current.field_managers
+            if is_transferable(entry)
+            for path in _taken_away(entry.fields, before, action.resource.manifest)
+        }
+        after = without_removed_fields(after, tuple(sorted(paths)))
     return {
         "resource": action.resource.ref.__dict__,
         "operation": action.operation.value,
@@ -235,19 +292,21 @@ def action_diff(
         "not_compared": list(private),
         "unified": unified_diff(
             before, after, label=_label(action.resource), private_pointers=private
-        ),
+        )
+        if text
+        else "",
     }
 
 
 def plan_diffs(
-    plan: DeploymentPlan, snapshot: ObservedSnapshot
+    plan: DeploymentPlan, snapshot: ObservedSnapshot, *, text: bool = True
 ) -> list[dict[str, Any]]:
     """Field diffs of every action that changes an existing object, in plan order."""
     if plan.snapshot_hash != snapshot.snapshot_hash:
         raise ValueError("plan was not built from this snapshot")
     diffs = []
     for action in plan.actions:
-        diff = action_diff(action, snapshot)
+        diff = action_diff(action, snapshot, text=text)
         if diff is not None:
             diffs.append(diff)
     return diffs
