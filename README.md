@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.124
+## What's new in 0.125
 
-- **No image part is built twice at once.** When a development run on a build host is
+- **A deploy waits only for the images it uses.** With `early_apply=True`, an image that
+  only a release needs builds after the deploy
+  ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **No image part is built twice at once** (0.124). When a development run on a build host is
   making what an image build needs, the build waits for it and takes its output
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/host_builds.html)).
 - **Let an AI agent deploy, and approve the exact change yourself** (0.123).

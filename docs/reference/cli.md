@@ -2604,7 +2604,7 @@ Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed ou
 | `--timeout` | integer | `1800` | Give up after this many seconds in all (0: no total limit; the wait ends on a state or a stall) |
 | `--stall` | integer | `600` | Give up when the controller, or the build host that claimed the build, reports nothing new for this many seconds (state stalled; 0: off) |
 | `--interval` | float | `10.0` | Seconds between two status reads |
-| `--complete` | boolean | `False` | An environment that applies early (early_apply): wait also until its build ends (its other platforms); fail if it fails |
+| `--complete` | boolean | `False` | An environment that applies early (early_apply): wait also until its build ends (its other platforms, and images that no workload uses); fail if it fails |
 | `--json` | boolean | `False` | Print one JSON object on stdout |
 
 **Contract**

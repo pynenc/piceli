@@ -117,16 +117,26 @@ def summary(document: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
 def completing(record: Mapping[str, Any]) -> dict[str, Any] | None:
     """0.114.0: what an environment that applied early still waits for: its
     build's id, the platform it applied, the platforms still building and
-    since when; ``None`` when nothing is left (or before 0.114.0)."""
+    since when; ``None`` when nothing is left (or before 0.114.0). 0.125.0:
+    ``images_left``, the images no workload uses, which build after it."""
     found = _dict(record.get("completing"))
-    if not found.get("build"):
+    later = _dict(record.get("later"))
+    images = [str(item) for item in later.get("images") or ()]
+    if not found.get("build") and not images:
         return None
     return {
         "build": found.get("build"),
         "platform": found.get("platform"),
         "platforms_left": list(found.get("platforms_left") or ()),
-        "since": found.get("since"),
+        "since": found.get("since") or later.get("since"),
+        **({"images_left": images} if images else {}),
     }
+
+
+def still_building(body: Mapping[str, Any]) -> list[str]:
+    """What ``completing`` of :func:`summary` still waits for, in words."""
+    found = _dict(body.get("completing"))
+    return [*(found.get("platforms_left") or ()), *(found.get("images_left") or ())]
 
 
 def failed_checks(record: Mapping[str, Any]) -> list[dict[str, Any]]:

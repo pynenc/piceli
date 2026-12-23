@@ -64,17 +64,18 @@ Importing this module is side-effect free.
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import functools
 import json
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from piceli.envs.model import (
     BRANCH,
@@ -84,7 +85,7 @@ from piceli.envs.model import (
     Promote,
     Tag,
 )
-from piceli.gitops import GitOpsError
+from piceli.gitops import GitOpsError, history
 from piceli.gitops.alarms import status_view
 from piceli.gitops.config import (
     DEFAULT_NAMESPACE,
@@ -129,7 +130,12 @@ from piceli.infra import CompositionError, Source
 from piceli.infra.builders import BuildItem, BuiltImage, MirrorItem
 from piceli.infra.composition import COMPOSITION_SCHEMA, Composition, EnvItem
 from piceli.infra.contract import ComponentContract, image_contract
-from piceli.infra.remote_builds import WAITING, BuildPending, EarlyBuilt
+from piceli.infra.remote_builds import (
+    LATER_OWNER,
+    WAITING,
+    BuildPending,
+    EarlyBuilt,
+)
 from piceli.infra.sources import SourceSet, describe_refs
 from piceli.pipeline.errors import PipelineError
 
@@ -138,6 +144,7 @@ CONFIG_SCHEMA = "piceli.gitops-composition-config.v1"
 COMPONENT_STATES = (
     "synced", "building", "rolling", "failed", "unchanged",
     "waiting-build",  # 0.21.0: a build host builds it
+    history.LATER,  # 0.125.0: used by no workload; it builds after the deploy
 )  # fmt: skip
 #: Errors no retry fixes: the environment waits for a new revision.
 FINAL_CODES = frozenset(
@@ -835,6 +842,18 @@ def _provenance_of(entry: dict[str, Any], image: BuiltImage) -> None:
         entry["provenance"] = found
     else:
         entry.pop("provenance", None)
+
+
+def _image_entry(entry: dict[str, Any], image: BuiltImage) -> None:
+    """The image of a component entry, where it was built and what it is of."""
+    entry["digest"] = image.manifest_digest
+    entry["image"] = image.pull_ref
+    _provenance_of(entry, image)
+    _index_of(entry, image)
+    if image.extra.get("derived_from"):  # 0.89.0: the base it pins
+        entry["derived_from"] = dict(image.extra["derived_from"])
+    else:
+        entry.pop("derived_from", None)
 
 
 def _index_of(entry: dict[str, Any], image: BuiltImage) -> None:
@@ -1965,9 +1984,16 @@ class CompositionController:
         record = provenance.from_receipt(receipt, host)
         # 0.31.0: the owner's next step counts these as built there, with the
         # host (gitops builds, history): the step itself takes them cached.
-        pending = self.state.setdefault("delivered_builds", {}).setdefault(
-            str(asked.get("owner")), {}
-        )
+        owned = str(asked.get("owner"))
+        if owned.endswith(LATER_OWNER):  # 0.125.0: no step waits for them
+            waits = (self.state.get("later") or {}).get(
+                owned.removesuffix(LATER_OWNER)
+            ) or {}
+            pending = waits.setdefault("builds", {})
+        else:
+            pending = self.state.setdefault("delivered_builds", {}).setdefault(
+                owned, {}
+            )
         for name in images:
             pending[name] = {
                 "started_at": receipt.get("started_at") or _iso(self.clock()),
@@ -2764,6 +2790,7 @@ class CompositionController:
 
         name = str(body.get("name"))
         owners = set(self._group_records(name))
+        owners |= {owner + LATER_OWNER for owner in owners}  # 0.125.0
         if not owners:
             raise GitOpsError(
                 "gitops-request-invalid", "cancel names no NixRelease or environment"
@@ -3473,13 +3500,37 @@ class CompositionController:
                     )
                 )
                 early_of[len(requests) - 1] = early
+        # 0.125.0: images that no workload uses build after the deploy.
+        later = (
+            self._unused(pipeline, requests, derive, rebuild)
+            if getattr(env, "early_apply", False)
+            and delivery != "nodes"
+            and instance.cluster in (None, self._home)
+            else set()
+        )
+        after = [
+            dataclasses.replace(
+                request,
+                images={k: v for k, v in request.images.items() if k in later},
+            )
+            for request in requests
+        ]
+        requests = [
+            dataclasses.replace(
+                request,
+                images={k: v for k, v in request.images.items() if k not in later},
+            )
+            for request in requests
+        ]
+        for image_name in later:
+            components[image_name]["state"] = history.LATER
         to_mirror = [
             MirrorItem(ref, ref, mirror_target(self.composition, pipeline, ref))
             for ref in mirror_list(self.composition, pipeline)
             if self._cached("mirror", key_of(ref)) is None
         ]
         record["components"] = components
-        if requests or to_mirror:
+        if any(request.images for request in requests) or to_mirror:
             self._stage(record, "build")  # show "building" while it runs
             self.telemetry.build_started(
                 [name for request in requests for name in request.images]
@@ -3489,6 +3540,8 @@ class CompositionController:
                 for ref, image in self.ports.builder.mirror(to_mirror).items():
                     self._remember("mirror", key_of(ref), image)
             for position, request in enumerate(requests):
+                if not request.images:
+                    continue
                 builder = self._builder()
                 if early_of.get(position) and hasattr(builder, "early_platform"):
                     builder.early_platform = early_of[position]
@@ -3522,8 +3575,9 @@ class CompositionController:
                     images[image_name] = built[image_name]
                 self._build_times(name, sorted(request.images))
                 self._build_steps(sorted(request.images))
-            if derive:
-                self._derive(derive, images, components, rebuild, revision)
+            now_derived = [item for item in derive if item[1].name not in later]
+            if now_derived:
+                self._derive(now_derived, images, components, rebuild, revision)
         except BuildPending:
             raise  # a build host builds them: not failed (see _step)
         except Exception as error:
@@ -3534,16 +3588,13 @@ class CompositionController:
             self._job_failure_health(error)
             raise
         (self.state.get("rebuild") or {}).pop(name, None)
+        if later:
+            self._ask_later(record, after, derive, later)
         for key, entry in components.items():
+            if key in later:
+                continue
             image = images[key]
-            entry["digest"] = image.manifest_digest
-            entry["image"] = image.pull_ref
-            _provenance_of(entry, image)
-            _index_of(entry, image)
-            if image.extra.get("derived_from"):  # 0.89.0: the base it pins
-                entry["derived_from"] = dict(image.extra["derived_from"])
-            else:
-                entry.pop("derived_from", None)
+            _image_entry(entry, image)
             if image.extra.get("early_platform"):  # 0.114.0: one platform yet
                 entry["early_platform"] = str(image.extra["early_platform"])
             else:
@@ -3558,6 +3609,8 @@ class CompositionController:
             mirrors=mirror_list(self.composition, pipeline),
         )
         for key, entry in components.items():
+            if key in later:
+                continue
             entry["image"] = refs.get(key, entry["image"])
             entry["state"] = (
                 "unchanged" if entry["deployed_image"] == entry["image"] else "rolling"
@@ -3601,6 +3654,200 @@ class CompositionController:
                 f"{', '.join(record['completing']['platforms_left'])} still "
                 "building"
             )
+
+    def _unused(
+        self,
+        pipeline: Any,
+        requests: Sequence[Any],
+        derive: Sequence[tuple[Any, Any, Any]],
+        rebuild: set[str],
+    ) -> set[str]:
+        """0.125.0: of the images to build (and those derived from them), the
+        ones that neither the app nor a check names. An image asked for by
+        name (``gitops build``) is never one of them."""
+        from piceli.infra.pipelines import used_images
+
+        to_build = {name for request in requests for name in request.images}
+        used = used_images(pipeline) if to_build else None
+        if used is None:
+            return set()
+        used |= rebuild
+        used |= {derived.base for _, derived, _ in derive if derived.name in used}
+        unused = to_build - used
+        return unused | {
+            derived.name for _, derived, _ in derive if derived.base in unused
+        }
+
+    def _ask_later(
+        self,
+        record: dict[str, Any],
+        requests: Sequence[Any],
+        derive: Sequence[tuple[Any, Any, Any]],
+        images: set[str],
+    ) -> None:
+        """0.125.0: keep what is left to build once the deploy goes on (see
+        :meth:`_build_later`). One per environment: what an older deploy still
+        waited for, and this one does not want, is given up."""
+        name = str(record["branch"])
+        revision = dict(record["revision"])
+        components = record["components"]
+        kept = self.state.setdefault("later", {})
+        keys = {item: components[item]["source_digest"] for item in sorted(images)}
+        before = kept.get(name) or {}
+        same = before.get("keys") == keys
+        if before and not same:
+            self._later_ended(name, before, "superseded")
+        since = before["since"] if same else _iso(self.clock())
+        # The deploys that wait for them: also earlier ones of the same images.
+        waiting = [item for item in before["for"] if item != revision] if same else []
+        kept[name] = {
+            "revision": revision,
+            "for": [*waiting, revision][-16:],
+            "keys": keys,
+            "since": since,
+            "requests": [
+                {
+                    item.name: getattr(request, item.name)
+                    for item in dataclasses.fields(request)
+                }
+                for request in requests
+                if request.images
+            ],
+            "derived": [
+                {"spec": spec.path, "name": derived.name, "base": derived.base}
+                for spec, derived, _ in derive
+                if derived.name in images
+            ],
+        }
+        record["later"] = {"images": sorted(images), "since": since}
+        self.log(
+            f"{name}: does not wait for {', '.join(sorted(images))} "
+            "(used by no workload); built after the deploy"
+        )
+
+    def _build_later(self) -> None:
+        """0.125.0: once per poll, one look at the images no deploy waits for."""
+        for name, later in sorted((self.state.get("later") or {}).items()):
+            if name not in self._envs():
+                self.state["later"].pop(name)
+                continue
+            before, self._step_env = self._step_env, name + LATER_OWNER
+            try:
+                self._later_step(later)
+            except BuildPending as waiting:
+                if later.get("waiting_for") != str(waiting):
+                    self.log(f"{name}: later: {waiting}")
+                    later["waiting_for"] = str(waiting)
+            except Exception as error:
+                self._later_ended(name, later, "failed", error)
+            else:
+                self._later_ended(name, later, "done")
+            finally:
+                self._step_env = before
+
+    def _later_step(self, later: Mapping[str, Any]) -> None:
+        """Build (or look at the build of) what is left of ``later``."""
+        from piceli.infra.pipelines import SpecBuildRequest
+
+        for item in later["requests"]:
+            left = {
+                name: wanted
+                for name, wanted in item["images"].items()
+                if self._cached(name, wanted["key"]) is None
+            }
+            if not left:
+                continue
+            request = SpecBuildRequest(
+                **{
+                    **item,
+                    "images": left,
+                    "platforms": tuple(item["platforms"]),
+                    "nodes": None if item["nodes"] is None else tuple(item["nodes"]),
+                }
+            )
+            built = self._builder().build_spec(request, self.sources.checkout)
+            for name, wanted in left.items():
+                if name not in built:
+                    raise CompositionError(
+                        "component-build-failed",
+                        f"the build returned no image {name!r}",
+                    )
+                self._remember(name, wanted["key"], built[name])
+        self._derive_later(later)
+
+    def _derive_later(self, later: Mapping[str, Any]) -> None:
+        from piceli.infra.pipelines import image_keys, load_spec
+
+        revision = dict(later["revision"])
+        for item in later["requests"]:
+            names = {d["name"] for d in later["derived"] if d["spec"] == item["spec"]}
+            if not names:
+                continue
+            repo = item["repo"]
+            text = self.sources.read(repo, revision[repo], item["spec"])
+            if text is None:
+                raise CompositionError(
+                    "composition-invalid",
+                    f"the build spec {item['spec']} is gone from {repo}",
+                )
+            spec = load_spec(text, item["spec"], repo=repo, facts=item["facts"])
+            keys = image_keys(
+                spec, revision, self.sources, platform=",".join(item["platforms"])
+            )
+            wanted = [
+                (spec, derived, keys[derived.name])
+                for derived in spec.spec.derived
+                if derived.name in names
+            ]
+            images = {
+                derived.base: self._cached(derived.base, keys[derived.base].key)
+                for _, derived, _ in wanted
+            }
+            self._derive(
+                wanted,
+                cast("dict[str, BuiltImage]", images),
+                {name: {} for name in names},
+                set(),
+                revision,
+            )
+
+    def _later_ended(
+        self,
+        name: str,
+        later: Mapping[str, Any],
+        state: str,
+        error: Exception | None = None,
+    ) -> None:
+        """0.125.0: what ``later`` waited for is built, failed or given up:
+        said in the environment's status and in its deploys of that revision."""
+        self.state["later"].pop(name, None)
+        record = self._envs()[name]
+        components = record.get("components") or {}
+        found: dict[str, dict[str, Any]] = {}
+        for image_name, key in later["keys"].items():
+            image = self._cached(image_name, key)
+            entry = components.get(image_name) or {}
+            current = entry.get("source_digest") == key and (
+                entry.get("state") == history.LATER
+            )
+            entry = entry if current else {}
+            if image is not None:
+                _image_entry(entry, image)
+            entry["state"] = "unchanged" if image is not None else state
+            entry["updated_at"] = _iso(self.clock())
+            found[image_name] = entry
+        for revision in later["for"]:
+            history.complete(self.state, name, revision, found, later.get("builds"))
+        if record.get("revision") == later["revision"]:
+            record.pop("later", None)
+        self.log(f"{name}: later: {', '.join(later['keys'])}: {state}")
+        if (
+            error is not None
+            and record.get("state") == "deployed"
+            and record.get("revision") == later["revision"]
+        ):
+            record["failed_stage"] = "build"
+            self._fail(record, step_reason(error), error)
 
     def _derived_entry(
         self,
@@ -4489,6 +4736,7 @@ class CompositionController:
         # 0.114.0: a new step ends what an early apply left to complete (it
         # applies early again, or deploys every platform, or waits).
         record.pop("completing", None)
+        record.pop("later", None)  # 0.125.0: this step says what it leaves
         # Added in 0.15.0: the step shows in the status while it runs, not
         # only when the whole poll ends (a long rollout left it minutes stale).
         record["in_progress"] = {
@@ -4704,6 +4952,7 @@ class CompositionController:
         self._preview_poll()
         self._requests()
         self._completing()  # 0.114.0: early applies whose build goes on
+        self._build_later()  # 0.125.0: images that no deploy waits for
         self._desired()
         self._retry_judged()  # 0.101.2: after an upgrade
         self._mark_previews()

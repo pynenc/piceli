@@ -402,7 +402,8 @@ class Environment:
         environment). Only for builds delivered through a registry, on the
         home cluster, when the environment's pods are placed on nodes of
         one platform; otherwise it waits for every platform, as before (see
-        ``docs/gitops.md``).
+        ``docs/gitops.md``). 0.125.0: nor does it wait for images that
+        neither the app nor its checks name; they build after it.
 
     Example::
 

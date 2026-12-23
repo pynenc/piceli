@@ -677,6 +677,27 @@ def build_platforms(
     return tuple(item for item in enabled if item in needed) or tuple(enabled)
 
 
+def used_images(pipeline: Any) -> set[str] | None:
+    """0.125.0: the build images that the pipeline's app or checks name
+    anywhere, or ``None`` when that cannot be told (then all are needed)."""
+    import json
+
+    from piceli.pipeline.compose import preview_context, render_app
+    from piceli.pipeline.model import handle_images
+
+    try:
+        app = render_app(pipeline, preview_context(pipeline))
+        read = [
+            resource.manifest
+            for component in app.components
+            for resource in component.resources
+        ]
+        checks = [repr(vars(check)) for check in pipeline.checks]
+    except Exception:
+        return None
+    return handle_images(json.dumps([read, checks], default=repr))
+
+
 def inputs_for(build: Any, roots: Mapping[str, Path]) -> Any:
     """The ``InputsSpec`` that maps each context source to its checkout."""
     from piceli.artifacts.source_identity import InputsSpec, SourceSpec
