@@ -340,16 +340,18 @@ class ReleaseCatalog:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         return ReleaseRecord.from_dict(records[name])
 
-    def remove(self, names: Iterable[str]) -> list[str]:
+    def remove(self, names: Iterable[str], *, deselect: bool = False) -> list[str]:
         """Retire records in one locked atomic write (release retention).
 
-        Refuses the selected release. Names not in the catalog are ignored, so
+        Refuses the selected release, unless ``deselect``. Names not in the catalog are ignored, so
         a retention run that stopped midway can repeat it. Returns the names
         removed.
         """
         doomed = set(names)
         with self._locked() as handle:
             value = self._read()
+            if value["selected"] in doomed and deselect:
+                value["selected"] = None
             if value["selected"] in doomed:
                 raise ValueError("the selected release cannot be retired")
             removed = [

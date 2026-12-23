@@ -35,6 +35,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from piceli.k8s.ops.bounds import printable
 from piceli.k8s.ops.discovery import LAST_APPLIED_ANNOTATION, shown_manifest
 from piceli.k8s.ops.plan import (
     DeploymentPlan,
@@ -285,7 +286,7 @@ def describe_change(
     their own lines, each prefixed with ``indent`` (the caller's indentation).
     """
     symbol = {"add": "+", "remove": "-", "replace": "~"}[change["op"]]
-    head = f"{symbol} {change['path']}:"
+    head = f"{symbol} {printable(change['path'])}:"
     if change["op"] in {"add", "remove"}:
         value = short_value(
             change["after"] if change["op"] == "add" else change["before"], width

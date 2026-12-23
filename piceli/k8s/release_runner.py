@@ -1323,6 +1323,20 @@ class PlanResult:
         ]
 
 
+def _marked(value: Mapping[str, Any]) -> bool:
+    """Whether a stored plan or release needs a signed approval."""
+    return value.get("signed") is True
+
+
+def _needs_signature() -> ReleaseError:
+    return ReleaseError(
+        "an agent made this plan through `piceli mcp`, so its hash approves "
+        "nothing: a person signs its request with `piceli approve`, and the "
+        "agent then applies it",
+        code="signed-approval-required",
+    )
+
+
 class _History:
     """Small locked JSON log of executions started by this CLI."""
 
@@ -1365,6 +1379,14 @@ class _History:
                 if entry["execution_id"] == execution_id:
                     entry.update(values)
                     return
+
+    def ran(self) -> set[str]:
+        """Releases of which at least one execution was accepted."""
+        return {
+            str(entry["release"])
+            for entry in self.entries()
+            if entry["state"] != "rejected"
+        }
 
     def deployed(self) -> list[str]:
         """Release names of successful executions, oldest first."""
@@ -2150,6 +2172,10 @@ class ReleaseRunner:
         }
         if external:
             document["sources"] = {n: item.digest for n, item in external.items()}
+        if getattr(self.spec, "signed", False):
+            # A name says that two inputs are equal, private values included: an
+            # agent's release never shares one with a person's.
+            document["signed"] = True
         return hashlib.sha256(_canonical(document).encode()).hexdigest()
 
     def _offline(self) -> tuple[DeploymentComposition, str, dict[str, Fetched]]:
@@ -2413,6 +2439,12 @@ class ReleaseRunner:
                     ),
                     code="unknown-release",
                 ) from None
+            if self.spec.ran_only and target not in self.history.deployed():
+                raise ReleaseError(
+                    f"release {target!r} was planned but never became ready, so "
+                    "there is nothing to return to",
+                    code="release-never-ready",
+                )
             return target
         if not self.history.deployed():
             raise ReleaseError(
@@ -2424,6 +2456,15 @@ class ReleaseRunner:
                 "no previous release to roll back to", code="no-previous-release"
             )
         return previous
+
+    def _previous_releases(self, catalog: ReleaseCatalog) -> list[str]:
+        """The releases whose declarations a plan's field removals start from."""
+        names = sorted(record.name for record in catalog.records())
+        if self.spec.ran_only:
+            # A plan nobody approved declared nothing in the cluster.
+            ran = self.history.ran()
+            names = [name for name in names if name in ran]
+        return names
 
     def _plan_create(
         self,
@@ -2455,7 +2496,7 @@ class ReleaseRunner:
             composition, snapshot, inherited, settings.field_manager
         )
         adopt, replace = resolved.adopt, resolved.replace
-        previous_releases = sorted(record.name for record in catalog.records())
+        previous_releases = self._previous_releases(catalog)
         plan_authorization = _plan_authorization(
             binding.target,
             prune=settings.prune,
@@ -2606,6 +2647,7 @@ class ReleaseRunner:
                     ),
                     **({"secret_unavailable": keyless} if keyless else {}),
                     "prune": settings.prune,
+                    **({"signed": True} if getattr(self.spec, "signed", False) else {}),
                     # The plan authorization, so the session reopens exactly.
                     "adopt": adopt,
                     "inherited_owners": inherited,
@@ -2689,9 +2731,10 @@ class ReleaseRunner:
         artifact, unavailable = self._observe(binding, composition, kinds)
         snapshot = ObservedSnapshot.from_discovery(artifact)
         kept_secrets: list[str] = []
-        if self.spec.other_tools:
+        if self.spec.other_tools and intent == "rollback":
             # ``--update-secret`` changed them after this release: the older
-            # values stay out, and the rest still rolls back.
+            # values stay out, and the rest still rolls back. The same input
+            # applied again is no rollback: its values need ``--update-secret``.
             kept_secrets = _changed_secrets(
                 composition, snapshot, _private(composition, snapshot, store)
             )
@@ -2701,7 +2744,7 @@ class ReleaseRunner:
             composition, snapshot, inherited, settings.field_manager
         )
         adopt, replace = resolved.adopt, resolved.replace
-        previous_releases = sorted(other.name for other in catalog.records())
+        previous_releases = self._previous_releases(catalog)
         plan = build_plan(
             composition,
             snapshot,
@@ -2795,6 +2838,7 @@ class ReleaseRunner:
                     "mode": result.mode,
                     "intent": result.intent,
                     "prune": prune,
+                    **({"signed": True} if getattr(self.spec, "signed", False) else {}),
                     "expires_at": result.expires_at,
                     "discovery": discovery,
                     "adopt": list(adopt),
@@ -2989,6 +3033,7 @@ class ReleaseRunner:
         expected_release: str | None = None,
         skip_checks: bool = False,
         trigger: Mapping[str, Any] | None = None,
+        approval: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute the persisted plan ``plan_hash`` (the approval), then check it.
 
@@ -2998,8 +3043,12 @@ class ReleaseRunner:
         ready release is re-planned and re-applied automatically (see
         :meth:`_auto_rollback`). ``skip_checks`` skips them and is recorded.
         ``trigger`` marks an automatic rollback (internal; never rolls back).
+        ``approval`` says which verified signature approves the plan (recorded
+        in the history); a plan an agent made is refused without one.
         """
         pending = self.pending_plan(plan_hash)
+        if _marked(pending) and approval is None:
+            raise _needs_signature()
         if expected_intent is not None and pending["intent"] != expected_intent:
             raise ReleaseError(
                 f"plan {plan_hash[:12]} is a {pending['intent']} plan, "
@@ -3138,6 +3187,7 @@ class ReleaseRunner:
                     "plan_hash": plan_hash,
                     "execution_id": execution_id,
                     "state": "running",
+                    **({"approval": dict(approval)} if approval else {}),
                     **({"skip_checks": True} if skip_checks else {}),
                     **dict(trigger or {}),
                 }
@@ -3425,14 +3475,35 @@ class ReleaseRunner:
         return entries[-1]
 
     def resume(
-        self, release: str | None = None, *, skip_checks: bool = False
+        self,
+        release: str | None = None,
+        *,
+        skip_checks: bool = False,
+        approval: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Resume the created release's session execution (same grant, same ids).
 
         A resumed execution that becomes ready runs the spec's checks, with the
-        same outcome and automatic rollback as :meth:`apply`.
+        same outcome and automatic rollback as :meth:`apply`. One that a
+        signature approved resumes only with that ``approval``, and only while
+        it is unfinished and nothing ran after it.
         """
         entry = self._latest(release)
+        if "approval" in entry or _marked(self._sidecar(entry["release"])):
+            if approval is None or approval["request"] != entry.get("approval", {}).get(
+                "request"
+            ):
+                raise _needs_signature()
+            newest = self.history.entries()[-1]
+            if (
+                newest["execution_id"] != entry["execution_id"]
+                or newest["state"] == "ready"
+            ):
+                raise ReleaseError(
+                    "this approval was used: its run finished, or another one "
+                    "came after it; plan again",
+                    code="approval-used",
+                )
         if entry["mode"] != "create":
             raise ReleaseError(
                 "re-apply and rollback executions are not resumable; "

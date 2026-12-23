@@ -579,3 +579,26 @@ def test_a_local_run_is_refused_when_the_cluster_holds_the_history(shop):
     code, refused = shop.run("--plan", f"--state-dir={shop.folder / 'other'}")
     assert code == 2
     assert refused["reason"] == "apply-state-in-cluster"
+
+
+def test_an_earlier_input_brings_its_secret_back_with_update_secret(shop):
+    shop.deploy()
+    newer = SHOP.replace(f"password: {PASSWORD}", "password: newer")
+    shop.write(newer)
+    shop.deploy("--update-secret=db")
+    shop.write(SHOP)
+    code, refused = shop.run("--plan")
+    assert code == 2
+    assert refused["reason"] == "secret-update-required"
+    shop.deploy("--update-secret=db")
+    stored = shop.live("Secret", "db")["data"]["password"]
+    assert base64.b64decode(stored).decode() == PASSWORD
+
+
+def test_a_field_name_cannot_rewrite_the_plan(shop):
+    shop.deploy()
+    shop.write(SHOP.replace('mode: "on"', '"mo\\e[1A\\nplan hash: x": "on"'))
+    code, _ = shop.run("--plan")
+    assert code == 0, shop.output
+    assert "\x1b" not in shop.output
+    assert "\nplan hash: x" not in shop.output

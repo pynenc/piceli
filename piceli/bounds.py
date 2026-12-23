@@ -115,3 +115,18 @@ def bounded_call(
     if not ok:
         raise value
     return value
+
+
+def printable(value: str) -> str:
+    """``value`` with every character that could rewrite a terminal escaped.
+
+    Control characters, line breaks and the marks that reverse text come out as
+    ``\\x1b`` or ``\\u202e``: names from an input or a cluster can never fake a
+    line of a plan.
+    """
+    if value.isprintable():
+        return value
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in value
+    )

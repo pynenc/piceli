@@ -868,6 +868,9 @@ class ReleaseSpec:
     other_tools: ClassVar[bool] = False
     #: List the live objects the release no longer declares when it keeps them.
     lists_dropped: ClassVar[bool] = False
+    #: A release counts as one to return to only once it became ready, and as
+    #: one that declared something only once it ran; a plan alone never does.
+    ran_only: ClassVar[bool] = False
 
     @property
     def given(self) -> Mapping[str, Any]:

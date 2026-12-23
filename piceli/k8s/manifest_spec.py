@@ -54,9 +54,13 @@ class ManifestReleaseSpec(ReleaseSpec):
 
     manifests: Manifests | None = field(default=None, compare=False)
     options: Mapping[str, Any] = field(default_factory=dict, compare=False)
+    #: Every plan made with this spec needs a signed approval; its hash alone
+    #: applies nothing (``piceli mcp``).
+    signed: bool = field(default=False, compare=False)
 
     other_tools: ClassVar[bool] = True
     lists_dropped: ClassVar[bool] = True
+    ran_only: ClassVar[bool] = True
 
     @property
     def given(self) -> Mapping[str, Any]:
@@ -125,6 +129,8 @@ def manifest_spec(
     state: str = "local",
     prune: bool = False,
     options: Mapping[str, Any] | None = None,
+    signed: bool = False,
+    window_seconds: int | None = None,
 ) -> ManifestReleaseSpec:
     """The release of ``manifests`` under ``name``; ``target`` is ``[target]``."""
     base = ReleaseSpec.from_dict(
@@ -138,6 +144,11 @@ def manifest_spec(
                 "state_dir": str(state_dir),
                 "state": state,
                 "prune": prune,
+                **(
+                    {}
+                    if window_seconds is None
+                    else {"approval_window_seconds": window_seconds}
+                ),
             },
             # Charts are larger than hand-written apps.
             "execution": {"max_actions": 1024},
@@ -154,7 +165,12 @@ def manifest_spec(
         }
         model = model.model_copy(update={"secrets": given})
     return ManifestReleaseSpec(
-        model, base.base, None, manifests=manifests, options=dict(options or {})
+        model,
+        base.base,
+        None,
+        manifests=manifests,
+        options=dict(options or {}),
+        signed=signed,
     )
 
 

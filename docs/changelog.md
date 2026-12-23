@@ -4,6 +4,26 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.123.0
+
+- **`piceli mcp`: an agent plans, a person approves** ({doc}`mcp`). A server for AI agents
+  (MCP, Model Context Protocol) with five tools: plan, plan a rollback, apply, status and
+  explain. It needs `pip install 'piceli[mcp]'`.
+- **The agent cannot approve its own plan.** `apply` runs only a request that a person
+  signed with an SSH key from the server's `--approvers` list. The plan's hash approves
+  nothing, in any command. Read first what this protects and what it does not.
+- **`piceli approve`** shows a person the whole request, with the most dangerous changes
+  first, and signs it. It needs a hardware key, or a key with a passphrase.
+- **Names and fields can no longer rewrite the lines of a plan.** `piceli apply` and
+  `piceli release` printed control characters in a field's name as they were, so a
+  manifest could hide or fake lines on the screen. They are now escaped.
+- **`piceli apply`: a plan that nobody approved leaves no trace.** It can no longer be the
+  target of a rollback (`release-never-ready`), and no longer changes which fields a later
+  plan removes.
+- **`piceli apply` with an older input and `--update-secret` works**, as the guide says for
+  bringing old values back. It was refused.
+- `piceli apply` refuses objects named like Piceli's own records (`manifests-reserved`).
+
 ## Version 0.122.0
 
 - **`piceli apply`: plan and approve any manifests, no Python needed** ({doc}`apply`).

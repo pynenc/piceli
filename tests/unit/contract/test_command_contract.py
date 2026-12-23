@@ -90,6 +90,18 @@ CASES: dict[str, tuple[Argv, str]] = {
         ],
         "manifests-unreadable",
     ),
+    "approve": (
+        lambda p: ["approve", str(p / "missing.json"), "--key", str(p / "key")],
+        "approval-request-invalid",
+    ),
+    "mcp": (
+        lambda p: [
+            *("mcp", "--name", "shop", "--namespace", "shop"),
+            *("--kubeconfig", str(p / "kubeconfig"), "--context", "none"),
+            *("--approvers", str(p / "missing"), "--state-dir", str(p / "state")),
+        ],
+        "approvers-invalid",
+    ),
     "heavy run": (lambda p: ["heavy", "run"], "heavy-command-empty"),
     "login": (
         lambda p: ["login", "my-cluster", "--kubeconfig", str(p / "missing.yaml")],

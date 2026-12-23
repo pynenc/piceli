@@ -616,6 +616,34 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "After an interruption: `piceli release resume --spec "
             ".piceli/<name>/apply.json`.",
         ),
+        "mcp": _C(
+            "Let an agent plan, and apply only what a person signed (MCP, stdio).",
+            contract="conforms",
+            reads=("the approvers list", "kubeconfig or profile"),
+            writes=(
+                "state_dir (.piceli/<name>: plans, requests, catalog, journal, "
+                "secret store)",
+            ),
+            cluster="writes",
+            approval_required=True,
+            long_running=True,
+            safe_to_retry=True,
+            exit_codes=(0, 2),
+            notes="Speaks MCP on stdin and stdout until its client closes them. Its "
+            "`apply` tool runs a request only with a valid signature by a key in "
+            "--approvers; without --approvers it only plans. Needs piceli[mcp].",
+        ),
+        "approve": _C(
+            "Read what an agent wants to change and approve it with your SSH key.",
+            contract="conforms",
+            reads=("the request file", "the SSH key (through ssh-keygen)"),
+            writes=("REQUEST with the ending .sig",),
+            approval_required=True,
+            safe_to_retry=True,
+            exit_codes=(0, 2),
+            notes="For a person at a terminal, never for an agent. Contacts no "
+            "cluster: it shows the request and signs those same bytes.",
+        ),
         # ------------------------------------------------------ release
         "release plan": _C(
             "Capture live discovery and persist an approvable plan.",
@@ -3504,6 +3532,8 @@ CORE_COMMANDS: tuple[str, ...] = (
     "render",
     "deploy",
     "apply",
+    "mcp",
+    "approve",
     "status",
     "access",
     "access stop",

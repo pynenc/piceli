@@ -33,7 +33,7 @@ import json
 import logging
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -417,6 +417,57 @@ class ReleaseRetention:
             report["backups"]["count"], report["backups"]["bytes"],
         )  # fmt: skip
         return report
+
+
+def forget_unapproved(runner: ReleaseRunner, *, now: datetime) -> list[str]:
+    """Remove the releases, and their private values, of plans nobody approved.
+
+    Only for a state whose plans all come from an agent (``piceli mcp``): each
+    plan stores the values it was given, so plans left to expire would fill
+    the store. A release goes when it never ran, no live plan names it and it
+    is older than the approval window. Call it with the state's lock held.
+    Returns the names removed.
+    """
+    from piceli.k8s.ops.discovery import PlanTarget
+    from piceli.k8s.release import ReleaseCatalog
+
+    runner._prune_expired_plans()
+    catalog = ReleaseCatalog(runner.spec.catalog_path)
+    ran = runner.history.ran()
+    waiting = {
+        str(json.loads(path.read_text()).get("release"))
+        for path in (runner.state / "plans").glob("*.json")
+    }
+    oldest = now - timedelta(seconds=runner.spec.model.release.approval_window_seconds)
+    doomed = {}
+    for record in catalog.records():
+        created = runner._sidecar(record.name).get("created_at")
+        if (
+            record.name not in ran | waiting
+            and created is not None
+            and datetime.fromisoformat(created) <= oldest
+        ):
+            doomed[record.name] = record.archive.to_dict()
+    if not doomed:
+        return []
+    names = sorted(doomed)
+    catalog.remove(names, deselect=True)
+    journal = ExecutionJournal(runner.spec.journal_path)
+    store = SecretVersionStore(runner.spec.secret_store_path)
+    try:
+        journal.forget_sessions({str(item["session_id"]) for item in doomed.values()})
+        for item in doomed.values():
+            store.discard(
+                PlanTarget(**item["revision"]["desired_state"]["target"]),
+                session_id=str(item["session_id"]),
+            )
+    finally:
+        journal.close()
+        store.close()
+    for name in names:
+        runner._sidecar_path(name).unlink(missing_ok=True)
+        runner._discovery_path(name).unlink(missing_ok=True)
+    return names
 
 
 def summary(report: Mapping[str, Any]) -> str:

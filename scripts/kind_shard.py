@@ -32,6 +32,7 @@ SECONDS = {
     "test_claim_growth_kind.py": 48,
     "test_shared_state_kind.py": 44,
     "test_apply_kind.py": 40,
+    "test_mcp_kind.py": 40,
     "test_registry_mirror_kind.py": 37,
     "test_release_orphans_kind.py": 30,
     "test_retention_cluster_kind.py": 27,

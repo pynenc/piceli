@@ -104,6 +104,11 @@ Show the plan and wait, as above. Render a chart to a file once and use that fil
 both steps. `--skip-hooks`, `--adopt`, `--replace`, `--update-secret` and `--prune` are the
 owner's choice: report the refusal and ask. Never work around `owned-by-gitops`.
 
+**If the owner gave you the `piceli mcp` tools, use those instead** ({doc}`mcp`): `plan`, give
+the owner the `request_file` to sign with `piceli approve`, then `apply`. Never run `piceli
+approve`, never ask for the owner's key or passphrase, and never look for another way to
+apply that plan.
+
 ## Roll back and operate a release
 
 `piceli release` works on what `piceli deploy` deployed: pass
@@ -159,6 +164,8 @@ None of these changes a cluster. Some write local files.
 | --- | --- | --- |
 | `piceli deploy` | Builds, pushes images, the cluster | The combined hash from `--plan` |
 | `piceli apply`, `piceli release apply`, `piceli release rollback` | The cluster | The plan hash each prints |
+| `piceli approve` | Signs a request: this is the approval itself | The owner runs it, never you |
+| `piceli mcp` | Starts the server of the `piceli mcp` tools | The owner starts it |
 | `piceli release resume`, `piceli deploy … --resume` | The cluster (an approved run) | The owner's go-ahead |
 | `piceli release orphans` with `--prune` | Deletes leftover objects | The plan hash it prints, after the owner read the list |
 | `piceli release stop`, `piceli release retention` | Local release records | The owner's go-ahead |

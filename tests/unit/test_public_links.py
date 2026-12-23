@@ -25,6 +25,7 @@ LATEST_ONLY = {
     "crds",
     "deploy_events",
     "environments",
+    "mcp",
     "infrastructure",
     "gitops",
     "heavy_work",
