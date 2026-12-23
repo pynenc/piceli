@@ -1117,6 +1117,8 @@ class CompositionController:
         self._builds: dict[str, dict[str, Any]] = {}
         #: 0.114.0: the builds this step applied early (still wanted after it).
         self._early: list[EarlyBuilt] = []
+        #: 0.125.1: see :meth:`_used_images`, per loaded composition.
+        self._used: tuple[Any, set[str] | None] | None = None
         #: 0.28.0: preview requests served this poll ({branch: request key}).
         self._preview_marks: dict[str, str] = {}
         #: 0.99.0: records-only answers of this poll ({(key, old, new): paths}).
@@ -3500,28 +3502,29 @@ class CompositionController:
                     )
                 )
                 early_of[len(requests) - 1] = early
-        # 0.125.0: images that no workload uses build after the deploy.
-        later = (
-            self._unused(pipeline, requests, derive, rebuild)
-            if getattr(env, "early_apply", False)
-            and delivery != "nodes"
-            and instance.cluster in (None, self._home)
+        # 0.125.0: images that no workload uses build after the others.
+        unused = (
+            self._unused(requests, derive, rebuild)
+            if delivery != "nodes" and instance.cluster in (None, self._home)
             else set()
         )
+        later = unused if getattr(env, "early_apply", False) else set()
         after = [
             dataclasses.replace(
                 request,
-                images={k: v for k, v in request.images.items() if k in later},
+                images={k: v for k, v in request.images.items() if k in unused},
             )
             for request in requests
         ]
         requests = [
             dataclasses.replace(
                 request,
-                images={k: v for k, v in request.images.items() if k not in later},
+                images={k: v for k, v in request.images.items() if k not in unused},
             )
             for request in requests
         ]
+        if not later:  # 0.125.1: the same two builds, but it waits for both
+            requests += after
         for image_name in later:
             components[image_name]["state"] = history.LATER
         to_mirror = [
@@ -3655,20 +3658,34 @@ class CompositionController:
                 "building"
             )
 
+    def _used_images(self) -> set[str] | None:
+        """0.125.1: what the apps and checks of all environments name, when one
+        of them has ``early_apply``. Environments of one build so ask for the
+        same parts of it, and share them. ``None``: images are not told apart."""
+        from piceli.infra.pipelines import used_images
+
+        composition = self.composition
+        if self._used is None or self._used[0] is not composition:
+            found: set[str] | None = None
+            envs = [e for e in composition.environments if e.pipeline is not None]
+            if any(getattr(env, "early_apply", False) for env in envs):
+                each = [used_images(env.pipeline) for env in envs]
+                if None not in each:
+                    found = {name for names in each for name in names or ()}
+            self._used = (composition, found)
+        return None if self._used[1] is None else set(self._used[1])
+
     def _unused(
         self,
-        pipeline: Any,
         requests: Sequence[Any],
         derive: Sequence[tuple[Any, Any, Any]],
         rebuild: set[str],
     ) -> set[str]:
         """0.125.0: of the images to build (and those derived from them), the
-        ones that neither the app nor a check names. An image asked for by
-        name (``gitops build``) is never one of them."""
-        from piceli.infra.pipelines import used_images
-
+        ones that no environment uses. An image asked for by name (``gitops
+        build``) is never one of them."""
         to_build = {name for request in requests for name in request.images}
-        used = used_images(pipeline) if to_build else None
+        used = self._used_images() if to_build else None
         if used is None:
             return set()
         used |= rebuild

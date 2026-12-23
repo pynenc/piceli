@@ -54,11 +54,38 @@ files = { "infra/config/api.json" = "/release.json" }
 """
 
 
-def _world(tmp_path: Path, monkeypatch: Any, *, early: bool = True) -> dict[str, Any]:
+#: An app of its own that uses one image of the same build.
+SMALL_APP = """
+from piceli import App, Pipeline, Resources
+from example_app import images
+
+_app = App("landing")
+_app.deployment(
+    "api", image=images["api"], resources=Resources(cpu="10m", memory="16Mi")
+)
+small_app = Pipeline(_app, pipeline.target, build=images, deliver=registry)
+
+environments = ["""
+LANDING = """    Environment(
+        "landing",
+        namespace="example-landing",
+        pipeline=small_app,
+        cluster=cluster,
+        follow={infra: "main", api: "main", worker: "main"},
+        auto_approve=True,%s
+    ),
+"""
+
+
+def _world(
+    tmp_path: Path, monkeypatch: Any, *, early: bool = True, beside: str = ""
+) -> dict[str, Any]:
     files = example_files(EXAMPLE / "infra")
     text = files["infra.py"]
     rc = text.index('    Environment(\n        "rc",')
-    text = text[:rc] + text[text.index("    Environment.per_branch(") :]
+    text = text[:rc] + beside + text[text.index("    Environment.per_branch(") :]
+    if beside:
+        text = text.replace("\nenvironments = [", SMALL_APP)
     text = text.replace(
         "controller=Controller(on=REGISTRY_NODE),",
         'controller=Controller(on=REGISTRY_NODE, builds=("hosts",)),',
@@ -265,6 +292,35 @@ def test_without_early_apply_it_waits_for_every_image(
 ) -> None:
     world = _world(tmp_path, monkeypatch, early=False)
     assert sorted(_wanted(_poll(world))["images"]) == ["api", "tool", "worker"]
+
+
+@pytest.mark.parametrize("landing_early", [False, True])
+def test_environments_of_one_build_share_both_parts_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, landing_early: bool
+) -> None:
+    """0.125.1: also one that uses fewer images, and one that waits for all."""
+    extra = "\n        early_apply=True," if landing_early else ""
+    world = _world(tmp_path, monkeypatch, beside=LANDING % extra)
+    first = _wanted(_poll(world))  # one build, though two environments ask
+    assert sorted(first["images"]) == ["api", "worker"]
+    _build(world, first)
+    _poll(world)
+    status = _poll(world)
+    assert status["envs"]["main"]["state"] == "deployed"
+    waits = status["envs"]["landing"]
+    assert waits["state"] == ("deployed" if landing_early else "retrying")
+    second = _wanted(status)
+    assert second["images"] == ["tool"]
+    _build(world, second, "b")
+    _poll(world)
+    status = _poll(world)
+    for name in ("main", "landing"):
+        env = status["envs"][name]
+        assert env["state"] == "deployed", env
+        assert env["components"]["tool"]["digest"] == "sha256:" + "b" * 64
+        runs = world["controller"].state["history"][name]
+        assert runs[-1]["components"]["tool"]["digest"] == "sha256:" + "b" * 64
+    assert status["controller"]["builds_wanted"] == []
 
 
 def test_an_app_that_cannot_be_read_waits_for_every_image() -> None:
