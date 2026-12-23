@@ -323,6 +323,7 @@ def _plan_authorization(
     update_secrets: Sequence[Mapping[str, str]] = (),
     left_out: Sequence[str] = (),
     keep_other_tools: bool = False,
+    guarded: bool = False,
 ) -> PlanAuthorization:
     if isinstance(policy, Mapping):
         policy = ApprovalPolicy.from_identity(policy)
@@ -346,6 +347,7 @@ def _plan_authorization(
         update_secrets=tuple(ResourceRef(**item) for item in update_secrets),
         left_out=tuple(left_out),
         keep_other_tools=keep_other_tools,
+        guarded=guarded,
     )
 
 
@@ -2522,6 +2524,7 @@ class ReleaseRunner:
             update_secrets=resolved.update_secrets,
             left_out=self.spec.left_out,
             keep_other_tools=self.spec.other_tools,
+            guarded=self._signed,
         )
         window = settings.approval_window_seconds
         expires_at = (_now() + timedelta(seconds=window)).isoformat()
@@ -2773,6 +2776,7 @@ class ReleaseRunner:
                 update_secrets=resolved.update_secrets,
                 left_out=self.spec.left_out,
                 keep_other_tools=self.spec.other_tools,
+                guarded=self._signed and intent == "apply",
             ),
             private=_private(composition, snapshot, store),
         )
@@ -3032,6 +3036,7 @@ class ReleaseRunner:
                 update_secrets=sidecar.get("update_secrets", ()),
                 left_out=sidecar.get("left_out", ()),
                 keep_other_tools=self.spec.other_tools,
+                guarded=self._signed,
             ),
             grant,
             journal,
@@ -3128,6 +3133,7 @@ class ReleaseRunner:
                         update_secrets=pending.get("update_secrets", ()),
                         left_out=pending.get("left_out", ()),
                         keep_other_tools=self.spec.other_tools,
+                        guarded=self._signed and pending["intent"] == "apply",
                     )
                     composition = _reapplied(
                         composition_from_archive(record.archive),

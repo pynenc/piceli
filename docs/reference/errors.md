@@ -41,6 +41,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`access-unknown-forward`](#error-access-unknown-forward) | access | no |
 | [`adopt-and-replace`](#error-adopt-and-replace) | release | no |
 | [`adopt-entry-not-declared`](#error-adopt-entry-not-declared) | release | no |
+| [`agent-retained-values`](#error-agent-retained-values) | mcp | no |
 | [`agent-secret-takeover`](#error-agent-secret-takeover) | mcp | no |
 | [`ambiguous-content-blocked`](#error-ambiguous-content-blocked) | execution | no |
 | [`ambiguous-delete-blocked`](#error-ambiguous-delete-blocked) | execution | no |
@@ -2845,6 +2846,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 
 ## Agents and signed approvals (`piceli mcp`, `piceli approve`)
+
+(error-agent-retained-values)=
+### `agent-retained-values`
+
+**An agent sent private values for a retained object.** Piceli never rewrites an object marked `piceli.io/retained`, so its answer would tell whether the private values the agent sent are the ones in the cluster.
+
+- **Fix:** The agent leaves the object, or its private values, out of the manifests. A person can use `piceli apply`.
+- **Retry-safe:** no
 
 (error-agent-secret-takeover)=
 ### `agent-secret-takeover`

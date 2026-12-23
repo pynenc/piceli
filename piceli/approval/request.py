@@ -38,7 +38,11 @@ from piceli.k8s.ops.content_digest import (
     SECRET_DIGEST_ANNOTATION,
 )
 from piceli.k8s.ops.discovery import shown_manifest
-from piceli.k8s.ops.secret_versions import replace_pointer
+from piceli.k8s.ops.secret_versions import (
+    PRIVATE_VALUE,
+    pointer_parts,
+    replace_pointer,
+)
 
 SCHEMA = "piceli.approval-request.v1"
 #: Instead of a private value the cluster holds.
@@ -76,6 +80,7 @@ ENTRY_FIELDS = frozenset(
 )
 FIELD_FIELDS = frozenset({"path", "op", "before", "after"})
 NOTES = frozenset({"adoption", "replace", "removes", "metadata_only", "updates_secret"})
+_OURS = frozenset({CONFIG_DIGEST_ANNOTATION, SECRET_DIGEST_ANNOTATION})
 _FOLLOWS = "/spec/template/metadata/annotations/" + pointer_token(
     SECRET_DIGEST_ANNOTATION
 )
@@ -109,14 +114,15 @@ def build(
         if given is not None
         else {}
     )
+    scaled = {_key(item["resource"]) for item in report["autoscaled"]}
     if given is not None:
-        _check_planned(sent, plan["actions"], report["autoscaled"])
+        _check_planned(sent, plan["actions"], scaled)
     diffs = {_key(item["resource"]): item for item in report["diffs"]}
     changes: list[dict[str, Any]] = []
     unchanged: list[str] = []
     for action, planned in zip(report["actions"], plan["actions"], strict=True):
         key = _key(planned["resource"])
-        entry = _entry(action, planned, sent.get(key), diffs.get(key))
+        entry = _entry(action, planned, sent.get(key), diffs.get(key), key in scaled)
         if entry is None:
             # In a rollback, a Secret left alone may be one whose value changed
             # since: saying which would tell the agent.
@@ -158,13 +164,12 @@ def build(
 def _check_planned(
     sent: Mapping[tuple[str, str, str], tuple[dict[str, Any], dict[str, Any]]],
     actions: Sequence[Mapping[str, Any]],
-    autoscaled: Sequence[Mapping[str, Any]],
+    autoscaled: set[tuple[str, str, str]],
 ) -> None:
     """Refuse a plan that holds anything but what the agent sent.
 
     :raises ApprovalError: ``approval-plan-differs``.
     """
-    replicas = {_key(item["resource"]) for item in autoscaled}
     planned = {
         _key(action["resource"]): action["manifest"]
         for action in actions
@@ -175,7 +180,7 @@ def _check_planned(
         for key in sorted({*sent, *planned})
         if key not in sent
         or key not in planned
-        or not _same(*sent[key], planned[key], replicas=key not in replicas)
+        or not _same(*sent[key], planned[key], replicas=key not in autoscaled)
     ]
     if different:
         raise ApprovalError(
@@ -196,16 +201,23 @@ def _same(
     """Whether ``planned`` is ``sent``, private values aside, but for what
     Piceli writes itself: the digests on a pod template, no mark that turns
     them off, and with ``replicas`` false the number an autoscaler decides."""
-    masked = json.loads(json.dumps(sent))
-    for pointer in private:
-        replace_pointer(masked, pointer, _REDACTED)
-    sides = [shown_manifest(masked), shown_manifest(planned)]
+    sides = []
+    for manifest, marks in (
+        (sent, list(private.values())),
+        (planned, [PRIVATE_VALUE, _REDACTED]),
+    ):
+        masked = json.loads(json.dumps(manifest))
+        for pointer in private:
+            if _at(masked, pointer) not in marks:
+                return False
+            replace_pointer(masked, pointer, _REDACTED)
+        sides.append(shown_manifest(masked))
     for side in sides:
         for metadata, ours in (
             (side.get("metadata", {}), {ROLL_ON_CHANGE_ANNOTATION}),
             (
                 _pod_template(side).get("metadata") or {},
-                {CONFIG_DIGEST_ANNOTATION, SECRET_DIGEST_ANNOTATION},
+                _OURS,
             ),
         ):
             left = {
@@ -219,6 +231,28 @@ def _same(
         if not replicas:
             side.get("spec", {}).pop("replicas", None)
     return bool(sides[0] == sides[1])
+
+
+def _at(value: Any, pointer: str) -> Any:
+    for part in pointer_parts(pointer):
+        try:
+            value = value[int(part)] if isinstance(value, list) else value[part]
+        except (KeyError, IndexError, ValueError, TypeError):
+            return None
+    return value
+
+
+def _seal(value: Any) -> Any:
+    """``value`` without the digests Piceli writes on a pod template: one of a
+    guessed Secret, next to the live one, would tell whether the guess is right.
+    """
+    if isinstance(value, Mapping):
+        return {
+            key: HIDDEN if key in _OURS else _seal(item) for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_seal(item) for item in value]
+    return value
 
 
 def _pod_template(manifest: Mapping[str, Any]) -> dict[str, Any]:
@@ -236,6 +270,7 @@ def _entry(
     planned: Mapping[str, Any],
     sent: tuple[dict[str, Any], dict[str, Any]] | None,
     diff: Mapping[str, Any] | None,
+    autoscaled: bool,
 ) -> dict[str, Any] | None:
     """One change, or ``None`` for an object that certainly stays as it is."""
     operation = action["operation"]
@@ -251,6 +286,15 @@ def _entry(
         for item in (diff or {}).get("changes", ())
         if not (follows_secrets and item["path"] == _FOLLOWS)
     ]
+    rolled = bool(template)
+    if rolled:
+        for item in fields:
+            ours = item["path"].rpartition("/")[2] in {
+                pointer_token(key) for key in _OURS
+            }
+            for side in ("before", "after"):
+                if item[side] is not None:
+                    item[side] = HIDDEN if ours else _seal(item[side])
     hidden = sorted((diff or {}).get("not_compared", ())) if sent is None else []
     is_secret = action["kind"] == "Secret"
     # Whether these really change depends on a value only the cluster knows.
@@ -282,6 +326,14 @@ def _entry(
     if operation == "delete":
         return entry
     whole = sent[0] if sent is not None else planned["manifest"]
+    if rolled:
+        whole = _seal(whole)
+    if autoscaled and "replicas" in (whole.get("spec") or {}):
+        # What is written is the number the autoscaler chose, not the one sent.
+        spec = {k: v for k, v in whole["spec"].items() if k != "replicas"}
+        if "replicas" in planned["manifest"]["spec"]:
+            spec["replicas"] = planned["manifest"]["spec"]["replicas"]
+        whole = {**whole, "spec": spec}
     if operation in {"create", "replace"}:
         entry["object"] = whole
         if sent is None and (found := sorted(_redacted(whole))):

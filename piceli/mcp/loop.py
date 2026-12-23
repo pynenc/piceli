@@ -32,6 +32,9 @@ if TYPE_CHECKING:
 
 MAX_INPUT_BYTES = 1_000_000
 MAX_WAITING = 20
+#: Private values in one input. Each is stored and bound on its own, and the time
+#: grows faster than their number.
+MAX_PRIVATE = 500
 #: How long ``apply`` waits for a run before it answers "running".
 WAIT_SECONDS = 45.0
 
@@ -89,6 +92,7 @@ class AgentLoop:
                     f"an agent cannot take over an existing Secret ({entry}); a "
                     "person does that with `piceli apply --adopt`",
                 )
+        _as_applied(found, namespace)
         updated = {entry.removeprefix("Secret/") for entry in update_secret}
         _check_input(found, updated)
         options = {
@@ -464,6 +468,32 @@ class AgentLoop:
         return _answer(outcome, approval)
 
 
+def _as_applied(found: Manifests, namespace: str) -> None:
+    """Take out of the agent's objects what a write never holds (exported
+    manifests have it), and put in what Piceli adds: the person reads these."""
+    from piceli.k8s.ops.discovery import (
+        RELEASE_CLUSTER_KINDS,
+        RELEASE_NAMESPACE_ANNOTATION,
+    )
+    from piceli.k8s.ops.plan import _EXECUTION_ANNOTATIONS, _RUNTIME_METADATA
+
+    for item in found.objects:
+        item.pop("status", None)
+        metadata = item["metadata"]
+        for key in _RUNTIME_METADATA:
+            metadata.pop(key, None)
+        annotations = {
+            key: value
+            for key, value in (metadata.get("annotations") or {}).items()
+            if key not in _EXECUTION_ANNOTATIONS
+        }
+        if (item["apiVersion"], item["kind"]) in RELEASE_CLUSTER_KINDS:
+            annotations.setdefault(RELEASE_NAMESPACE_ANNOTATION, namespace)
+        metadata.pop("annotations", None)
+        if annotations:
+            metadata["annotations"] = annotations
+
+
 def _check_input(found: Manifests, updated: set[str]) -> None:
     """Refuse what would make Piceli treat an agent's object as its own work."""
     from piceli.k8s.manifests import ManifestError, label
@@ -473,6 +503,13 @@ def _check_input(found: Manifests, updated: set[str]) -> None:
     )
     from piceli.k8s.ops.secret_names import VERSIONED_SECRET_ANNOTATION
 
+    if len(found.values) > MAX_PRIVATE:
+        raise ManifestError(
+            "manifests-invalid",
+            f"at most {MAX_PRIVATE} private values (entries of Secrets, and "
+            f"variables with a private name) in one plan; these are "
+            f"{len(found.values)}",
+        )
     marks = {
         CONFIG_DIGEST_ANNOTATION,
         SECRET_DIGEST_ANNOTATION,

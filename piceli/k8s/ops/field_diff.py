@@ -225,8 +225,13 @@ def _taken_away(
             continue
         if not isinstance(desired, Mapping) or name not in desired:
             yield path
-        elif isinstance(child, Mapping):
+        elif child:
             yield from _taken_away(child, live[name], desired[name], path)
+        elif isinstance(live[name], Mapping) and isinstance(desired[name], Mapping):
+            # An atomic map (a selector): owned, and so written, as a whole.
+            for key in live[name]:
+                if key not in desired[name]:
+                    yield f"{path}/{_escape(str(key))}"
 
 
 def _label(intent: ResourceIntent) -> str:

@@ -127,6 +127,8 @@ It does not matter that the agent carries both: a changed request or signature i
   over: you do that with `piceli apply --adopt`.
 - Annotations that only Piceli writes, such as `piceli.io/secrets-digest`, are refused in
   the agent's manifests.
+- An object marked `piceli.io/retained` is refused when the agent sends private values for
+  it: Piceli never rewrites one, so the answer would tell whether they are the live ones.
 - A plan does show the agent the other fields of the objects it names. Limit what the
   Kubernetes account can read.
 - The state folder holds the values the agent sent, readable by its owner only. Those of
@@ -136,6 +138,6 @@ It does not matter that the agent carries both: a changed request or signature i
 
 - One server covers one name in one namespace, over standard input and output.
 - Its history is local to the server; `--state cluster` is not supported here.
-- At most 1 MB of manifests per plan, without YAML aliases, and at most 20 requests
-  waiting.
+- At most 1 MB of manifests per plan, without YAML aliases, at most 500 private
+  values per plan, and at most 20 requests waiting.
 - A signature by one person is enough.

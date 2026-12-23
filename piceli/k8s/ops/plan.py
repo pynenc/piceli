@@ -28,6 +28,7 @@ from piceli.k8s.ops.discovery import (
     ResourceScope,
     ServerDryRun,
     public_manifest,
+    shown_manifest,
 )
 from piceli.k8s.ops.other_tools import owning_tool
 from piceli.k8s.ops.secret_names import (
@@ -48,6 +49,8 @@ if TYPE_CHECKING:
 
 PLAN_SCHEMA_VERSION = 3
 RETAIN_ANNOTATION = "piceli.io/retained"
+#: What :func:`~piceli.k8s.ops.discovery.shown_manifest` writes for a value.
+_HIDDEN = "<redacted>"
 
 _RUNTIME_METADATA = {
     "creationTimestamp",
@@ -820,6 +823,9 @@ class PlanAuthorization:
     # A prune keeps what Argo CD, Flux or Helm manages by now, although this
     # owner once wrote it (``piceli apply``).
     keep_other_tools: bool = False
+    # An agent made the desired objects, and must not learn whether a private
+    # value it sent is the live one (see :func:`_guarded`).
+    guarded: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1801,7 +1807,12 @@ def immutable_changes(
         f"spec.{field}"
         for field in fields
         if field in removed
-        or (field in wanted and not manifest_contains(live.get(field), wanted[field]))
+        or (
+            field in wanted
+            and not _visibly_contains(
+                current.intent.manifest, desired.manifest, "spec", field
+            )
+        )
     )
 
 
@@ -1879,6 +1890,42 @@ def manifest_contains(actual: Any, expected: Any) -> bool:
     return bool(actual == expected)
 
 
+def _visibly_contains(
+    actual: Mapping[str, Any], expected: Mapping[str, Any], *path: str
+) -> bool:
+    """:func:`manifest_contains` for two whole manifests (or what both hold at
+    ``path``), where a value people may not see never equals one they may.
+
+    An agent can send a guess of a hidden value in a way that is not hidden (a
+    variable without its name). The answer must not tell whether it was right.
+    """
+
+    def contains(left: Any, right: Any, seen: Any, sent: Any) -> bool:
+        if isinstance(left, dict) and isinstance(right, dict):
+            return all(
+                key in left and contains(left[key], value, at(seen, key), at(sent, key))
+                for key, value in right.items()
+            )
+        if isinstance(left, list) and isinstance(right, list):
+            return len(left) == len(right) and all(
+                contains(left[index], value, at(seen, index), at(sent, index))
+                for index, value in enumerate(right)
+            )
+        return bool(left == right) and (seen == sent or seen != _HIDDEN)
+
+    def at(value: Any, key: Any) -> Any:
+        return value[key] if isinstance(value, dict | list) else value
+
+    sides: list[Any] = [
+        actual, expected, shown_manifest(actual), shown_manifest(expected)
+    ]  # fmt: skip
+    for part in path:
+        sides = [
+            side.get(part) if isinstance(side, Mapping) else side for side in sides
+        ]
+    return contains(*sides)
+
+
 _METADATA_MAPS = ("labels", "annotations")
 
 
@@ -1944,6 +1991,42 @@ def metadata_patch(
     return patch
 
 
+def _guarded(
+    desired: Mapping[ResourceRef, ResourceIntent],
+    observed: Mapping[ResourceRef, ObservedResource],
+    private: PrivateEvidence | None,
+) -> PrivateEvidence | None:
+    """The evidence a plan for an agent may use: only that of Secrets, which are
+    always named for an update. Any other object with private values counts as
+    changed, and a retained one, which could only be refused, is refused."""
+    retained = sorted(
+        f"{ref.kind}/{ref.name}"
+        for ref, resource in desired.items()
+        if resource.secret_bindings
+        and ref.kind != "Secret"
+        and ref in observed
+        and observed[ref].retained
+    )
+    if retained:
+        raise PrivateValuesOfRetained(
+            f"{', '.join(retained)}: a retained object is never rewritten, and "
+            "whether the private values you sent are the ones it holds is not said. "
+            "Take it out of the manifests, or send it without them"
+        )
+    if private is None:
+        return None
+    return PrivateEvidence(
+        frozenset(ref for ref in private.matching if ref.kind == "Secret"),
+        private.retained_differs,
+    )
+
+
+class PrivateValuesOfRetained(ValueError):
+    """A guarded plan would write private values into a retained object."""
+
+    code = "agent-retained-values"
+
+
 def _refuse_private_change(ref: ResourceRef, private: PrivateEvidence | None) -> None:
     """0.26.3: a retained object whose secret-bound value would change.
 
@@ -1991,7 +2074,7 @@ def retained_content_contained(
         desired.manifest,
         (binding.json_pointer for binding in desired.secret_bindings),
     )
-    return manifest_contains(
+    return _visibly_contains(
         without_metadata_maps(current.intent.manifest),
         without_metadata_maps(expected),
     )
@@ -2262,6 +2345,8 @@ def build_plan(
             raise ValueError(f"cannot replace {ref}: {refusal}")
         if _propagation_deletes_protected(replaced, snapshot):
             raise ValueError(f"cannot replace {ref}: retained descendants exist")
+    if authorization.guarded:
+        private = _guarded(desired, observed, private)
     dependencies = _desired_dependencies(composition)
     levels = _topological_levels(dependencies)
     scaled = autoscaled(composition, snapshot)

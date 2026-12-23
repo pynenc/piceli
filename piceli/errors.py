@@ -2320,6 +2320,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "mcp",
     ),
     _E(
+        "agent-retained-values",
+        "An agent sent private values for a retained object",
+        "Piceli never rewrites an object marked `piceli.io/retained`, so its answer would tell whether the private values the agent sent are the ones in the cluster.",
+        "The agent leaves the object, or its private values, out of the manifests. A person can use `piceli apply`.",
+        False,
+        "mcp",
+    ),
+    _E(
         "agent-secret-takeover",
         "An agent cannot take over a Secret",
         "Taking over an existing Secret tells whether its values are the ones the agent sent, so an agent could guess them.",

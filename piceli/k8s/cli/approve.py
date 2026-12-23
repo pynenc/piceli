@@ -250,14 +250,9 @@ def _first(request: Mapping[str, Any]) -> Iterator[str]:
 
 
 def _leaves(*values: Any) -> Iterator[tuple[str, Any]]:
-    """Every (last key, value) in an object or a list of field changes."""
+    """Every (key, value) in an object."""
     for value in values:
         if isinstance(value, Mapping):
-            if set(value) == {"path", "op", "before", "after"}:
-                last = str(value["path"]).rpartition("/")[2]
-                yield last, value["after"]
-                yield from _leaves(value["after"])
-                continue
             for key, item in value.items():
                 yield str(key), item
                 yield from _leaves(item)
@@ -265,8 +260,16 @@ def _leaves(*values: Any) -> Iterator[tuple[str, Any]]:
             yield from _leaves(*value)
 
 
-def _images(*values: Any) -> Iterator[str]:
-    for key, value in _leaves(*values):
+def _new(entry_object: Any, fields: Any) -> Iterator[tuple[str, Any]]:
+    """Every (key, value) that a change writes."""
+    yield from _leaves(entry_object)
+    for change in fields or ():
+        yield change["path"].rpartition("/")[2], change["after"]
+        yield from _leaves(change["after"])
+
+
+def _images(entry_object: Any, fields: Any) -> Iterator[str]:
+    for key, value in _new(entry_object, fields):
         if key == "image" and isinstance(value, str) and "@sha256:" not in value:
             yield value
 
@@ -276,6 +279,8 @@ def _powers(entry_object: Any, fields: Any) -> Iterator[str]:
         path = change["path"].split("/")
         if change["op"] == "remove":
             continue
+        if path[-1] == "serviceAccountName":
+            yield f"gets the permissions of the service account {change['after']}"
         # A change inside one of them names only its last part.
         if "hostPath" in path[:-1]:
             yield "reads or writes files of its node (hostPath)"
@@ -284,11 +289,17 @@ def _powers(entry_object: Any, fields: Any) -> Iterator[str]:
             "add",
         ]:
             yield from _capabilities(change["after"])
-    for key, value in _leaves(entry_object, fields):
+    for key, value in _new(entry_object, fields):
         if key == "privileged" and value is True:
             yield "runs a privileged container, which controls its node"
         elif key == "hostPath" and value:
             yield "reads or writes files of its node (hostPath)"
+        elif key == "hostProcess" and value is True:
+            yield "runs as a process of its Windows node"
+        elif key == "allowPrivilegeEscalation" and value is True:
+            yield "may gain more privileges than it starts with"
+        elif key == "procMount" and value == "Unmasked":
+            yield "sees all of its node's /proc"
         elif key == "capabilities" and isinstance(value, Mapping):
             yield from _capabilities(value.get("add"))
         elif key in {"hostNetwork", "hostPID", "hostIPC"} and value is True:
