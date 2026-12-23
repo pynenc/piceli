@@ -287,8 +287,6 @@ def job_run(
     """Inside the build Job: build and push; print the receipt line."""
     import sys
 
-    import click
-
     from piceli.artifacts.build_spec import BuildSpecError
     from piceli.artifacts.cache_budget import in_use
     from piceli.artifacts.cluster_build import encode_receipt
@@ -298,8 +296,8 @@ def job_run(
 
     budget = _cache_budget(cache)
     # 0.121.0: other builds of a docker build host share the blobs; none
-    # evicts them until this command ends.
-    click.get_current_context().with_resource(in_use(cache, [cache / "blobs"]))
+    # evicts them while this one runs.
+    blobs = [cache / "blobs"]
     if sources is not None and image:
         from piceli.infra.builders import job_run_spec
 
@@ -311,21 +309,22 @@ def job_run(
         if len(spec or []) != 1 or not all(isinstance(i, dict) for i in wanted):
             reject("cluster-build-invalid", "name one --spec SOURCE/PATH and --image")
         try:
-            receipt = job_run_spec(
-                sources=sources,
-                spec=(spec or [""])[0],
-                images=wanted,
-                platforms=tuple(platform or ("linux/amd64",)),
-                cache=cache,
-                out=out,
-                registry_url=registry_url,
-                node_registry=node_registry,
-                facts=declared,
-                say=say,
-                archives_only=archives_only,
-                parallel=parallel,
-                early_platforms=early_platforms,
-            )
+            with in_use(cache, blobs):
+                receipt = job_run_spec(
+                    sources=sources,
+                    spec=(spec or [""])[0],
+                    images=wanted,
+                    platforms=tuple(platform or ("linux/amd64",)),
+                    cache=cache,
+                    out=out,
+                    registry_url=registry_url,
+                    node_registry=node_registry,
+                    facts=declared,
+                    say=say,
+                    archives_only=archives_only,
+                    parallel=parallel,
+                    early_platforms=early_platforms,
+                )
         except BuildSpecError as error:
             _say_tail(error)
             with _failed_receipt(error):
@@ -347,17 +346,18 @@ def job_run(
         if not items or not all(isinstance(item, dict) for item in items):
             reject("cluster-build-invalid", "name at least one --component")
         try:
-            receipt = job_run_components(
-                sources=sources,
-                items=items,
-                platforms=tuple(platform or ("linux/amd64",)),
-                cache=cache,
-                out=out,
-                registry_url=registry_url,
-                node_registry=node_registry,
-                say=say,
-                archives_only=archives_only,
-            )
+            with in_use(cache, blobs):
+                receipt = job_run_components(
+                    sources=sources,
+                    items=items,
+                    platforms=tuple(platform or ("linux/amd64",)),
+                    cache=cache,
+                    out=out,
+                    registry_url=registry_url,
+                    node_registry=node_registry,
+                    say=say,
+                    archives_only=archives_only,
+                )
         except BuildSpecError as error:
             _say_tail(error)
             reject(error.code, str(error))
@@ -378,18 +378,19 @@ def job_run(
     except (ValueError, NodeFactsError, AttributeError):
         reject("node-facts-unavailable", "PICELI_BUILD_FACTS is missing or invalid")
     try:
-        receipt = run(
-            source=source,
-            specs=spec,
-            cache=cache,
-            out=out,
-            registry_url=registry_url,
-            node_registry=node_registry,
-            facts=facts,
-            commit=commit,
-            timeout_seconds=timeout,
-            say=say,
-        )
+        with in_use(cache, blobs):
+            receipt = run(
+                source=source,
+                specs=spec,
+                cache=cache,
+                out=out,
+                registry_url=registry_url,
+                node_registry=node_registry,
+                facts=facts,
+                commit=commit,
+                timeout_seconds=timeout,
+                say=say,
+            )
     except BuildSpecError as error:
         _say_tail(error)
         reject(error.code, str(error))

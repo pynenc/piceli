@@ -310,6 +310,46 @@ def test_a_docker_build_host_passes_its_limits_to_every_build() -> None:
     assert size not in calls[0] and size in calls[1]
 
 
+@pytest.mark.parametrize("path", ["spec", "components", "source"])
+def test_job_run_holds_the_blobs_while_it_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Through the command itself, for each of its three kinds of build."""
+    from typer.testing import CliRunner
+
+    from piceli.artifacts.node_facts import NodeFacts
+    from piceli.k8s.cli import app
+
+    cache = tmp_path / "cache"
+    (cache / "blobs").mkdir(parents=True)
+    (cache / "blobs" / "data").write_bytes(b"x" * 8192)
+    seen: list[dict[str, Any]] = []
+
+    def build(**_options: Any) -> dict[str, Any]:
+        seen.append(cache_budget.enforce(cache, 1))
+        return {"built": True}
+
+    monkeypatch.setattr("piceli.infra.builders.job_run_spec", build)
+    monkeypatch.setattr("piceli.infra.builders.job_run_components", build)
+    monkeypatch.setattr("piceli.artifacts.cluster_build.job_run", build)
+    facts = NodeFacts.for_platform("linux/amd64").to_dict()
+    monkeypatch.setenv("PICELI_BUILD_FACTS", json.dumps({"linux/amd64": facts}))
+    sources = ["--sources", str(tmp_path)]
+    options = {
+        "spec": [*sources, "--spec", "shop/build.toml", "--image", "{}"],
+        "components": [*sources, "--component", "{}"],
+        "source": ["--source", str(tmp_path), "--spec", "b.toml", "--commit", "a" * 40],
+    }
+    result = CliRunner().invoke(
+        app,
+        ["build", "job-run", *options[path], "--cache", str(cache),
+         "--out", str(tmp_path / "out"), "--registry-url", "oci://127.0.0.1:1/shop"],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert seen[0]["evicted"] == [] and seen[0]["in_use"] == ["blobs"]
+    assert cache_budget.enforce(cache, 1)["evicted"] == ["blobs"]
+
+
 # ------------------------------------------------------- cache-clear Jobs
 
 
