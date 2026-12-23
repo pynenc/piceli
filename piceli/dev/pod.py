@@ -47,6 +47,7 @@ Importing this module is side-effect free.
 from __future__ import annotations
 
 import collections
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -2683,6 +2684,55 @@ def collect(
     return names
 
 
+def _final_key(entry: Mapping[str, Any], version: str | None) -> str:
+    """The key an output is stored at: with ``key_toolchain`` it is finished
+    here, from ``version`` (the digest of the profile's toolchain probe)."""
+    if (
+        entry.get("key_toolchain")
+        and version is not None
+        and entry.get("reads_digest")
+        and entry.get("command") is not None
+    ):
+        return outputs.key(
+            str(entry.get("name")),
+            str(entry["reads_digest"]),
+            entry["command"],
+            str(entry.get("profile")),
+            entry.get("env") or None,
+            version,
+        )
+    return str(entry.get("key") or "")
+
+
+def announce(
+    entries: list[dict[str, Any]],
+    cache: Path,
+    run: Any,
+    emit: Callable[[str], None],
+    version: str | None = None,
+) -> list[outputs.Making]:
+    """0.124.0: claim the outputs a run will publish, so an image build that
+    needs one waits for this run instead of making it too. A claim that
+    cannot be made is said and never fails the run."""
+    claims: list[outputs.Making] = []
+    for entry in entries:
+        if entry.get("refused") is not None:
+            continue
+        name = str(entry.get("name"))
+        try:
+            claims.append(
+                outputs.announce(
+                    cache / outputs.OUTPUTS, name, _final_key(entry, version), run
+                )
+            )
+        except (OSError, ValueError) as error:
+            emit(
+                f"[piceli-dev] image builds will not wait for {name} "
+                f"({type(error).__name__})"
+            )
+    return claims
+
+
 def publish(
     entries: list[dict[str, Any]],
     passed: bool,
@@ -2703,22 +2753,12 @@ def publish(
     the one without it and the log says so."""
     done: list[dict[str, Any]] = []
     for entry in entries:
-        name, key = str(entry.get("name")), str(entry.get("key") or "")
-        if entry.get("key_toolchain"):
-            if version is None:
-                emit(
-                    f"[piceli-dev] toolchain version not read ({name}); the key is "
-                    "made without it: put the version in the command"
-                )
-            elif entry.get("reads_digest") and entry.get("command") is not None:
-                key = outputs.key(
-                    name,
-                    str(entry["reads_digest"]),
-                    entry["command"],
-                    str(entry.get("profile")),
-                    entry.get("env") or None,
-                    version,
-                )
+        name, key = str(entry.get("name")), _final_key(entry, version)
+        if entry.get("key_toolchain") and version is None:
+            emit(
+                f"[piceli-dev] toolchain version not read ({name}); the key is "
+                "made without it: put the version in the command"
+            )
         path = str(entry.get("path") or "")
         why = entry.get("refused")
         if why is None and not passed:
@@ -2939,6 +2979,15 @@ def main(
     tree = work / "tree"
     collected = False
     version: str | None = None  # 0.105.0: the toolchain's identity in a key
+    # 0.124.0: claimed as early as the key is known: at once, or after the
+    # toolchain probe when its version is in the key.
+    publishes = list(spec.get("publish") or ())
+    claims = announce(
+        [entry for entry in publishes if not entry.get("key_toolchain")],
+        cache,
+        spec.get("run"),
+        emit,
+    )
     for scratch in ("home", "tmp"):
         (work / scratch).mkdir(parents=True, exist_ok=True)
     try:
@@ -2991,6 +3040,13 @@ def main(
         )
         if probed is not None and probed.strip():
             version = outputs.toolchain_digest(probed)  # 0.105.0: for the keys
+        claims += announce(
+            [entry for entry in publishes if entry.get("key_toolchain")],
+            cache,
+            spec.get("run"),
+            emit,
+            version,
+        )
         timeline.phase("lineage")
         limit = int(spec.get("cache_max_bytes") or 1 << 62)
         share = float(spec.get("cache_free_share") or 0)
@@ -3613,6 +3669,9 @@ def main(
                 )
             except Exception as error:  # a report, never the run's outcome
                 emit(f"[piceli-dev] published nothing: {type(error).__name__}")
+        for claim in claims:  # 0.124.0: stored, or never will be
+            with contextlib.suppress(OSError):
+                claim.close()
         dropped = None
         if lineage is not None:
             try:

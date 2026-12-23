@@ -365,6 +365,11 @@ piceli dev run --host builder-1 --profile wasm \
   tracked file. The result lists each one in `publish` (`name`, `key`,
   `reads_digest`, `refused`) and `published` (`state` `published` or
   `skipped`, `reason`).
+- (0.124.0) While the run is making its output, a host build on the same
+  host that needs the same key waits for the run instead of building it too
+  ({ref}`one build per key <host-builds-reuse-wait>`). The run says so with a small locked file
+  next to the stored outputs. The operating system ends the lock with the
+  run, however the run ends.
 - The newest 3 keys of a name stay. The cache's budget evicts outputs with
   the lineages, oldest first; the trim lists them as
   `outputs/<name>/<key>`.

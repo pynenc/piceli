@@ -2042,6 +2042,9 @@ class CompositionController:
         record = self._envs().get(str(entry.get("early_owner")))
         if record is not None and record.get("reason") == WAITING:
             record["next_attempt_at"] = self.clock()
+            # 0.124.0: what it waited for was this platform's build.
+            now = _iso(self.clock())
+            self._keep_host_times(record, entry, now, str(body.get("host")))
 
     def _completing(self) -> None:
         """0.114.0: environments that applied a build early while its other
@@ -2101,16 +2104,41 @@ class CompositionController:
     def _host_build_times(
         self, asked: Mapping[str, Any], receipt: Mapping[str, Any], host: str
     ) -> None:
-        """0.28.0: a host build's times on the record that asked for it
-        (asked, claimed, built, delivered), for its cycle (piceli.cycle)."""
-        record = self._envs().get(str(asked.get("owner")))
-        if record is None:
-            return
+        """0.28.0: a host build's times (asked, claimed, built, delivered) on
+        the environments that wait for it, for their cycles (piceli.cycle).
+        0.124.0: on each of them, not only the last that asked, counted from
+        when it began to wait; one that applied the build early already has
+        its times (:meth:`_platform_built`)."""
+        owner = str(asked.get("owner"))
+        for name in sorted({owner, *map(str, asked.get("waiters") or ())}):
+            record = self._envs().get(name)
+            if record is None or str(asked.get("id")) in _completing_builds(record):
+                continue
+            if name != owner and record.get("reason") != WAITING:
+                continue  # it moved on
+            self._keep_host_times(record, asked, receipt.get("finished_at"), host)
+
+    def _keep_host_times(
+        self,
+        record: dict[str, Any],
+        asked: Mapping[str, Any],
+        built_at: Any,
+        host: str,
+    ) -> None:
+        """One environment's ``host_build``: a build that another one asked
+        for earlier counts for it only from when it began to wait."""
+        from piceli.cycle.record import epoch
+
+        def since_it_waits(at: Any) -> Any:
+            waits, then = epoch(record.get("waiting_since")), epoch(at)
+            late = waits is not None and then is not None and then < waits
+            return record["waiting_since"] if late else at
+
         record["host_build"] = {
             "host": host[:64],
-            "requested_at": asked.get("requested_at"),
-            "claimed_at": (asked.get("claimed") or {}).get("at"),
-            "built_at": receipt.get("finished_at"),
+            "requested_at": since_it_waits(asked.get("requested_at")),
+            "claimed_at": since_it_waits((asked.get("claimed") or {}).get("at")),
+            "built_at": since_it_waits(built_at),
             "delivered_at": _iso(self.clock()),
         }
 

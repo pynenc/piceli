@@ -1965,6 +1965,12 @@ def _commands_line(steps: Any) -> str:
         return ""
     reuse = [
         f"{step['reuse'].get('outcome')} {step['reuse'].get('name')}"
+        + (
+            f" after waiting {step['reuse']['waited_seconds']:.0f}s for run "
+            f"{step['reuse'].get('waited_for')}"
+            if isinstance(step["reuse"].get("waited_seconds"), int | float)
+            else ""
+        )
         for step in ran
         if isinstance(step.get("reuse"), dict)
     ]

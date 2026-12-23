@@ -5,6 +5,10 @@ its staged context matches, instead of running its command."""
 from __future__ import annotations
 
 import hashlib
+import os
+import subprocess
+import sys
+import threading
 import time
 import tomllib
 from collections.abc import Iterator
@@ -13,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from piceli.artifacts import host_execution
 from piceli.artifacts.build_spec import BuildSpecError
 from piceli.artifacts.host_build import HostBuildGrant, HostBuildSpec
 from piceli.dev import outputs
@@ -372,3 +377,174 @@ def test_a_reused_directory_replaces_the_target_whole(
     assert step["reuse"]["outcome"] == "reused"
     assert (old / "app.wasm").read_text() == "from the dev run\n"
     assert not (old / "from-an-earlier-build.txt").exists()
+
+
+# ------------------------------------------------ 0.124.0: one build per key
+
+
+@pytest.fixture
+def dev_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The outputs of a development cache, looked at often."""
+    root = tmp_path / "dev-cache" / "outputs"
+    monkeypatch.setenv(outputs.OUTPUTS_ENV, str(root))
+    monkeypatch.setattr(host_execution, "REUSE_POLL_SECONDS", 0.01)
+    return root
+
+
+def _when_waiting(
+    monkeypatch: pytest.MonkeyPatch, spec: HostBuildSpec, out: Path, then: Any
+) -> tuple[dict[str, Any], Recorder, list[str]]:
+    """Build; ``then()`` runs once, when the log says that the step waits."""
+    runner, said, done = Recorder(), list[str](), list[bool]()
+
+    def progress(line: str) -> None:
+        said.append(line)
+        if ": waiting for run" in line and not done:
+            done.append(True)
+            then()
+
+    grant = HostBuildGrant(spec.plan().plan_hash, time.time() + 600)
+    receipt = spec.run(grant, out, runner=runner, progress=progress).to_dict()
+    assert done, said
+    return receipt, runner, said
+
+
+def _shared(receipt: dict[str, Any]) -> dict[str, Any]:
+    return next(item for item in receipt["steps"] if item["kind"] == "shared-1")
+
+
+def test_a_step_waits_for_the_run_that_makes_its_output(
+    project: Path, tmp_path: Path, dev_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored = tmp_path / "published"
+    stored.mkdir()
+    (stored / "app.wasm").write_text("from the dev run\n")
+    claim = outputs.announce(dev_cache, "site", _key(), "run-7")
+
+    def finish() -> None:
+        outputs.store(dev_cache, "site", _key(), stored, {"run": "run-7"})
+        claim.close()
+
+    cache = tmp_path / "cache"
+    receipt, runner, said = _when_waiting(
+        monkeypatch, _spec(project, cache), tmp_path / "out", finish
+    )
+    assert not any("/runs" in argv[-1] for argv in runner.argv)  # never built
+    site = cache / "target" / "shared" / "site" / "app.wasm"
+    assert site.read_text() == "from the dev run\n"
+    reuse = _shared(receipt)["reuse"]
+    assert reuse["outcome"] == "reused" and reuse["waited_for"] == "run-7"
+    assert reuse["waited_seconds"] >= 0
+    (start,) = [line for line in said if "waiting for run" in line]
+    assert "waiting for run run-7, which is making site" in start
+    assert any(
+        "reused site" in line and "after waiting" in line and "run-7" in line
+        for line in said
+    )
+
+
+def test_the_step_builds_when_the_run_ends_without_the_output(
+    project: Path, tmp_path: Path, dev_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claim = outputs.announce(dev_cache, "site", _key(), "run-7")
+    receipt, runner, said = _when_waiting(
+        monkeypatch, _spec(project, tmp_path / "cache"), tmp_path / "out", claim.close
+    )
+    assert sum("/runs" in argv[-1] for argv in runner.argv) == 1
+    reuse = _shared(receipt)["reuse"]
+    assert reuse["outcome"] == "built" and reuse["waited_for"] == "run-7"
+    assert any("built site (no stored output" in line for line in said)
+
+
+def test_the_step_builds_when_the_run_is_killed(
+    project: Path, tmp_path: Path, dev_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The claim's file stays, its lock does not: nobody waits for the dead."""
+    code = (
+        "import sys, time; from pathlib import Path\n"
+        "from piceli.dev import outputs\n"
+        "claim = outputs.announce(Path(sys.argv[1]), 'site', sys.argv[2], 'run-7')\n"
+        "print('ready', flush=True); time.sleep(120)\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", code, str(dev_cache), _key()],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline() == "ready\n"
+        assert outputs.making(dev_cache, "site", _key()) == "run-7"
+        receipt, runner, _ = _when_waiting(
+            monkeypatch,
+            _spec(project, tmp_path / "cache"),
+            tmp_path / "out",
+            process.kill,
+        )
+    finally:
+        process.kill()
+        process.communicate()
+    assert _shared(receipt)["reuse"]["outcome"] == "built"
+    assert sum("/runs" in argv[-1] for argv in runner.argv) == 1
+    (left,) = (dev_cache / "site").glob(".*.making-*")
+    # Swept with the other leftovers; a live claim as old stays.
+    live = outputs.announce(dev_cache, "site", _key(), "run-8")
+    for path in (left, live.path):
+        os.utime(path, (1, 1))
+    outputs.prune(dev_cache / "site")
+    assert [*(dev_cache / "site").glob(".*")] == [live.path]
+    live.close()
+
+
+def test_the_wait_has_an_end(
+    project: Path, tmp_path: Path, dev_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Half of the time the build has left; and it says that it still waits."""
+    monkeypatch.setattr(host_execution, "REUSE_SAY_SECONDS", 0.2)
+    claim = outputs.announce(dev_cache, "site", _key(), "run-7")
+    spec, said = _spec(project, tmp_path / "cache"), list[str]()
+    monkeypatch.setattr(
+        host_execution.HostExecution, "_reuse_wait_limit", lambda _self: 1.0
+    )
+    grant = HostBuildGrant(spec.plan().plan_hash, time.time() + 600)
+    receipt = spec.run(
+        grant, tmp_path / "out", runner=Recorder(), progress=said.append
+    ).to_dict()
+    claim.close()
+    reuse = _shared(receipt)["reuse"]
+    assert reuse["outcome"] == "built" and reuse["waited_seconds"] >= 1
+    assert any("still waiting for run run-7" in line for line in said)
+
+
+def test_a_cancelled_build_stops_waiting(
+    project: Path, tmp_path: Path, dev_cache: Path
+) -> None:
+    claim = outputs.announce(dev_cache, "site", _key(), "run-7")
+    spec, cancel = _spec(project, tmp_path / "cache"), threading.Event()
+
+    def progress(line: str) -> None:
+        if ": waiting for run" in line:
+            cancel.set()
+
+    grant = HostBuildGrant(spec.plan().plan_hash, time.time() + 600)
+    runner = Recorder()
+    with pytest.raises(BuildSpecError) as error:
+        spec.run(
+            grant, tmp_path / "out", runner=runner, progress=progress, cancel=cancel
+        )
+    claim.close()
+    assert error.value.code == "cancelled" and runner.argv == []
+
+
+def test_a_claim_is_for_its_own_key_and_odd_files_are_ignored(tmp_path: Path) -> None:
+    root = tmp_path / "outputs"
+    assert outputs.making(root, "site", _key()) is None
+    claim = outputs.announce(root, "site", _key(), "bad\nrun")
+    assert outputs.making(root, "site", _key()) == "unknown"  # never in a log
+    assert outputs.making(root, "site", _key("v2\n")) is None
+    assert outputs.making(root, "../site", _key()) is None
+    claim.close()
+    claim.close()  # twice is fine
+    (root / "site" / f".{_key()}.making-link").symlink_to(tmp_path / "none")
+    os.mkfifo(root / "site" / f".{_key()}.making-fifo")  # never blocks
+    assert outputs.making(root, "site", _key()) is None

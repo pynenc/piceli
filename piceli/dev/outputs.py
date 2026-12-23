@@ -33,6 +33,12 @@ builder reads them as another user); the newest :data:`KEEP` keys of a name
 stay. The development cache's budget evicts them with the lineages, oldest
 first (:func:`units`).
 
+0.124.0: while a run is making an output, it holds a lock on a small file
+next to the entries, ``.<key>.making-*`` (:func:`announce`). A host build
+step that wants that key waits for it (:func:`making`) instead of making the
+same output twice. The lock is the kernel's: it ends with the run's process,
+however that ends, so nobody waits for a run that is gone.
+
 Standard library only: the run's wrapper bundles it as ``piceli_dev_outputs``
 (:func:`piceli.dev.jobs.wrapper_source`), and the builder image's ``piceli
 build job-run`` imports it.
@@ -42,6 +48,7 @@ Importing this module is side-effect free.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -66,6 +73,8 @@ _PART = re.compile(r"[A-Za-z0-9._+@-]+")
 _KEY = re.compile(r"[0-9a-f]{64}")
 #: 0.105.0: a source or context name in ``SOURCE:PATH``.
 _SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+#: 0.124.0: what a run id may look like where a build's log names it.
+_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 #: A partial or replaced entry older than this is a crashed store's leftover.
 STALE_SECONDS = 3600.0
 
@@ -401,12 +410,116 @@ def store(
     return written
 
 
+class Making:
+    """0.124.0: a run's claim that it is making an output: a locked file
+    until :meth:`close` or the end of the process."""
+
+    def __init__(self, path: Path, descriptor: int) -> None:
+        self.path = path
+        self._descriptor: int | None = descriptor
+
+    def close(self) -> None:
+        """Remove the file and give up its lock."""
+        if self._descriptor is None:
+            return
+        self.path.unlink(missing_ok=True)
+        os.close(self._descriptor)
+        self._descriptor = None
+
+
+def announce(root: Path, name: str, output_key: str, run: Any) -> Making:
+    """Say that ``run`` is making ``name`` at ``output_key`` under ``root``
+    (a cache's ``outputs``). The file is locked before it gets its name, so
+    a reader never sees it without its lock.
+
+    :raises ValueError: an invalid name or key.
+    :raises OSError: the file could not be written or locked.
+    """
+    import fcntl
+
+    check_name(name)
+    if not _KEY.fullmatch(output_key):
+        raise ValueError("an output key is 64 hex digits")
+    base = root / name
+    base.mkdir(parents=True, exist_ok=True)
+    for directory in (root, base):
+        with contextlib.suppress(OSError):
+            os.chmod(directory, 0o755)
+    mark = f"{os.getpid()}-{os.urandom(3).hex()}"
+    fresh = base / f".{output_key}.claim-{mark}"
+    path = base / f".{output_key}.making-{mark}"
+    descriptor = os.open(fresh, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.fchmod(descriptor, 0o644)  # the builder is another user
+        os.write(descriptor, json.dumps({"run": str(run)}).encode())
+        os.rename(fresh, path)
+    except BaseException:
+        fresh.unlink(missing_ok=True)
+        os.close(descriptor)
+        raise
+    return Making(path, descriptor)
+
+
+def _locked(path: Path) -> bytes | None:
+    """The start of ``path`` while another process holds its lock, else
+    ``None``. Reading is enough for the test: the builder has the cache
+    read-only."""
+    import fcntl
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return os.read(descriptor, 4096)
+        return None
+    except OSError:  # a filesystem without locks: nobody to wait for
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def making(root: Path, name: str, output_key: str) -> str | None:
+    """0.124.0: the live run that is making ``name`` at ``output_key`` under
+    ``root`` (``"unknown"`` when its file does not say), else ``None``."""
+    if not NAME.fullmatch(name) or not _KEY.fullmatch(output_key):
+        return None
+    try:
+        found = sorted((root / name).glob(f".{output_key}.making-*"))
+    except OSError:
+        return None
+    for path in found:
+        raw = _locked(path)
+        if raw is None:
+            continue
+        try:
+            run = json.loads(raw).get("run")
+        except (ValueError, AttributeError):
+            run = None
+        return run if isinstance(run, str) and _RUN.fullmatch(run) else "unknown"
+    return None
+
+
 def prune(base: Path, keep: int = KEEP, *, now: float | None = None) -> list[str]:
     """Remove all but the newest ``keep`` keys under ``base`` (one name),
     and a crashed store's leftovers; the keys removed."""
     now = time.time() if now is None else now
     entries: list[Path] = []
     for item in base.iterdir() if base.is_dir() else ():
+        if item.name.startswith(".") and (
+            ".making-" in item.name or ".claim-" in item.name
+        ):  # 0.124.0: what a killed run left; a live one holds its lock
+            with contextlib.suppress(OSError):
+                old = now - item.lstat().st_mtime > STALE_SECONDS
+                if old and _locked(item) is None:
+                    item.unlink()
+            continue
         if not item.is_dir() or item.is_symlink():
             continue
         if item.name.startswith("."):

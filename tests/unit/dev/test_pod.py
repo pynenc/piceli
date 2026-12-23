@@ -833,7 +833,60 @@ def test_a_failed_or_refused_run_publishes_nothing(tmp_path: Path) -> None:
         "untracked files",
         "none does not exist after the run",
     ]
-    assert not (tmp_path / "cache" / "outputs" / "site").exists()
+    # No output, and nothing of the claims either.
+    assert list((tmp_path / "cache" / "outputs" / "site").iterdir()) == []
+
+
+def test_a_run_holds_a_claim_on_what_it_makes_until_it_is_stored(
+    tmp_path: Path,
+) -> None:
+    """0.124.0: an image build sees the claim (and may wait) while the command
+    runs, with the final key; it is gone when the run ends, passed or not."""
+    from piceli.dev import outputs
+
+    data = _archive({"app/a.txt": "x"})
+    root = tmp_path / "cache" / "outputs"
+    version = outputs.toolchain_digest(b"rustc 1.91.0\n")
+    argv = ["sh", "-c", "build"]
+    pinned = outputs.key("bin", "b" * 64, argv, "wasm", None, version)
+    seen: list[list[str | None]] = []
+
+    def run(work: str, command: str) -> dict[str, Any]:
+        spec = _spec(
+            data,
+            ["sh", "-c", command],
+            toolchain_probe=["sh", "-c", "echo rustc 1.91.0"],
+            publish=[
+                _publish(),
+                _publish("bin", key_toolchain=True),
+                _publish("no", refused="untracked files"),
+            ],
+        )
+
+        def emit(line: str) -> None:
+            if line == "in the command":
+                seen.append(
+                    [
+                        outputs.making(root, "site", "a" * 64),
+                        outputs.making(root, "bin", pinned),
+                        outputs.making(root, "no", "a" * 64),
+                    ]
+                )
+
+        place = tmp_path / work
+        (place / "upload").mkdir(parents=True)
+        (place / "upload" / "tree.tar.gz").write_bytes(data)
+        (place / "upload" / "ready").touch()
+        return pod.main(spec, place, root.parent, emit=emit)
+
+    passed = run("w1", "echo in the command && mkdir -p dist && echo a > dist/a")
+    assert passed["state"] == "passed"
+    assert run("w2", "echo in the command && exit 1")["state"] == "failed"
+    assert seen == [["r1", "r1", None]] * 2
+    assert outputs.making(root, "site", "a" * 64) is None
+    assert outputs.making(root, "bin", pinned) is None
+    assert outputs.lookup(root, "bin", pinned) is not None
+    assert not list(root.glob("*/.*"))
 
 
 def test_the_budget_evicts_stored_outputs_oldest_first(tmp_path: Path) -> None:

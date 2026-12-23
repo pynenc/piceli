@@ -318,10 +318,13 @@ def host_steps(value: Any) -> list[dict[str, Any]]:
 
 _REUSE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 _REUSE_KEY = re.compile(r"[0-9a-f]{64}")
+_REUSE_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
-def _step_reuse(value: Any) -> dict[str, str] | None:
+def _step_reuse(value: Any) -> dict[str, Any] | None:
     """0.103.0: a step's valid ``reuse`` (``None``: none, or invalid)."""
+    import math
+
     if not isinstance(value, Mapping):
         return None
     name, key, outcome = value.get("name"), value.get("key"), value.get("outcome")
@@ -332,7 +335,20 @@ def _step_reuse(value: Any) -> dict[str, str] | None:
         and _REUSE_KEY.fullmatch(key)
         and outcome in ("reused", "built")
     ):
-        return {"name": name, "key": key, "outcome": str(outcome)}
+        found: dict[str, Any] = {"name": name, "key": key, "outcome": str(outcome)}
+        # 0.124.0: the run the step waited for, and how long.
+        run, seconds = value.get("waited_for"), value.get("waited_seconds")
+        if (
+            isinstance(run, str)
+            and _REUSE_RUN.fullmatch(run)
+            and isinstance(seconds, int | float)
+            and not isinstance(seconds, bool)
+            and math.isfinite(seconds)
+            and 0 <= seconds <= _MAX_STEP_SECONDS
+        ):
+            found["waited_for"] = run
+            found["waited_seconds"] = round(float(seconds), 3)
+        return found
     return None
 
 
@@ -1047,6 +1063,9 @@ class HostBuilds:
         entry["asked_epoch"] = now
         if owner is not None:
             entry["owner"] = owner
+            # 0.124.0: every environment that waits for it (its cycle times).
+            waiters = [item for item in entry.get("waiters") or () if item != owner]
+            entry["waiters"] = [*waiters, owner][-16:]
         if (
             early_platform is not None
             and owner is not None
@@ -1606,7 +1625,14 @@ def public(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
         item = {
             key: value
             for key, value in entry.items()
-            if key not in {"requested_epoch", "asked_epoch", "failed", "handed_epoch"}
+            if key
+            not in {
+                "requested_epoch",
+                "asked_epoch",
+                "failed",
+                "handed_epoch",
+                "waiters",
+            }
         } | {"claimed": {k: v for k, v in claimed.items() if k != "epoch"} or None}
         if entry.get("claimed") and not claimed:
             # 0.27.1: a dead host's claim, shown (any host may claim it).
