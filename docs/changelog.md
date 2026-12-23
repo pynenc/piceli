@@ -22,6 +22,8 @@ For detailed information on each version, please visit the [Piceli GitHub Releas
   plan removes.
 - **`piceli apply` with an older input and `--update-secret` works**, as the guide says for
   bringing old values back. It was refused.
+- **A plan with `--adopt` names every field that the takeover removes**, in every command.
+  Before, it only said that undeclared fields would go.
 - `piceli apply` refuses objects named like Piceli's own records (`manifests-reserved`).
 
 ## Version 0.122.0
