@@ -89,4 +89,6 @@ page can explain:
 
 A new command also needs an entry in `COMMANDS` in `piceli/cli_contract.py`,
 and new error codes an entry in `piceli/errors.py`; list new safe or
-approval-required commands in {doc}`../agents` and `llms.txt`.
+approval-required commands of the core in {doc}`../agents` and `llms.txt`,
+and those of the extras in {doc}`../agents_extras`. A test keeps the core pages
+under 10,000 tokens.

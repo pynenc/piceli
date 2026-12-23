@@ -887,6 +887,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`ui-sync-unavailable`](#error-ui-sync-unavailable) | cluster-ui | yes |
 | [`uid-version-precondition-failed`](#error-uid-version-precondition-failed) | execution | no |
 | [`undiscovered-api`](#error-undiscovered-api) | kubernetes | no |
+| [`unknown-command`](#error-unknown-command) | cli | no |
 | [`unknown-error-code`](#error-unknown-error-code) | cli | no |
 | [`unknown-execution`](#error-unknown-execution) | release | no |
 | [`unknown-forward`](#error-unknown-forward) | observe | no |
@@ -940,6 +941,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Invalid or unavailable artifact input.** An `artifacts` command could not read or validate one of its inputs (a plan, layout, spec or source file). The detail is withheld because it could contain private paths.
 
 - **Fix:** Check that every path passed to the command exists, is readable and holds the documented format; run the matching `preview` command first.
+- **Retry-safe:** no
+
+(error-unknown-command)=
+### `unknown-command`
+
+**Unknown command.** `piceli help-json COMMAND` was given a name that is not a command or a group of commands.
+
+- **Fix:** Run `piceli --help` for the names, then `piceli help-json NAME`.
 - **Retry-safe:** no
 
 (error-unknown-error-code)=

@@ -2,7 +2,7 @@
 
 # Command reference
 
-Every `piceli` command with its options and its contract: what it reads and writes, whether it contacts a cluster, whether it needs approval and whether it is safe to retry. The same data is available as JSON from `piceli help-json` (or `piceli --help-json`).
+Every `piceli` command with its options and its contract: what it reads and writes, whether it contacts a cluster, whether it needs approval and whether it is safe to retry. The same data is available as JSON: `piceli help-json COMMAND` for one command or group, `piceli help-json` for all of them.
 
 ## Conventions
 
@@ -19,12 +19,46 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | `3` | approval required; nothing was executed |
 | `75` | builder serve: the controller runs another Piceli version; install it and start again (nothing was claimed) |
 
-## Commands
+## Core commands
 
 | Command | Summary | Cluster | Approval |
 | --- | --- | --- | --- |
 | [`piceli access`](#cli-access) | Forward the app's declared ports to 127.0.0.1 and keep them healthy. | reads | no |
 | [`piceli access stop`](#cli-access-stop) | Stop Piceli's stale forwards and servers for the app; never another process. | none | no |
+| [`piceli codegen crd`](#cli-codegen-crd) | Generate pydantic models for one CRD version, from a file or a cluster. | reads | no |
+| [`piceli deploy`](#cli-deploy) | Deploy a pipeline: inputs → build → deliver → plan → apply → checks. | writes | yes |
+| [`piceli explain`](#cli-explain) | Explain an error code: cause, fix and whether a retry can succeed. | none | no |
+| [`piceli help-json`](#cli-help-json) | Print the CLI tree (commands, options, contracts) as JSON, or only COMMAND. | none | no |
+| [`piceli import live`](#cli-import-live) | Generate a typed module from the objects of a live namespace (read-only). | reads | no |
+| [`piceli import yaml`](#cli-import-yaml) | Generate a typed module from a directory of manifests (no cluster). | none | no |
+| [`piceli login`](#cli-login) | Store a credential profile outside the repository (mode 0600). | none | no |
+| [`piceli logout`](#cli-logout) | Delete a stored profile (never the kubeconfig file it points at). | none | no |
+| [`piceli profiles`](#cli-profiles) | List the stored credential profiles (references only, never secrets). | none | no |
+| [`piceli release apply`](#cli-release-apply) | Execute an approved plan (``--approve HASH``), or plan and confirm. | writes | yes |
+| [`piceli release check`](#cli-release-check) | Run the spec's [[checks]] now against a release; changes nothing. | reads | no |
+| [`piceli release diff`](#cli-release-diff) | Show what `plan` would change, field by field (read-only, nothing stored). | reads | no |
+| [`piceli release orphans`](#cli-release-orphans) | List the objects that carry the app's ownership labels but no current release owns. | writes | yes |
+| [`piceli release plan`](#cli-release-plan) | Capture live discovery and persist an approvable plan (prints its hash). | reads | no |
+| [`piceli release preview`](#cli-release-preview) | Alias of `plan`. | reads | no |
+| [`piceli release resume`](#cli-release-resume) | Resume an interrupted apply of a created release (same grant and ids). | writes | no |
+| [`piceli release retention`](#cli-release-retention) | Retire releases beyond keep_releases, with their secret versions. | none | no |
+| [`piceli release rollback`](#cli-release-rollback) | Re-plan and re-apply an earlier release against current cluster state. | writes | yes |
+| [`piceli release secret show`](#cli-release-secret-show) | Show a secret's metadata, and its value with --reveal (never logged). | none | no |
+| [`piceli release status`](#cli-release-status) | Show catalogued releases, their executions and history (no cluster access). | none | no |
+| [`piceli release stop`](#cli-release-stop) | Cancel the latest execution of a release (exact owner only). | reads | no |
+| [`piceli render`](#cli-render) | Print the manifests of a typed app, composition or pipeline. Never contacts a cluster. | none | no |
+| [`piceli runs`](#cli-runs) | List the deploy runs of a pipeline, newest first, with their state, release, duration and summary files. Read-only (with shared state it reads the local working copy: run `piceli state pull` first). | none | no |
+| [`piceli state export`](#cli-state-export) | Write the release's state to one file (secret material excluded unless asked). | reads | no |
+| [`piceli state import`](#cli-state-import) | Replace the release's state with an export (needs --approve DIGEST). | writes | yes |
+| [`piceli state pull`](#cli-state-pull) | Refresh the local working copy from the shared state (reads the cluster). | reads | no |
+| [`piceli state show`](#cli-state-show) | Show where the state lives, its generation and who holds the release lock. | reads | no |
+| [`piceli status`](#cli-status) | Say whether the app is up and how to reach it. Read-only. | reads | no |
+| [`piceli watch`](#cli-watch) | Follow a deploy run until it settles: every stage change and progress line, then the outcome. Read-only; reads the local run journal (with shared state run `piceli state pull` first), never the cluster. | none | no |
+
+## Extras
+
+| Command | Summary | Cluster | Approval |
+| --- | --- | --- | --- |
 | [`piceli access ui`](#cli-access-ui) | Open the UI that `piceli cluster init` installed: forward it and print its URL. | reads | no |
 | [`piceli artifacts build`](#cli-artifacts-build) | Assemble an OCI image layout from a plan without running code. | none | no |
 | [`piceli artifacts build-spec preview`](#cli-artifacts-build-spec-preview) | Preview a containerized build and its plan hash. | none | no |
@@ -61,9 +95,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli chart render`](#cli-chart-render) | Write the app as a Helm chart directory (Chart.yaml, values, schema, templates). | none | no |
 | [`piceli cluster init`](#cli-cluster-init) | Set the cluster up: node labels, registry and mirrors, controller, UI (plan first; --approve HASH applies). | writes | yes |
 | [`piceli cluster status`](#cli-cluster-status) | Nodes, registry and mirrors, controller, UI and Git Secret of a declared cluster (read-only). | reads | no |
-| [`piceli codegen crd`](#cli-codegen-crd) | Generate pydantic models for one CRD version, from a file or a cluster. | reads | no |
 | [`piceli cycle report`](#cli-cycle-report) | Push to running and checked per target: p50, p90, count, slowest phase and slowest cycle, from the controller's history and local records; with --cluster, the queue wait of its dev runs per build host and priority. | reads | no |
-| [`piceli deploy`](#cli-deploy) | Deploy a pipeline: inputs → build → deliver → plan → apply → checks. | writes | yes |
 | [`piceli dev cache clear`](#cli-dev-cache-clear) | Empty free lineages' cargo targets (a corrupted cache); busy ones are skipped. | writes | no |
 | [`piceli dev cancel`](#cli-dev-cancel) | Cancel a queued or running run (its Job and pod are deleted). | writes | no |
 | [`piceli dev hold`](#cli-dev-hold) | Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding. 0.104.0: also the cluster's builder node, which holds every docker or native host that declares the same machine. | none | no |
@@ -83,7 +115,6 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli env stop`](#cli-env-stop) | Ask the GitOps controller to stop named environment ENV (no replicas, claims kept). | writes | no |
 | [`piceli env up`](#cli-env-up) | Deploy BRANCH into its namespace (created when absent), isolated. | writes | yes |
 | [`piceli envs`](#cli-envs) | List every environment: branch, namespace, commit, deploy state, health, age. | reads | no |
-| [`piceli explain`](#cli-explain) | Explain an error code: cause, fix and whether a retry can succeed. | none | no |
 | [`piceli gitops alarms`](#cli-gitops-alarms) | The controller's alarms: failed or waiting environments, failed Nix releases, a composition that does not import, a new version. With --follow, each new one also as a desktop notification. | reads | no |
 | [`piceli gitops approve`](#cli-gitops-approve) | Approve the pending plan of ENV; the controller applies it on its next poll. | writes | yes |
 | [`piceli gitops build`](#cli-gitops-build) | Ask the controller to build NAME now: a NixRelease plans --ref, an environment rebuilds its images; the same gate, plan and approval apply. | writes | no |
@@ -108,7 +139,6 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops wait`](#cli-gitops-wait) | Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``, ``api-unreachable``) ends it. | reads | no |
 | [`piceli heavy run`](#cli-heavy-run) | Run COMMAND once the lock is free; exit with its exit code. | none | no |
 | [`piceli heavy status`](#cli-heavy-status) | Show who holds the lock and the most recent receipts. | none | no |
-| [`piceli help-json`](#cli-help-json) | Print the whole CLI tree (commands, options, contracts) as JSON. | none | no |
 | [`piceli host module`](#cli-host-module) | Render the NixOS module that installs the host agent (commit it, import it). | none | no |
 | [`piceli host pin`](#cli-host-pin) | Deploy a tag's build (an older one too) and hold it: no newer build until unpin. | none | no |
 | [`piceli host rollback`](#cli-host-rollback) | Switch back to the previous system (in the store) and hold it until unpin. | none | no |
@@ -116,8 +146,6 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli host status`](#cli-host-status) | Read the host agent's status over SSH (current build, last attempt, checks). | none | no |
 | [`piceli host unpin`](#cli-host-unpin) | Drop a pin or rollback hold: the host follows its declared ref again. | none | no |
 | [`piceli host wait`](#cli-host-wait) | Wait until the host runs REV with its checks passed (exit 1: failed or timeout). | none | no |
-| [`piceli import live`](#cli-import-live) | Generate a typed module from the objects of a live namespace (read-only). | reads | no |
-| [`piceli import yaml`](#cli-import-yaml) | Generate a typed module from a directory of manifests (no cluster). | none | no |
 | [`piceli infra apply`](#cli-infra-apply) | Apply the plan whose hash is --approve (without it: plan, exit 3). | none | yes |
 | [`piceli infra destroy`](#cli-infra-destroy) | Destroy what Piceli created for it, with approval of the destroy plan's hash. | none | yes |
 | [`piceli infra install`](#cli-infra-install) | Run the server's install hook (its rendered command, approved by digest). | none | yes |
@@ -127,8 +155,6 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli infra status`](#cli-infra-status) | Servers, addresses, installs, cluster registrations and cost (read-only). | none | no |
 | [`piceli inputs record`](#cli-inputs-record) | Capture each declared source (or the ``--only`` ones) and write a lock. | none | no |
 | [`piceli inputs verify`](#cli-inputs-verify) | Recapture the sources and compare them with the lock (exit 1 on drift). | none | no |
-| [`piceli login`](#cli-login) | Store a credential profile outside the repository (mode 0600). | none | no |
-| [`piceli logout`](#cli-logout) | Delete a stored profile (never the kubeconfig file it points at). | none | no |
 | [`piceli logs`](#cli-logs) | Print one workload's logs in an environment (kubectl, explicit context). | reads | no |
 | [`piceli observe forward-command`](#cli-observe-forward-command) | Print a JSON argv array for one explicit loopback-only port forward. | none | no |
 | [`piceli observe forward-list`](#cli-observe-forward-list) | List a user's saved port-forward preferences without starting a process. | none | no |
@@ -146,29 +172,14 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli operator restore`](#cli-operator-restore) | Safely verify and restore operator state into empty destination. | none | no |
 | [`piceli operator serve`](#cli-operator-serve) | Launch the Piceli Operator dashboard and unified REST API. | reads | no |
 | [`piceli operator status`](#cli-operator-status) | Print classified operator inventory: managed, unmanaged, unknown, and releases. | reads | no |
-| [`piceli profiles`](#cli-profiles) | List the stored credential profiles (references only, never secrets). | none | no |
 | [`piceli promote`](#cli-promote) | Ask the GitOps controller to deploy BRANCH@SHA to main, or to environment ENV; with --from, pin a verified commit in a NixRelease's flake and tag it. | writes | yes |
 | [`piceli publish`](#cli-publish) | Push the rendered manifests as a Flux OCI artifact (needs --approve DIGEST). | none | yes |
 | [`piceli registry forward`](#cli-registry-forward) | Keep a loopback port-forward to the registry open for pushes from here. | reads | no |
 | [`piceli registry install`](#cli-registry-install) | Install the in-cluster registry and its node mirror (plan first; --approve HASH installs). | writes | yes |
 | [`piceli registry status`](#cli-registry-status) | Registry pod, mirror readiness on every node and storage use (read-only). | reads | no |
 | [`piceli registry uninstall`](#cli-registry-uninstall) | Remove the registry and its node mirrors (plan first; --approve HASH removes). | writes | yes |
-| [`piceli release apply`](#cli-release-apply) | Execute an approved plan (``--approve HASH``), or plan and confirm. | writes | yes |
-| [`piceli release check`](#cli-release-check) | Run the spec's [[checks]] now against a release; changes nothing. | reads | no |
-| [`piceli release diff`](#cli-release-diff) | Show what `plan` would change, field by field (read-only, nothing stored). | reads | no |
-| [`piceli release orphans`](#cli-release-orphans) | List the objects that carry the app's ownership labels but no current release owns. | writes | yes |
-| [`piceli release plan`](#cli-release-plan) | Capture live discovery and persist an approvable plan (prints its hash). | reads | no |
-| [`piceli release preview`](#cli-release-preview) | Alias of `plan`. | reads | no |
-| [`piceli release resume`](#cli-release-resume) | Resume an interrupted apply of a created release (same grant and ids). | writes | no |
-| [`piceli release retention`](#cli-release-retention) | Retire releases beyond keep_releases, with their secret versions. | none | no |
-| [`piceli release rollback`](#cli-release-rollback) | Re-plan and re-apply an earlier release against current cluster state. | writes | yes |
-| [`piceli release secret show`](#cli-release-secret-show) | Show a secret's metadata, and its value with --reveal (never logged). | none | no |
-| [`piceli release status`](#cli-release-status) | Show catalogued releases, their executions and history (no cluster access). | none | no |
-| [`piceli release stop`](#cli-release-stop) | Cancel the latest execution of a release (exact owner only). | reads | no |
-| [`piceli render`](#cli-render) | Print the manifests of a typed app, composition or pipeline. Never contacts a cluster. | none | no |
 | [`piceli restore`](#cli-restore) | Put a restore point back into its claims (plan, then --approve HASH). | writes | yes |
 | [`piceli restore-points`](#cli-restore-points) | List a pipeline's restore points, newest first (read-only, offline). | none | no |
-| [`piceli runs`](#cli-runs) | List the deploy runs of a pipeline, newest first, with their state, release, duration and summary files. Read-only (with shared state it reads the local working copy: run `piceli state pull` first). | none | no |
 | [`piceli secrets age`](#cli-secrets-age) | A host's age identity for sops-nix: generate or import it; print its public key. | none | no |
 | [`piceli secrets backup`](#cli-secrets-backup) | Write the whole secret store, encrypted with age, to one file (never printed). | none | no |
 | [`piceli secrets backup-key`](#cli-secrets-backup-key) | Create the offline age key for backups: prints only its age1... recipient. | none | no |
@@ -189,11 +200,6 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli secrets status`](#cli-secrets-status) | Every secret a declaration needs: present or missing, who creates it, the next command. | none | no |
 | [`piceli secrets user-data`](#cli-secrets-user-data) | Store a server's user data (a cloud-config, a script or a bootstrap key). | none | no |
 | [`piceli sign-file`](#cli-sign-file) | Write FILE.sig for each file, as `ssh-keygen -Y sign -n file` would. | none | no |
-| [`piceli state export`](#cli-state-export) | Write the release's state to one file (secret material excluded unless asked). | reads | no |
-| [`piceli state import`](#cli-state-import) | Replace the release's state with an export (needs --approve DIGEST). | writes | yes |
-| [`piceli state pull`](#cli-state-pull) | Refresh the local working copy from the shared state (reads the cluster). | reads | no |
-| [`piceli state show`](#cli-state-show) | Show where the state lives, its generation and who holds the release lock. | reads | no |
-| [`piceli status`](#cli-status) | Say whether the app is up and how to reach it. Read-only. | reads | no |
 | [`piceli support-bundle`](#cli-support-bundle) | Collect a read-only, redacted snapshot of a namespace (no Secrets, no env values). | reads | no |
 | [`piceli targets`](#cli-targets) | Every environment and NixHost: commit or tag, pinned product commit, checks, state. | reads | no |
 | [`piceli train`](#cli-train) | Merge branches onto the base one tested merge at a time; eject failures. | none | yes |
@@ -209,7 +215,6 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli ui forward-serve`](#cli-ui-forward-serve) | Serve the composition UI in its pod, reached only through `piceli access ui`. | writes | no |
 | [`piceli ui restore`](#cli-ui-restore) | Restore UI control state before starting a single new server. | none | no |
 | [`piceli ui serve`](#cli-ui-serve) | Register an existing definition or inventory scope and serve the bundled UI. | writes | yes |
-| [`piceli watch`](#cli-watch) | Follow a deploy run until it settles: every stage change and progress line, then the outcome. Read-only; reads the local run journal (with shared state run `piceli state pull` first), never the cluster. | none | no |
 
 (cli-access)=
 ### `piceli access`
@@ -2598,9 +2603,11 @@ Show who holds the lock and the most recent receipts.
 (cli-help-json)=
 ### `piceli help-json`
 
-Print the whole CLI tree (commands, options, contracts) as JSON.
+Print the CLI tree (commands, options, contracts) as JSON, or only COMMAND.
 
-No options.
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `COMMAND` | text |  |  |
 
 **Contract**
 
@@ -2609,8 +2616,9 @@ No options.
 - **Cluster:** none
 - **Approval required:** no
 - **Safe to retry:** yes
-- **Exit codes:** `0` success
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
+- **Notes:** `piceli help-json deploy` prints only that command, `piceli help-json release` only that group; without a name it prints every command, too much for an agent to read.
 
 (cli-host-module)=
 ### `piceli host module`

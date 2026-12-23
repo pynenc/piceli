@@ -136,6 +136,26 @@ def _contract(contract: Mapping[str, Any] | None) -> list[str]:
     return lines
 
 
+def _commands_table(title: str, leaves: Sequence[Mapping[str, Any]]) -> list[str]:
+    rows = [
+        "",
+        f"## {title}",
+        "",
+        "| Command | Summary | Cluster | Approval |",
+        "| --- | --- | --- | --- |",
+    ]
+    for leaf in leaves:
+        contract = leaf.get("contract") or {}
+        anchor = "cli-" + leaf["path"].replace(" ", "-")
+        cluster = contract.get("side_effects", {}).get("cluster", "")
+        approval = "yes" if contract.get("approval_required") else "no"
+        rows.append(
+            f"| [`piceli {leaf['path']}`](#{anchor}) | "
+            f"{_first_paragraph(leaf.get('help', ''))} | {cluster} | {approval} |"
+        )
+    return rows
+
+
 def render_cli(tree: Mapping[str, Any] | None = None) -> str:
     """The CLI reference page, generated from ``piceli help-json``."""
     tree = tree if tree is not None else help_tree()
@@ -148,7 +168,8 @@ def render_cli(tree: Mapping[str, Any] | None = None) -> str:
         "Every `piceli` command with its options and its contract: what it "
         "reads and writes, whether it contacts a cluster, whether it needs "
         "approval and whether it is safe to retry. The same data is available "
-        "as JSON from `piceli help-json` (or `piceli --help-json`).",
+        "as JSON: `piceli help-json COMMAND` for one command or group, "
+        "`piceli help-json` for all of them.",
         "",
         "## Conventions",
         "",
@@ -166,25 +187,13 @@ def render_cli(tree: Mapping[str, Any] | None = None) -> str:
         "| Exit code | Meaning |",
         "| --- | --- |",
         *(f"| `{code}` | {_cell(text)} |" for code, text in EXIT_CODES.items()),
-        "",
-        "## Commands",
-        "",
-        "| Command | Summary | Cluster | Approval |",
-        "| --- | --- | --- | --- |",
     ]
     leaves = sorted(
         (leaf for leaf in leaf_commands(root) if leaf is not root),
         key=lambda leaf: leaf["path"],
     )
-    for leaf in leaves:
-        contract = leaf.get("contract") or {}
-        anchor = "cli-" + leaf["path"].replace(" ", "-")
-        cluster = contract.get("side_effects", {}).get("cluster", "")
-        approval = "yes" if contract.get("approval_required") else "no"
-        lines.append(
-            f"| [`piceli {leaf['path']}`](#{anchor}) | "
-            f"{_first_paragraph(leaf.get('help', ''))} | {cluster} | {approval} |"
-        )
+    for part, title in (("core", "Core commands"), ("extra", "Extras")):
+        lines += _commands_table(title, [x for x in leaves if x.get("part") == part])
     for leaf in leaves:
         anchor = "cli-" + leaf["path"].replace(" ", "-")
         lines += [

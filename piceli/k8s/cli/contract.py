@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from piceli.cli_contract import emit_json, help_tree, reject
+from piceli.cli_contract import emit_json, help_part, help_tree, reject
 from piceli.errors import AREAS, lookup
 
 
@@ -70,8 +70,24 @@ def explain(
     )
 
 
-def help_json() -> None:
-    """Print the whole CLI tree (commands, options, contracts) as JSON."""
+def help_json(
+    command: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Only this command or group, e.g. deploy, release, release apply "
+            "(default: every command)",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Print the CLI tree (commands, options, contracts) as JSON, or only COMMAND."""
+    if command:
+        path = " ".join(" ".join(command).split())
+        part = help_part(path)
+        if part is None:
+            reject("unknown-command", f"piceli has no command {path!r}")
+        emit_json(part)
+        return
     typer.echo(json.dumps(help_tree(), sort_keys=True, indent=2))
 
 

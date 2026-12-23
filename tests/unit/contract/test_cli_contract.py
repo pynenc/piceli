@@ -16,8 +16,10 @@ from piceli import __main__ as entry
 from piceli import reference_docs
 from piceli.cli_contract import (
     COMMANDS,
+    CORE_COMMANDS,
     EXIT_CODES,
     Rejected,
+    core_groups,
     emit_json,
     help_tree,
     leaf_commands,
@@ -194,23 +196,96 @@ def test_contract_modules_import_without_side_effects() -> None:
     assert result.stdout.strip() == ""
 
 
-def _section(text: str, heading: str) -> str:
-    start = text.index(heading)
-    end = text.find("\n## ", start + len(heading))
-    return text[start : end if end != -1 else None]
+def _sections(text: str, heading: str) -> str:
+    """The text under every heading starting with ``heading``."""
+    found = re.findall(
+        rf"^#+ {re.escape(heading)}.*?(?=^#+ |\Z)", text, re.MULTILINE | re.DOTALL
+    )
+    assert found, heading
+    return "\n".join(found)
 
 
-def test_agents_page_matches_command_metadata() -> None:
-    text = (reference_docs.DOCS / "agents.md").read_text()
-    safe = _section(text, "## Commands an agent may run without asking")
-    ask = _section(text, "## Commands that need the owner's approval")
+def test_agents_pages_match_command_metadata() -> None:
+    core = (reference_docs.DOCS / "agents.md").read_text()
+    extras = (reference_docs.DOCS / "agents_extras.md").read_text()
+    pages = {
+        "core": (
+            _sections(core, "Commands an agent may run without asking"),
+            _sections(core, "Commands that need the owner's approval"),
+        ),
+        "extra": (
+            _sections(extras, "Without asking"),
+            _sections(extras, "Needs the owner's approval"),
+        ),
+    }
     for path, contract in COMMANDS.items():
         name = f"`piceli {path}`"
+        safe, ask = pages["core" if path in CORE_COMMANDS else "extra"]
         changes = contract.approval_required or contract.cluster.endswith("writes")
         if name in safe:
             assert not changes, f"{path} changes state but is listed as safe"
         if changes:
-            assert name in ask, f"{path} needs approval: list it in docs/agents.md"
+            assert name in ask, f"{path} needs approval: list it on its agents page"
+        if path in CORE_COMMANDS:
+            assert f"piceli {path}" in safe + ask, f"{path} is core: list it"
+
+
+def test_what_an_agent_reads_to_deploy_fits_in_ten_thousand_tokens() -> None:
+    """``llms.txt``, the agents page and the options of ``deploy``.
+
+    Counted as one token per three characters: more than real tokenizers
+    count for English and JSON (about four), so the limit holds for any model.
+    """
+    result = runner.invoke(app, ["help-json", "deploy"])
+    assert result.exit_code == 0, result.output
+    texts = {
+        "llms.txt": (reference_docs.DOCS.parent / "llms.txt").read_text(),
+        "docs/agents.md": (reference_docs.DOCS / "agents.md").read_text(),
+        "piceli help-json deploy": result.stdout,
+    }
+    tokens = {name: len(text) // 3 for name, text in texts.items()}
+    assert sum(tokens.values()) < 10_000, tokens
+
+
+def test_help_json_prints_one_command_or_group() -> None:
+    whole = {leaf["path"]: leaf for leaf in leaf_commands(_tree()["root"])}
+    for words, leaves in (
+        (["deploy"], {"deploy"}),
+        (["release", "secret", "show"], {"release secret show"}),
+        (["release secret"], {"release secret show"}),
+        (["access"], {"access", "access stop", "access ui"}),
+        (
+            ["artifacts", "build-spec"],
+            {f"artifacts build-spec {x}" for x in ("preview", "run")},
+        ),
+    ):
+        result = runner.invoke(app, ["help-json", *words])
+        assert result.exit_code == 0, result.output
+        part = json.loads(result.stdout)
+        assert part["schema"] == "piceli.help.v1"
+        assert part["command"] == " ".join(words)
+        assert "error_codes" not in part
+        found = {leaf["path"]: leaf for leaf in leaf_commands(part["root"])}
+        assert found == {path: whole[path] for path in leaves}
+    refused = runner.invoke(app, ["help-json", "no-such"])
+    assert refused.exit_code == 2
+    assert json.loads(refused.stdout)["reason"] == "unknown-command"
+
+
+def test_help_lists_the_core_first_and_every_command_once() -> None:
+    assert set(CORE_COMMANDS) <= set(COMMANDS)
+    text = runner.invoke(app, ["--help"]).stdout
+    core, extras = text.split("\nCommands:\n")[1].split("\nExtras")
+    names = [
+        re.findall(r"^  ([a-z][\w-]*)  ", part, re.MULTILINE) for part in (core, extras)
+    ]
+    assert names[0] == list(core_groups())
+    assert names[1] == sorted(names[1])
+    assert sorted(names[0] + names[1]) == sorted({path.split()[0] for path in COMMANDS})
+    parts = {leaf["path"]: leaf["part"] for leaf in leaf_commands(_tree()["root"])}
+    assert {path for path, part in parts.items() if part == "core"} == set(
+        CORE_COMMANDS
+    )
 
 
 def test_llms_txt_links_to_existing_pages() -> None:
