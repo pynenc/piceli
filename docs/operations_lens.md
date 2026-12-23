@@ -96,6 +96,14 @@ but no dashboard restores it.
 
 ## Web UI and REST API
 
+```{admonition} Removed in 0.127.0
+:class: warning
+
+This local dashboard: `piceli observe serve`, `piceli operator serve` and
+`piceli access TARGET --dashboard PORT`. They still work in 0.126 and print a
+warning. Use `piceli ui serve` ({doc}`ui`). The other `piceli observe` commands stay.
+```
+
 ```bash
 piceli observe serve --archive ./session.archive.json \
   --kubeconfig ./my-cluster.kubeconfig --context my-cluster \

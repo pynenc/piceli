@@ -172,12 +172,20 @@ reports `no changes` and the apply stage is skipped
 
 When you are done, delete the cluster with `kind delete cluster --name hello`.
 
-## Alternative: a release spec
+## Go back to the previous release
 
-`piceli deploy` takes a Python `Pipeline`. The same engine also runs from a
-`release.toml` file with `piceli release plan` and `piceli release apply`,
-which adds adoption of existing objects, generated secrets, rollback to any
-earlier release and `[[checks]]` in TOML. See {doc}`../release_cli`.
+```bash
+piceli release rollback previous --spec app.py:pipeline                    # prints a hash
+piceli release rollback previous --spec app.py:pipeline --approve <hash>   # runs it
+```
+
+`piceli release` works on what `piceli deploy` made: it also stops a run, lists
+the releases and finds leftover objects. See {doc}`../release_cli`.
+
+## No Python? Use your manifests
+
+`piceli apply` gives the same plan and approval to plain YAML or the output of
+`helm template`. See {doc}`../apply`.
 
 ## Other ways to model resources
 

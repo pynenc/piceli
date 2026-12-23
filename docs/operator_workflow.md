@@ -7,6 +7,22 @@ collection, and backup/restore of operator state. Like the {doc}`operations lens
 <operations_lens>`, it runs on the operator's machine and needs no external
 database or public registry.
 
+```{admonition} Removed in 0.127.0
+:class: warning
+
+`piceli operator` still works in 0.126 and prints a warning. What to use instead:
+
+| Command | Instead |
+| --- | --- |
+| `operator status` | `piceli status`, and `piceli release orphans` for leftover objects |
+| `operator serve` | `piceli ui serve` ({doc}`ui`) |
+| `operator promote` | `piceli promote` ({doc}`gitops`) |
+| `operator approve`, `backup`, `restore` | Nothing: they only handle files of this layer |
+
+The Python modules go too: `piceli.k8s.operator`, `piceli.k8s.operator_state`,
+`piceli.k8s.automation`, `piceli.k8s.observe_server` and `piceli.artifacts.gc`.
+```
+
 ```{admonition} Maturity: experimental
 :class: warning
 
@@ -20,9 +36,6 @@ These features are available as Python library APIs, and some of them through
   not deploy anything.
 - REST calls enforce roles (`viewer` is read-only) but not yet the per-operation
   and per-namespace scopes of `StandingPolicy`.
-
-The {doc}`roadmap` proposes retiring this layer: the GitOps controller
-and the web UI ({doc}`gitops`, {doc}`ui`) now do its job.
 ```
 
 ## Core Architecture

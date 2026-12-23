@@ -88,9 +88,11 @@ object with `--replace` or `replace = [...]` in the spec; see {doc}`release_cli`
 
 ### Durable workflow
 
-- **`piceli release`**: the command-line entry point. It plans, applies, rolls
-  back, resumes and stops releases described by a `release.toml` spec. See
-  {doc}`release_cli`.
+- **`piceli deploy`** and **`piceli apply`**: the command-line entry points. They
+  plan and apply a Python pipeline or plain manifests. See {doc}`deploy` and
+  {doc}`apply`.
+- **`piceli release`**: rolls back, resumes, stops and lists what they made. It
+  also runs a `release.toml` spec. See {doc}`release_cli`.
 - **`DeploymentSession`**: the Python entry point. It combines composition,
   snapshot, authorization, journal and secret store into one recoverable unit
   with `preview()`, `apply()`, `resume()` and `stop()`.
@@ -111,8 +113,6 @@ object with `--replace` or `replace = [...]` in the spec; see {doc}`release_cli`
 - **`piceli observe`**: reconciles a session archive with a live namespace and
   reports declared, missing and undeclared objects. Also bounded logs and saved
   loopback port forwards.
-- **`piceli operator`**: inventory classification, release promotion, approvals,
-  and state backup/restore, with a local web UI.
 - **`piceli artifacts`**: deterministic OCI image layouts built from pinned
   sources, with explicit local import. It never pushes images.
 

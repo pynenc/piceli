@@ -4,6 +4,26 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.126.0
+
+- **Commands that 0.127.0 removes now say so**, on standard error, with what to use
+  instead. They still work, and their JSON output is the same.
+
+  | Command | Use instead |
+  | --- | --- |
+  | `piceli operator status` | `piceli status`, and `piceli release orphans` for leftover objects |
+  | `piceli operator serve`, `piceli observe serve`, `piceli access TARGET --dashboard` | `piceli ui serve` ({doc}`ui`) |
+  | `piceli operator promote` | `piceli promote` ({doc}`gitops`) |
+  | `piceli operator approve`, `backup`, `restore` | Nothing: they only handle files of `piceli operator` |
+  | `piceli heavy run`, `piceli heavy status`, `PICELI_HEAVY_LOCK=1` | Your system's own lock tool: `flock` (Linux) or `lockf` (macOS) |
+
+  Python modules that go with them: `piceli.k8s.operator`, `piceli.k8s.operator_state`,
+  `piceli.k8s.automation`, `piceli.k8s.observe_server`, `piceli.artifacts.gc` and
+  `piceli.maintenance.heavy`. If you need one of these, please open an issue.
+- **`piceli release` stays.** It is how you roll back, resume and stop what `piceli deploy`
+  and `piceli apply` made. The first pages now teach those two; a `release.toml` spec keeps
+  working ({doc}`release_cli`).
+
 ## Version 0.125.1
 
 - **Environments that share a build still share it** when one of them has `early_apply=True`.

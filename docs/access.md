@@ -118,9 +118,7 @@ New to Piceli? Start with {doc}`getting_started/index`.
    web: healthy
    ```
 
-   Open the printed URL. `--only web` forwards one declaration;
-   `--dashboard 9876` also serves the local dashboard on
-   `http://127.0.0.1:9876` with these forwards as its shortcuts.
+   Open the printed URL. `--only web` forwards one declaration.
 
 4. **Check again.** In another terminal, `piceli status release.toml` now shows
    `up` next to each forward.
@@ -667,6 +665,13 @@ Its supervisor gets SIGTERM and stops the forward. The JSON has `"app":
 anything else on the port, is left alone and named by its pid only.
 
 ## The dashboard
+
+```{admonition} Removed in 0.127.0
+:class: warning
+
+`--dashboard` still works in 0.126 and prints a warning. Use `piceli access` for
+the forwards and `piceli ui serve` ({doc}`ui`) for a browser workspace.
+```
 
 `piceli access TARGET --dashboard 9876` serves the local operations dashboard
 (see {doc}`operations_lens`) with the model's forwards as its shortcuts and, if

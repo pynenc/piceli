@@ -207,7 +207,7 @@ New to Piceli? Start with {doc}`getting_started/index`.
 
    ```sh
    piceli status examples/shop/app.py:pipeline
-   piceli access examples/shop/app.py:pipeline --dashboard 9876
+   piceli access examples/shop/app.py:pipeline
    ```
 
    `status` prints (exit code `0`; the forwards are `down` until `access`

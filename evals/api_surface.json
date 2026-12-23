@@ -16901,6 +16901,7 @@
    "profiles": {},
    "public_api": {},
    "restore": {},
+   "retiring": {},
    "server": {},
    "services": {},
    "state": {},
@@ -18823,6 +18824,7 @@
   "piceli.restore.runner",
   "piceli.restore.store",
   "piceli.restore.verify",
+  "piceli.retiring",
   "piceli.server",
   "piceli.server.app",
   "piceli.server.cluster_install",
@@ -18930,5 +18932,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.125.1"
+ "version": "0.126.0"
 }

@@ -17,6 +17,7 @@ from typing import Annotated, Any
 
 import typer
 
+from piceli import retiring
 from piceli.cli_contract import rejecting
 from piceli.k8s.automation import (
     ApprovalStore,
@@ -53,8 +54,16 @@ from piceli.k8s.ui_config import UI_CONFIG_ENV
 
 app = typer.Typer(
     rich_markup_mode=None,
-    help="Piceli Operator commands for reactive delivery, inventory, and artifacts.",
+    help=(
+        f"Removed in {retiring.REMOVED_IN}. Piceli Operator commands for reactive "
+        "delivery, inventory, and artifacts."
+    ),
 )
+
+
+@app.callback()
+def _retiring(ctx: typer.Context) -> None:
+    retiring.warn(f"operator {ctx.invoked_subcommand}")
 
 
 MaybePath = Path | None
@@ -261,11 +270,6 @@ def serve(
     started only with ``--restore-forwards``, and only those saved for this
     cluster, context and namespace.
     """
-    from piceli.cli_contract import say
-
-    say(
-        "piceli operator serve is a deprecated legacy dashboard; use piceli ui serve for the new application."
-    )
     config = _profile(ui_config)
     access_start: tuple[str, ...] = ()
     if access is not None:

@@ -113,11 +113,11 @@ custom resource, network policy, SOPS secret and checks.
 `piceli mcp`: an AI agent plans and applies, and only your signature approves.
 :::
 
-:::{grid-item-card} Releases from a spec
+:::{grid-item-card} Roll back, resume, stop
 :link: release_cli
 :link-type: doc
 
-`release.toml`, adoption, secrets, rollback and resume.
+`piceli release`: work on what `deploy` and `apply` made.
 :::
 
 :::{grid-item-card} Coming from kubectl or YAML

@@ -5,6 +5,14 @@ processes share one machine they should run one at a time, and each run should
 leave a record of what ran, for how long and how much memory it needed.
 `piceli heavy` does both.
 
+```{admonition} Removed in 0.127.0
+:class: warning
+
+`piceli heavy` and `PICELI_HEAVY_LOCK` still work in 0.126 and print a warning.
+They have nothing to do with delivery. Use your system's own lock tool, such as
+`flock` (Linux) or `lockf` (macOS).
+```
+
 ```{admonition} Maturity: preview
 :class: note
 
