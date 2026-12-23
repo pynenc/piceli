@@ -4,6 +4,13 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.125.1
+
+- **Environments that share a build still share it** when one of them has `early_apply=True`.
+  In 0.125.0 each one asked only for the images of its own app, so two environments of one
+  build could make the same images twice. An image now builds after the others only when no
+  environment uses it.
+
 ## Version 0.125.0
 
 - **A deploy no longer waits for images that its app does not use**

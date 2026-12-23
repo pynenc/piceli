@@ -646,9 +646,9 @@ piceli gitops wait dev 3f2a91c --complete --json
 (images-no-workload-uses)=
 **Images that no workload uses** build after the deploy (0.125.0). A build spec often
 makes an image that the app never runs, such as a command-line tool that only a release
-copies. With `early_apply=True` the deploy waits for the images that the app or its
-checks name, and the others become a second build, `later`, that starts once the first
-one is done:
+copies. With `early_apply=True` the deploy waits for the images that the app or the
+checks of any environment name, and the others become a second build, `later`, that
+starts once the first one is done:
 
 - `piceli gitops status` shows them under `later`, and `gitops wait --complete` waits for
   them too.
@@ -660,7 +660,9 @@ one is done:
 - When it fails, the environment fails with `component-build-failed`.
 - `piceli gitops build ENV` still waits for every image.
 
-This also works for one platform, and with builds in the cluster.
+The composition's other environments ask for the same two builds, so they share them; one
+without `early_apply` waits for both. This also works for one platform, and with builds in
+the cluster.
 
 The nodes' platform is only applied early when the images go through a registry, on the
 home cluster, from build hosts (`Controller(builds=("hosts", ...))`), and
