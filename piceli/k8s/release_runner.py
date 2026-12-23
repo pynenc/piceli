@@ -2776,7 +2776,7 @@ class ReleaseRunner:
                 update_secrets=resolved.update_secrets,
                 left_out=self.spec.left_out,
                 keep_other_tools=self.spec.other_tools,
-                guarded=self._signed and intent == "apply",
+                guarded=self._signed,
             ),
             private=_private(composition, snapshot, store),
         )
@@ -2797,7 +2797,7 @@ class ReleaseRunner:
             resolved.adopt_not_needed,
             requested.report(resolved),
             self._checks_policy(),
-            plan_diffs(plan, snapshot, agent=self._signed and intent == "apply"),
+            plan_diffs(plan, snapshot, agent=self._signed),
             unavailable,
             _autoscaled(composition, snapshot, settings.field_manager),
             [
@@ -3133,7 +3133,7 @@ class ReleaseRunner:
                         update_secrets=pending.get("update_secrets", ()),
                         left_out=pending.get("left_out", ()),
                         keep_other_tools=self.spec.other_tools,
-                        guarded=self._signed and pending["intent"] == "apply",
+                        guarded=self._signed,
                     )
                     composition = _reapplied(
                         composition_from_archive(record.archive),

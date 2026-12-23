@@ -632,6 +632,17 @@ def _place(objects: list[dict[str, Any]], namespace: str) -> None:
         seen.add(key)
 
 
+#: What the engine reads of an object with pods: outer maps first.
+_WITH_PODS = {("apps/v1", kind) for kind in ("DaemonSet", "Deployment", "StatefulSet")}
+_MAPS_OF_PODS = (
+    ("spec",),
+    ("spec", "template"),
+    ("spec", "template", "metadata"),
+    ("spec", "template", "metadata", "annotations"),
+    ("spec", "template", "spec"),
+)
+
+
 def _as_written(manifest: dict[str, Any], namespace: str) -> None:
     """Take out what Piceli never writes or writes itself (an exported object and
     the output of ``piceli render`` have it), and put in what it adds."""
@@ -640,7 +651,6 @@ def _as_written(manifest: dict[str, Any], namespace: str) -> None:
         SECRET_DIGEST_ANNOTATION,
         pod_template,
     )
-    from piceli.k8s.ops.discovery import PUBLIC_FIELDS_ANNOTATION
     from piceli.k8s.ops.plan import EXECUTION_ANNOTATIONS, RUNTIME_METADATA
 
     def without(metadata: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
@@ -650,14 +660,23 @@ def _as_written(manifest: dict[str, Any], namespace: str) -> None:
     metadata = manifest["metadata"]
     for key in RUNTIME_METADATA:
         metadata.pop(key, None)
-    # An agent cannot declare that a value is not private.
-    annotations = without(metadata, {*EXECUTION_ANNOTATIONS, PUBLIC_FIELDS_ANNOTATION})
+    annotations = without(metadata, EXECUTION_ANNOTATIONS)
     if (manifest["apiVersion"], manifest["kind"]) in RELEASE_CLUSTER_KINDS:
         annotations.setdefault(RELEASE_NAMESPACE_ANNOTATION, namespace)
     if annotations:
         metadata["annotations"] = annotations
+    if (manifest["apiVersion"], manifest["kind"]) in _WITH_PODS:
+        for path in _MAPS_OF_PODS:
+            value: Any = manifest
+            for key in path:
+                value = {} if value is None else value.get(key, {})
+            if not isinstance(value, dict | None):
+                raise ManifestError(
+                    "manifests-invalid",
+                    f"{label(manifest)}: {'.'.join(path)} is not a map",
+                )
     pods = (pod_template(manifest) or {}).get("metadata")
-    if isinstance(pods, dict) and isinstance(pods.get("annotations"), dict):
+    if pods and pods.get("annotations"):
         left = without(pods, {CONFIG_DIGEST_ANNOTATION, SECRET_DIGEST_ANNOTATION})
         if left:
             pods["annotations"] = left

@@ -129,10 +129,12 @@ It does not matter that the agent carries both: a changed request or signature i
 - A plan does not tell the agent whether a value it sent is the one in the cluster. So a
   Secret that exists already always needs `update_secret`, and an agent cannot take one
   over: you do that with `piceli apply --adopt`.
-- An agent cannot call a value public: `piceli.io/public-fields` is left out of its
-  manifests, and annotations that only Piceli writes are left out or refused.
+- An agent cannot call a value public: `piceli.io/public-fields` is refused in its
+  manifests. So are annotations that only Piceli writes, except the digests that
+  `piceli render` puts on pods, which are left out.
 - An object marked `piceli.io/retained` is refused when the agent sends private values for
   it: Piceli never rewrites one, so the answer would tell whether they are the live ones.
+  A rollback of such a release is for you: `piceli release rollback`.
 - A plan does show the agent the other fields of the objects it names. Limit what the
   Kubernetes account can read.
 - The state folder holds the values the agent sent, readable by its owner only. Those of

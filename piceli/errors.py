@@ -2162,7 +2162,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "manifests-reserved",
         "Names Piceli keeps for itself",
-        "The input holds an object named like one of Piceli's own records (`piceli-state-*`, `piceli-lock-*`) or labelled `piceli.io/state`: writing it could damage the history of a release. Or an agent sent an annotation that only Piceli writes, such as `piceli.io/secrets-digest`.",
+        "The input holds an object named like one of Piceli's own records (`piceli-state-*`, `piceli-lock-*`) or labelled `piceli.io/state`: writing it could damage the history of a release. Or an agent sent an annotation that is not for agents: one that only Piceli writes, or `piceli.io/public-fields`.",
         "Take the object or the annotation out of the input, or rename the object.",
         False,
         "apply",
@@ -2323,7 +2323,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "agent-retained-values",
         "An agent sent private values for a retained object",
         "Piceli never rewrites an object marked `piceli.io/retained`, so its answer would tell whether the private values the agent sent are the ones in the cluster.",
-        "The agent leaves the object, or its private values, out of the manifests. A person can use `piceli apply`.",
+        "The agent leaves the object, or its private values, out of the manifests. A person can use `piceli apply`, or `piceli release rollback` when it was a rollback.",
         False,
         "mcp",
     ),

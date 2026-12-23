@@ -474,6 +474,7 @@ def _check_input(found: Manifests, updated: set[str]) -> None:
         CONFIG_DIGEST_ANNOTATION,
         SECRET_DIGEST_ANNOTATION,
     )
+    from piceli.k8s.ops.discovery import PUBLIC_FIELDS_ANNOTATION
     from piceli.k8s.ops.secret_names import VERSIONED_SECRET_ANNOTATION
 
     if len(found.values) > MAX_PRIVATE:
@@ -487,6 +488,7 @@ def _check_input(found: Manifests, updated: set[str]) -> None:
         CONFIG_DIGEST_ANNOTATION,
         SECRET_DIGEST_ANNOTATION,
         VERSIONED_SECRET_ANNOTATION,
+        PUBLIC_FIELDS_ANNOTATION,  # or its guess of a value would be compared
     }
     reserved = sorted(
         {
@@ -499,7 +501,7 @@ def _check_input(found: Manifests, updated: set[str]) -> None:
     if reserved:
         raise ManifestError(
             "manifests-reserved",
-            "only Piceli writes these annotations; take them out: "
+            "an agent may not set these annotations; take them out: "
             + ", ".join(reserved),
             details={"objects": reserved},
         )

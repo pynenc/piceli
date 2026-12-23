@@ -2783,7 +2783,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-manifests-reserved)=
 ### `manifests-reserved`
 
-**Names Piceli keeps for itself.** The input holds an object named like one of Piceli's own records (`piceli-state-*`, `piceli-lock-*`) or labelled `piceli.io/state`: writing it could damage the history of a release. Or an agent sent an annotation that only Piceli writes, such as `piceli.io/secrets-digest`.
+**Names Piceli keeps for itself.** The input holds an object named like one of Piceli's own records (`piceli-state-*`, `piceli-lock-*`) or labelled `piceli.io/state`: writing it could damage the history of a release. Or an agent sent an annotation that is not for agents: one that only Piceli writes, or `piceli.io/public-fields`.
 
 - **Fix:** Take the object or the annotation out of the input, or rename the object.
 - **Retry-safe:** no
@@ -2852,7 +2852,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 **An agent sent private values for a retained object.** Piceli never rewrites an object marked `piceli.io/retained`, so its answer would tell whether the private values the agent sent are the ones in the cluster.
 
-- **Fix:** The agent leaves the object, or its private values, out of the manifests. A person can use `piceli apply`.
+- **Fix:** The agent leaves the object, or its private values, out of the manifests. A person can use `piceli apply`, or `piceli release rollback` when it was a rollback.
 - **Retry-safe:** no
 
 (error-agent-secret-takeover)=

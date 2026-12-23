@@ -290,14 +290,12 @@ def _entry(
         planned["manifest"].get("apiVersion") == "apps/v1"
         and action["kind"] in ROLLED_KINDS
     )
-    if rolled:
-        for item in fields:
-            ours = item["path"].rpartition("/")[2] in {
-                pointer_token(key) for key in _OURS
-            }
-            for side in ("before", "after"):
-                if item[side] is not None:
-                    item[side] = HIDDEN if ours else _seal(item[side])
+    # The live side always: a Deployment's ReplicaSets and pods hold them too.
+    for item in fields:
+        ours = item["path"].rpartition("/")[2] in {pointer_token(key) for key in _OURS}
+        for side in ("before", "after") if rolled else ("before",):
+            if item[side] is not None:
+                item[side] = HIDDEN if ours else _seal(item[side])
     hidden = sorted((diff or {}).get("not_compared", ())) if sent is None else []
     is_secret = action["kind"] == "Secret"
     # Whether these really change depends on a value only the cluster knows.
