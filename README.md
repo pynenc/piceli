@@ -63,11 +63,14 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.123
+## What's new in 0.124
 
-- **Let an AI agent deploy, and approve the exact change yourself.** `piceli mcp` is a
-  server through which an agent plans and applies Kubernetes manifests. It cannot approve
-  its own plan: you read the request and sign it with your SSH key.
+- **No image part is built twice at once.** When a development run on a build host is
+  making what an image build needs, the build waits for it and takes its output
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/host_builds.html)).
+- **Let an AI agent deploy, and approve the exact change yourself** (0.123).
+  `piceli mcp` is a server through which an agent plans and applies Kubernetes manifests.
+  It cannot approve its own plan: you read the request and sign it with your SSH key.
 
   ```bash
   pip install 'piceli[mcp]'
