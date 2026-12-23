@@ -415,6 +415,21 @@ carries `cache` (`used_bytes`, `max_bytes`, `evicted`, `over_budget`,
 `fs_free_bytes`, `fs_low`), and the controller publishes it under
 `controller.storage.caches`.
 
+**On a docker build host** (0.121.0). The volume `piceli-build-cache` of
+`piceli builder serve` has the same check before each build: while the host's
+disk has less than 15% free, the least recently used units go. To limit its
+size as well, declare it on the host:
+
+```python
+BuildHost.docker("big", context="ssh://builder@big", build_cache_max="200Gi")
+```
+
+`cache_max` is the development cache's limit, not this one. A unit that a
+running build uses is never evicted, so a cache whose units are all in use can
+stay over its limit; the build's log then names them. Without `build_cache_max`
+the cache is measured only when the disk is short, because measuring a large
+cache takes minutes.
+
 **Disk pressure** (0.35.0). Every minute the controller reads which nodes
 report `DiskPressure` and the development cache's last budget check
 ({doc}`dev_builds`), and publishes them as `controller.storage` (`nodes`,

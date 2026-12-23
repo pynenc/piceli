@@ -14,6 +14,12 @@ cache's root (:func:`mark_used`); a unit never recorded counts as used when
 its directory last changed. The report (``piceli.cache-budget.v1``) goes
 into the build receipt as ``cache``.
 
+0.121.0: a docker build host (``piceli builder serve``) has the same check
+on its cache volume: always the free-disk floor, and a size budget when its
+``BuildHost(build_cache_max=)`` gives one. Such a host runs several builds
+at once, so a build holds what it uses (:func:`in_use`) and a held unit is
+counted, never evicted.
+
 Importing this module is side-effect free.
 """
 
@@ -23,15 +29,20 @@ import fcntl
 import json
 import os
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 #: Environment variables of a build Job: its cache's budget in bytes and
 #: the share of the filesystem to keep free.
 MAX_BYTES_ENV = "PICELI_CACHE_MAX_BYTES"
 MIN_FREE_ENV = "PICELI_CACHE_MIN_FREE_RATIO"
 USED_FILE = ".piceli-used.json"
+#: 0.121.0: one lock file per unit; a build holds a shared ``flock`` on it.
+LOCKS = ".piceli-in-use"
+#: "No size budget": only the free-disk floor applies.
+UNLIMITED = 1 << 62
 #: Top-level directories whose children are units; other top-level
 #: directories are one unit each.
 _SPLIT = ("target", "stage")
@@ -60,6 +71,38 @@ def mark_used(cache: Path, units: Iterable[Path], now: float | None = None) -> N
             os.replace(partial, cache / USED_FILE)
     except OSError:
         pass  # bookkeeping, never a reason to fail a build
+
+
+def _unit_lock(cache: Path, name: str) -> IO[str]:
+    path = cache / LOCKS / f"{name.replace('/', '--')}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path.open("a")
+
+
+def hold(cache: Path, units: Iterable[Path]) -> list[IO[str]]:
+    """0.121.0: keep ``units`` from being evicted until the returned files are
+    closed (or the process ends). Waits while one is being evicted."""
+    held: list[IO[str]] = []
+    for unit in units:
+        try:
+            stream = _unit_lock(cache, unit.relative_to(cache).as_posix())
+            held.append(stream)
+            fcntl.flock(stream, fcntl.LOCK_SH)
+        except (OSError, ValueError):
+            continue  # as mark_used: never a reason to fail a build
+    return held
+
+
+@contextmanager
+def in_use(cache: Path, units: Sequence[Path]) -> Iterator[None]:
+    """0.121.0: :func:`hold` and :func:`mark_used` ``units`` for a block."""
+    held = hold(cache, units)
+    try:
+        mark_used(cache, units)
+        yield
+    finally:
+        for stream in held:
+            stream.close()
 
 
 def _used(cache: Path) -> dict[str, float]:
@@ -97,12 +140,16 @@ def enforce(
     now: float | None = None,
 ) -> dict[str, Any]:
     """Evict least recently used units while ``cache`` is over ``max_bytes``
-    or its filesystem has less than ``min_free_ratio`` free; the report."""
+    or its filesystem has less than ``min_free_ratio`` free; the report.
+
+    0.121.0: a unit a build holds (:func:`in_use`) stays; the report's
+    ``in_use`` names those that would have gone."""
     from piceli.dev.pod import _remove_tree, du, other_bytes, shrink
 
     now = time.time() if now is None else now
     used = _used(cache)
     units: list[tuple[float, int, str, Callable[[], bool]]] = []
+    busy: list[str] = []
     for path in _units(cache):
         name = path.relative_to(cache).as_posix()
         try:
@@ -110,12 +157,18 @@ def enforce(
         except OSError:
             continue
 
-        def remove(path: Path = path) -> bool:
-            _remove_tree(path)
+        def remove(path: Path = path, name: str = name) -> bool:
+            with _unit_lock(cache, name) as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    busy.append(name)
+                    return False
+                _remove_tree(path)
             return True
 
         units.append((at, du(path), name, remove))
-    skip = (*_EVICTABLE, USED_FILE, f"{USED_FILE}.lock")
+    skip = (*_EVICTABLE, USED_FILE, f"{USED_FILE}.lock", LOCKS)
     other, _at = other_bytes(cache, skip, now)
     report = shrink(cache, units, 0, other, max_bytes, min_free_ratio)
     if report["evicted"]:
@@ -126,6 +179,8 @@ def enforce(
             (cache / USED_FILE).write_text(json.dumps(left, sort_keys=True))
         except OSError:
             pass
+    if busy:
+        report["in_use"] = busy
     report["at"] = now
     return report
 
@@ -134,15 +189,26 @@ def from_environment(
     cache: Path, environ: Any = None, say: Any = None
 ) -> dict[str, Any] | None:
     """:func:`enforce` with the Job's budget (:data:`MAX_BYTES_ENV`); ``None``
-    when the Job declares none."""
+    when the Job declares none.
+
+    0.121.0: with only :data:`MIN_FREE_ENV` the floor applies alone; the cache
+    is then measured only when the disk is under it (measuring a large cache
+    takes minutes)."""
     environ = os.environ if environ is None else environ
     try:
         max_bytes = int(environ.get(MAX_BYTES_ENV) or 0)
         min_free = float(environ.get(MIN_FREE_ENV) or 0)
     except ValueError:
         return None
-    if max_bytes <= 0 or not cache.is_dir():
+    if (max_bytes <= 0 and min_free <= 0) or not cache.is_dir():
         return None
+    if max_bytes <= 0:
+        from piceli.dev.pod import filesystem
+
+        free, total = filesystem(cache)
+        if free >= total * min_free:
+            return None
+        max_bytes = UNLIMITED
     report = enforce(cache, max_bytes, min_free_ratio=min_free)
     if say is not None:
         gib = 2**30
@@ -152,10 +218,13 @@ def from_environment(
                 f"({report['freed_bytes'] / gib:.1f} GiB, {report.get('evicted_for')})"
             )
         if report["over_budget"] or report["fs_low"]:
+            limit = "" if max_bytes == UNLIMITED else f" of {max_bytes / gib:.1f} GiB"
+            busy = report.get("in_use")
             say(
-                f"[build] cache over budget: {report['used_bytes'] / gib:.1f} GiB "
-                f"of {max_bytes / gib:.1f} GiB"
+                f"[build] cache over budget: {report['used_bytes'] / gib:.1f} GiB"
+                + limit
                 + (", its disk is nearly full" if report["fs_low"] else "")
+                + (f"; running builds use {', '.join(busy)}" if busy else "")
             )
     return report
 
@@ -169,3 +238,14 @@ def job_env(storage: str, budget: float) -> list[dict[str, str]]:
         {"name": MAX_BYTES_ENV, "value": str(int(bytes_of(storage) * budget))},
         {"name": MIN_FREE_ENV, "value": str(MIN_FREE_RATIO)},
     ]
+
+
+def container_env(max_bytes: int | None) -> dict[str, str]:
+    """0.121.0: a docker build host's variables: the floor, and the size
+    budget when the host declares one."""
+    from piceli.dev.pod import MIN_FREE_RATIO
+
+    env = {MIN_FREE_ENV: str(MIN_FREE_RATIO)}
+    if max_bytes:
+        env[MAX_BYTES_ENV] = str(max_bytes)
+    return env

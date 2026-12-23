@@ -287,13 +287,19 @@ def job_run(
     """Inside the build Job: build and push; print the receipt line."""
     import sys
 
+    import click
+
     from piceli.artifacts.build_spec import BuildSpecError
+    from piceli.artifacts.cache_budget import in_use
     from piceli.artifacts.cluster_build import encode_receipt
     from piceli.artifacts.cluster_build import job_run as run
     from piceli.artifacts.node_facts import NodeFacts, NodeFactsError
     from piceli.pipeline.errors import PipelineError
 
     budget = _cache_budget(cache)
+    # 0.121.0: other builds of a docker build host share the blobs; none
+    # evicts them until this command ends.
+    click.get_current_context().with_resource(in_use(cache, [cache / "blobs"]))
     if sources is not None and image:
         from piceli.infra.builders import job_run_spec
 

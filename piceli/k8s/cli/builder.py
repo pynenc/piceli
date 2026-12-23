@@ -289,13 +289,22 @@ def serve(
         # 0.103.0: its build in hand labels the build containers (below).
         worker: BuilderServe
 
+        def container_of(name: str) -> Any:
+            return docker_container(
+                cli,
+                name,
+                move_symbols=symbol_store is not None,
+                # 0.103.0: labelled, so piceli dev hold sees it running
+                dev_host=chosen.name,
+                build_id=lambda: worker.building,
+                cache_max_bytes=chosen.build_cache_max_bytes,
+            )
+
         def switch_image(new: str) -> Any:
             """The controller's builder image changed: pull it, use it."""
             ensure_image(cli, new, say)
             prepare_cache(cli, new)
-            return docker_container(
-                cli, new, dev_host=chosen.name, build_id=lambda: worker.building
-            )
+            return container_of(new)
 
         if check or publisher is not None:
             from piceli.dev.nix_inputs import host_check
@@ -351,14 +360,7 @@ def serve(
             host=chosen.name,
             image=str(builder_image or ""),
             channel=channel,
-            container=docker_container(
-                cli,
-                str(builder_image),
-                move_symbols=symbol_store is not None,
-                # 0.103.0: labelled, so piceli dev hold sees it running
-                dev_host=chosen.name,
-                build_id=lambda: worker.building,
-            )
+            container=container_of(str(builder_image))
             if cli is not None
             else _no_container,
             push=push,

@@ -2544,6 +2544,7 @@ def docker_container(
     move_symbols: bool = False,
     dev_host: str | None = None,
     build_id: Callable[[], str | None] = lambda: None,
+    cache_max_bytes: int | None = None,
 ) -> Callable[[list[str], Mapping[str, Path], Path, Callable[[str], None]], int]:
     """Run ``piceli`` with ``argv`` in the builder image on a docker build
     host: each checkout read-only at ``/work/src/<name>`` (copied to
@@ -2561,8 +2562,13 @@ def docker_container(
     0.103.0: the host's development cache (the ``piceli-dev-cache`` volume)
     is mounted read-only at ``/dev-cache`` and ``PICELI_DEV_OUTPUTS`` names
     its ``outputs``, so a step that declares ``reuse`` copies what a
-    development run published instead of running (:mod:`piceli.dev.outputs`)."""
+    development run published instead of running (:mod:`piceli.dev.outputs`).
 
+    0.121.0: each build first keeps the cache volume off a nearly full disk,
+    and under ``cache_max_bytes`` (``BuildHost(build_cache_max=)``) when given
+    (:mod:`piceli.artifacts.cache_budget`)."""
+
+    from piceli.artifacts.cache_budget import container_env
     from piceli.dev.hosts import BUILD_LABEL, HOST_LABEL
     from piceli.dev.hosts import CACHE_VOLUME as DEV_CACHE_VOLUME
     from piceli.dev.outputs import OUTPUTS, OUTPUTS_ENV
@@ -2588,6 +2594,11 @@ def docker_container(
             "-v", f"{DEV_CACHE_VOLUME}:/dev-cache:ro",
             "-e", f"{OUTPUTS_ENV}=/dev-cache/{OUTPUTS}",
             *(("-e", f"{MOVE_SYMBOLS_ENV}=1") if move_symbols else ()),
+            *(
+                item
+                for key, value in container_env(cache_max_bytes).items()
+                for item in ("-e", f"{key}={value}")
+            ),
             *(("--label", f"{HOST_LABEL}={dev_host}") if dev_host else ()),
             *(("--label", f"{BUILD_LABEL}={build}") if dev_host else ()),
             "--entrypoint", "sh", image, "-c", _COPY_AND_RUN, "sh", *argv,
