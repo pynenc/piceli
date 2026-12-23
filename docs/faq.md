@@ -29,8 +29,8 @@ def build(ctx):
     return DeploymentComposition((component_from_objects("app", objects),))
 ```
 
-`piceli render infra.py:build` shows what was loaded, and `piceli release`
-applies it. See {doc}`kubernetes_model/index`.
+`piceli render infra.py:build` shows what was loaded. To apply plain manifests
+without any Python, use `piceli apply` ({doc}`apply`). See {doc}`kubernetes_model/index`.
 
 ## Does Piceli patch my resources or recreate them?
 
@@ -41,9 +41,9 @@ immutable field); see {doc}`release_cli`.
 
 ## Which cluster does Piceli talk to?
 
-Only the one you name. `piceli release` reads the kubeconfig file and context
-from the spec's `[target]`, and `observe`/`operator` take
-`--kubeconfig`/`--context`. Piceli never reads `KUBECONFIG`, `~/.kube/config`
+Only the one you name. `piceli deploy` and `piceli release` read the kubeconfig
+file and context from the pipeline's `Target`, and `piceli apply` and `observe`
+take `--kubeconfig`/`--context`. Piceli never reads `KUBECONFIG`, `~/.kube/config`
 or the current context. From Python you pass an `ApiClient` explicitly.
 
 ## Does importing Piceli contact my cluster?
@@ -109,8 +109,8 @@ An installed UI can use a configured TLS gateway, OIDC login and namespace/
 action grants. Observation is the default installed profile; source execution
 and deployment need their own configured permissions and approvals. Follow
 {doc}`ui_cluster_install` for the installation and exposure requirements.
-The older `piceli observe serve` and `piceli operator serve` interfaces remain
-loopback-only. See {doc}`ui` for the supported modes.
+The older `piceli observe serve` and `piceli operator serve` are loopback-only
+and removed in 0.127.0. See {doc}`ui` for the supported modes.
 
 ## How does Piceli relate to Pynenc?
 

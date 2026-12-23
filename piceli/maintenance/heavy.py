@@ -417,6 +417,9 @@ def section(label: str, *, state_dir: Path | None = None) -> Iterator[None]:
     if not enabled() or os.environ.get(HELD_ENV):
         yield
         return
+    from piceli import retiring
+
+    retiring.warn(ENABLE_ENV)
     lock = HeavyLock(state_dir)
     held = lock.acquire(
         [f"piceli {label}"], wait=None, on_wait=lambda h: _announce(h, sys.stderr)

@@ -3571,6 +3571,20 @@ def core_groups() -> tuple[str, ...]:
     return tuple(dict.fromkeys(path.split()[0] for path in CORE_COMMANDS))
 
 
+def _contract_of(name: str) -> dict[str, Any] | None:
+    """The command's contract; its notes start with its removal, if planned."""
+    from piceli.retiring import RETIRING, notice
+
+    contract = COMMANDS.get(name)
+    if contract is None:
+        return None
+    document = contract.to_dict()
+    if name in RETIRING:
+        notes = f"{notice(name)} {document.get('notes', '')}"
+        document["notes"] = notes.strip()
+    return document
+
+
 def _jsonable(value: Any) -> Any:
     if value is None or isinstance(value, bool | int | float | str):
         return value
@@ -3658,7 +3672,7 @@ def _click_tree(command: Any, path: tuple[str, ...]) -> dict[str, Any]:
     node["help"] = help_text or (contract.summary if contract else "")
     node["params"] = params
     node["part"] = "core" if name in CORE_COMMANDS else "extra"
-    node["contract"] = contract.to_dict() if contract else None
+    node["contract"] = _contract_of(name)
     return node
 
 
@@ -3716,7 +3730,7 @@ def _argparse_tree(parser: Any, path: tuple[str, ...]) -> dict[str, Any]:
     contract = COMMANDS.get(name)
     node["help"] = parser.description or (contract.summary if contract else "")
     node["part"] = "core" if name in CORE_COMMANDS else "extra"
-    node["contract"] = contract.to_dict() if contract else None
+    node["contract"] = _contract_of(name)
     return node
 
 

@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.125
+## What's new in 0.126
 
-- **A deploy waits only for the images it uses.** With `early_apply=True`, an image that
+- **A smaller Piceli.** `piceli operator`, its old local dashboard and `piceli heavy` still
+  work, and now say what to use instead: 0.127.0 removes them
+  ([the list](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
+- **A deploy waits only for the images it uses** (0.125). With `early_apply=True`, an image that
   only a release needs builds after the deploy
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **No image part is built twice at once** (0.124). When a development run on a build host is
@@ -160,8 +163,8 @@ Next steps:
   walks through the same app step by step.
 - [Deploy an app from source](https://docs.pynenc.org/projects/piceli/en/stable/deploy.html)
   adds pinned image builds and delivery to a registry or node.
-- [Releases from a spec](https://docs.pynenc.org/projects/piceli/en/stable/release_cli.html)
-  covers `release.toml`, adoption, secrets, rollback and resume.
+- [Roll back, resume and stop](https://docs.pynenc.org/projects/piceli/en/stable/release_cli.html)
+  covers `piceli release`, which works on what `deploy` and `apply` made.
 - [From kubectl scripts to Piceli](https://docs.pynenc.org/projects/piceli/en/stable/migrate_from_kubectl.html)
   imports what already runs in a namespace.
 

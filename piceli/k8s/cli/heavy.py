@@ -15,16 +15,22 @@ from typing import Annotated
 
 import typer
 
+from piceli import retiring
 from piceli.cli_contract import emit_json, reject, say
 
 app = typer.Typer(
     rich_markup_mode=None,
     help=(
-        "A machine-wide lock for heavy work (builds, clusters, long test "
-        "gates) with a receipt per run."
+        f"Removed in {retiring.REMOVED_IN}. A machine-wide lock for heavy work "
+        "(builds, clusters, long test gates) with a receipt per run."
     ),
     no_args_is_help=True,
 )
+
+
+@app.callback()
+def _retiring(ctx: typer.Context) -> None:
+    retiring.warn(f"heavy {ctx.invoked_subcommand}")
 
 
 def _stderr_fd() -> int | None:

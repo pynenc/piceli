@@ -224,13 +224,8 @@ ones under **Needs the owner's approval**, and show what will happen first.
   plans, a resumable run or what a rollback of the last releases needs. Run
   it when the owner asked to free space or configured `cache_budget=`; show
   the `--dry-run` list first otherwise.
-- `piceli heavy run [--name N] [--wait S] -- COMMAND...` and `piceli heavy
-  status --json`: wrap heavy work (builds, test gates, kind clusters) in
-  `heavy run` so that several agents on one machine run it one at a time;
-  the exit code is the command's, stdout is the receipt JSON (duration,
-  peak memory, commit), and `heavy-lock-timeout` (exit `2`) means the lock
-  stayed held for `--wait`. Set `PICELI_HEAVY_LOCK=1` so Piceli's own builds
-  take the lock too ({doc}`heavy_work`).
+- `piceli heavy run`, `piceli heavy status`: removed in 0.127.0. Do not start
+  using them; take turns with `flock` or `lockf` ({doc}`heavy_work`).
 
 ### Needs the owner's approval: builds
 
@@ -382,6 +377,7 @@ ones under **Needs the owner's approval**, and show what will happen first.
 
 ### Rules
 
+- `piceli operator …`, `piceli observe serve` and `piceli access --dashboard` are removed in 0.127.0. Do not start using them ({doc}`operator_workflow` names the replacements).
 - From a source checkout with uv, Node.js and npm installed, `make ui` builds the production frontend and opens disposable sample state, normally at `http://127.0.0.1:4178`; no cluster or credentials are needed. The fixture accepts plain bookmarks in fresh browsers. Real-target services retain launch-token authentication. This is a long-running local preview; stop it with Ctrl+C. See {doc}`ui`.
 - `piceli ui serve --definition release.toml` (experimental web UI) registers an existing explicit-target definition; inventory-only use requires `--kubeconfig`, `--context` and `--namespace`. Requires `piceli[ui]`; long-running loopback service needs the owner's go-ahead. Legacy `operator serve` remains deprecated. Presence is not health or a deployment diff; catalog selection is not rollback. See {doc}`ui`.
 - `piceli access ui --cluster MODULE:ATTR` (or `--profile NAME`) opens the UI that `piceli cluster init` installs for `Cluster(ui=Ui(access="forward"))`: reads its launch token with the profile's explicit kubeconfig, forwards 127.0.0.1:8790 to the ClusterIP Service in `piceli-system` and prints the one launch URL (show it only to the owner; long-running, needs the owner's go-ahead). Composition sessions open infrastructure topology with component inspection, version comparison and reported attention; compact Sources and Environments link to workloads, and Cluster shows nodes and services. A Sync button writes the `piceli gitops sync` request. Operations → Logs (`/logs`) merges redacted, bounded logs of every readable scope with URL filters; Operations → Port forwards (`/forwards`) lists and starts forwards; in this UI a forward is a ticket for `piceli ui connect --server http://127.0.0.1:8790 …` on your machine. `piceli access ENV --cluster infra.py:CLUSTER [--ui]` forwards a composition environment's declared forwards and other Service ports (and with `--ui` the UI too); every kubectl stops with it, also when piceli is killed. Named environments have Stop/Start (as `piceli env stop|start ENV --cluster infra.py:CLUSTER`) and show their last checks. Refusals `access-ui-*`, `ui-sync-*`, `ui-controller-absent`. See {doc}`ui`.
@@ -390,15 +386,13 @@ ones under **Needs the owner's approval**, and show what will happen first.
 
 ### Without asking: web UI
 
-- `piceli observe status`, `piceli operator status`: read the cluster through an
-  explicit `--kubeconfig`.
+- `piceli observe status`: reads the cluster through an explicit `--kubeconfig`.
 - `piceli observe forward-list`, `piceli observe forward-command`,
   `piceli observe logs-command`: print what would run, start nothing.
 - `piceli observe forwards status`: probes the declared loopback ports once
   (never the cluster); exit `1` with `"reason": "forward-unhealthy"` when a
   required forward is down.
-- `piceli observe forward-save`, `piceli operator backup`: write a local
-  preferences file or backup archive.
+- `piceli observe forward-save`: writes a local preferences file.
 
 ### Needs the owner's approval: web UI
 

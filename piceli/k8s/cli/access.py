@@ -438,8 +438,8 @@ def access(
         typer.Option(
             min=1,
             max=65535,
-            help="Also serve the local dashboard on this loopback port, with "
-            "these forwards as its shortcuts",
+            help="Removed in 0.127.0. Also serve the local dashboard on this "
+            "loopback port, with these forwards as its shortcuts",
         ),
     ] = None,
     ui_config: Annotated[
@@ -511,6 +511,10 @@ def access(
     from piceli.k8s.forward_watchdog import ParentWatchdog
     from piceli.k8s.observe import ForwardSupervisor
 
+    if dashboard is not None:
+        from piceli import retiring
+
+        retiring.warn("access --dashboard")
     if ui and cluster is None:
         say(
             "piceli: --ui takes the composition's cluster: add --cluster infra.py:CLUSTER"

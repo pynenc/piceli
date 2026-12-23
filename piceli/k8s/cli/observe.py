@@ -20,6 +20,7 @@ from typing import Annotated
 
 import typer
 
+from piceli import retiring
 from piceli.cli_contract import EXIT_FAILED, reject, rejecting, say
 from piceli.k8s.cli.cluster_access import (
     AllowExecOption,
@@ -421,12 +422,13 @@ def serve(
     allow_exec: AllowExecOption = False,
     exec_sha256: ExecSha256Option = None,
 ) -> None:
-    """Open the local operations dashboard and optionally restore saved forwards.
+    """Removed in 0.127.0 (use `piceli ui serve`). Open the local operations dashboard.
 
     Saved forwards are started only with ``--restore-forwards`` (for
     ``--user``, default ``$USER``), and only those saved for this cluster,
     context and namespace.
     """
+    retiring.warn("observe serve")
     if restore_forwards and not user:
         user = os.environ.get("USER") or None
         if user is None:

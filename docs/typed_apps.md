@@ -23,10 +23,14 @@ Piceli at runtime.
 ## Prerequisites
 
 - Piceli installed (`pip install piceli`) and Python 3.12 or later.
-- To release the app, a `release.toml` as described in {doc}`release_cli`.
-  Rendering needs no cluster and no spec.
+- To deploy the app, a cluster and a `Pipeline` as described in {doc}`deploy`.
+  Rendering needs neither.
 
 ## Steps
+
+For a first app, use `app = App(...)` with a `Pipeline`, as in
+{doc}`getting_started/index`. The example below is the other form: a function
+that a `release.toml` spec calls ({doc}`release_cli`).
 
 1. **Declare the app.** Create a module with a function of the release
    context. `App(name)` collects declarations, and each declaration is

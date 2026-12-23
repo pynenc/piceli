@@ -1,4 +1,4 @@
-# Releases from a spec (`piceli release`)
+# Roll back, resume and stop (`piceli release`)
 
 ```{admonition} Maturity: preview
 :class: note
@@ -6,7 +6,15 @@
 `piceli release` is tested end to end against kind; options and JSON fields may still change in a minor release, with a changelog entry. See the {doc}`roadmap` for every feature's status.
 ```
 
-`piceli release` deploys a composition to one namespace as a sequence of
+`piceli release` works on the releases that `piceli deploy` and `piceli apply`
+made: it rolls back, resumes, stops and lists them. Start with
+[Releases deployed by a pipeline](#releases-deployed-by-a-pipeline).
+
+It can also deploy by itself, from a `release.toml` spec; most of this page
+describes that. It keeps working, but for a new app use {doc}`deploy` (Python)
+or {doc}`apply` (plain manifests).
+
+From a spec, `piceli release` deploys a composition to one namespace as a sequence of
 immutable, catalogued **releases**. It is a thin command layer over
 `ReleaseWorkflow`: every write goes through the durable deployment session,
 the plan executor and its journal, so each release can be previewed, applied,

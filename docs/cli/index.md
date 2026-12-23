@@ -9,15 +9,14 @@ through an explicit kubeconfig file and context. See the {doc}`../roadmap` for
 each feature's maturity.
 ```
 
-The `piceli` command (also available as `python -m piceli`) has seven command groups, the `render`, `deploy`, `status` and `access` commands and two contract commands:
+The `piceli` command (also available as `python -m piceli`) has six command groups, the `render`, `deploy`, `status` and `access` commands and two contract commands:
 
 | Group | Purpose | Cluster access | Output |
 | --- | --- | --- | --- |
 | `render` | Print the manifests of a typed app or composition (preview); `--env` renders one environment, `--diff-env` compares two. See {doc}`../typed_apps` and {doc}`../environments` | None | YAML or JSON |
 | `deploy` | Run the whole pipeline for a typed app: verify inputs, build, deliver, plan, apply and run checks, skipping unchanged stages. See {doc}`../deploy` | Explicit kubeconfig file + context from the target | JSON + summary on stderr |
-| `release` | Plan, apply, roll back, resume and stop releases from a `release.toml` spec; `release check` runs the spec's `[[checks]]` ({doc}`../checks`); `release secret show` inspects secret values (owner, `--reveal`). See {doc}`../release_cli` and {doc}`../secrets` | Explicit kubeconfig file + context from the spec | JSON + summary on stderr |
-| `observe` | Reconcile a session archive, logs, port forwards, local UI | Explicit `--kubeconfig/--context` | JSON |
-| `operator` | Inventory, releases, approvals, backups, local UI | Explicit `--kubeconfig` | JSON |
+| `release` | Roll back, resume, stop and list what `deploy` and `apply` made (`--spec app.py:pipeline`), or plan and apply a `release.toml` spec; `release check` runs the declared checks ({doc}`../checks`); `release secret show` inspects secret values (owner, `--reveal`). See {doc}`../release_cli` and {doc}`../secrets` | Explicit kubeconfig file + context from the pipeline or spec | JSON + summary on stderr |
+| `observe` | Reconcile a session archive, logs, port forwards | Explicit `--kubeconfig/--context` | JSON |
 | `import` | Generate a typed app module from live objects (`import live`) or manifest files (`import yaml`) (preview). See {doc}`../migrate_from_kubectl` | Explicit `--kubeconfig/--context` for `live` (reads only); none for `yaml` | Python module + JSON |
 | `codegen` | Generate typed models from a CRD's schema (`codegen crd`, preview). See {doc}`../crds` | None, or explicit `--kubeconfig/--context` with `--from-cluster` (reads one CRD) | Python module + JSON |
 | `artifacts` | Deterministic OCI builds, image delivery and explicit local import | None, or an explicit target for `deliver` | JSON |
@@ -58,19 +57,12 @@ See {doc}`../operations_lens` for examples.
 | `forward-save` / `forward-list` | Save or list a user's loopback port-forward preferences. |
 | `forward-command` / `forward-run` | Print, or run, one saved loopback-only port forward. |
 | `forwards apply` / `forwards status` | Start and health-supervise every forward in an access profile, or probe them once. |
-| `serve` | Open the local operations dashboard; `--start-shortcuts` starts and supervises the configured forwards. |
+| `serve` | Removed in 0.127.0: use `piceli ui serve`. Open the local operations dashboard. |
 
 ## Operator Command
 
-Local release and operations management. See {doc}`../operator_workflow`.
-
-| Subcommand | Description |
-| --- | --- |
-| `status` | Print the classified inventory (managed, unmanaged, unknown) and releases. |
-| `promote` | Promote an existing built digest to a new release name without rebuilding. |
-| `approve` | Record an explicit operator approval for a pull request rollout. |
-| `backup` / `restore` | Create or restore a verified, mode-restricted backup of operator state. |
-| `serve` | Launch the operator dashboard and REST API on loopback. |
+Removed in 0.127.0. {doc}`../operator_workflow` says what to use instead of each
+command.
 
 ## Artifacts Command
 

@@ -8,7 +8,7 @@ release never manages. See docs/deploy.md.
     piceli deploy examples/shop/app.py:pipeline --plan             # plan every stage
     piceli deploy examples/shop/app.py:pipeline --approve <hash>   # run them
     piceli status examples/shop/app.py:pipeline                    # is it up?
-    piceli access examples/shop/app.py:pipeline --dashboard 9876   # reach it
+    piceli access examples/shop/app.py:pipeline                    # reach it
 
 The target defaults to a kind cluster named ``shop`` whose kubeconfig is
 ``examples/shop/shop.kubeconfig``; the ``SHOP_*`` environment variables
