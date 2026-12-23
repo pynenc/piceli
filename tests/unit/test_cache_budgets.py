@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -199,6 +201,153 @@ def test_build_jobs_carry_their_budget_and_receipts_report_it(tmp_path: Path) ->
     )
     assert report is not None and report["evicted"] == ["target/amd64-4096"]
     assert said[0].startswith("[build] cache budget: evicted target/amd64-4096")
+
+
+def _component_cache(tmp_path: Path) -> Path:
+    cache = tmp_path / "cache"
+    for at, unit in enumerate(("target/old", "target/new")):
+        (cache / unit).mkdir(parents=True)
+        (cache / unit / "data").write_bytes(b"x" * 16384)
+        cache_budget.mark_used(cache, [cache / unit], now=at)
+    return cache
+
+
+def test_a_unit_another_build_uses_is_never_evicted(tmp_path: Path) -> None:
+    """0.121.0: a docker build host runs several builds on one cache."""
+    cache = _component_cache(tmp_path)
+    script = (
+        "import sys\nfrom pathlib import Path\n"
+        "from piceli.artifacts.cache_budget import hold\n"
+        "cache = Path(sys.argv[1])\nheld = hold(cache, [cache / 'target/old'])\n"
+        "print('held', flush=True)\nsys.stdin.read()\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(cache)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as other:
+        assert other.stdout is not None and other.stdout.readline() == "held\n"
+        said: list[str] = []
+        report = cache_budget.from_environment(
+            cache, {cache_budget.MAX_BYTES_ENV: "1"}, say=said.append
+        )
+        assert report is not None and report["evicted"] == ["target/new"]
+        assert report["in_use"] == ["target/old"] and report["over_budget"]
+        assert "running builds use target/old" in said[-1]
+        assert (cache / "target/old/data").exists()
+        other.kill()  # a killed build lets go of what it held
+    assert cache_budget.enforce(cache, 1)["evicted"] == ["target/old"]
+
+
+def test_a_build_marks_and_holds_what_it_uses_only_while_it_runs(
+    tmp_path: Path,
+) -> None:
+    cache = _component_cache(tmp_path)
+    with cache_budget.in_use(cache, [cache / "target/old"]):
+        assert cache_budget.enforce(cache, 20_000)["evicted"] == ["target/new"]
+    assert cache_budget.enforce(cache, 1)["evicted"] == ["target/old"]
+
+
+def test_the_disk_floor_applies_without_a_size_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = _component_cache(tmp_path)
+    env = cache_budget.container_env(None)
+    assert env == {cache_budget.MIN_FREE_ENV: str(pod.MIN_FREE_RATIO)}
+
+    def disk(_path: Path) -> tuple[int, int]:
+        return (50 if (cache / "target/old").exists() else 200), 1000
+
+    monkeypatch.setattr(pod, "filesystem", disk)
+    said: list[str] = []
+    report = cache_budget.from_environment(cache, env, say=said.append)
+    assert report is not None and report["evicted"] == ["target/old"]
+    assert report["evicted_for"] == "filesystem-low" and not report["fs_low"]
+    # A target used today stays whole while the disk is not critical.
+    cache_budget.mark_used(cache, [cache / "target/new"])
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (100, 1000))
+    report = cache_budget.from_environment(cache, env)
+    assert report is not None and report["evicted"] == [] and report["fs_low"]
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (40, 1000))
+    report = cache_budget.from_environment(cache, env)
+    assert report is not None and report["evicted"] == ["target/new"]
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (200, 1000))
+    # With room on the disk nothing is measured.
+    monkeypatch.setattr(
+        cache_budget, "enforce", lambda *_a, **_k: pytest.fail("measured")
+    )
+    assert cache_budget.from_environment(cache, env) is None
+
+
+def test_a_docker_build_host_passes_its_limits_to_every_build() -> None:
+    from piceli.dev.model import BuildHost
+    from piceli.infra.builder_serve import docker_container
+    from piceli.infra.cluster import ClusterError
+
+    host = BuildHost.docker("big", build_cache_max="200Gi")
+    again = BuildHost.from_dict(host.describe())
+    assert again.build_cache_max_bytes == 200 * GiB
+    small = BuildHost.docker("small")
+    assert "build_cache_max" not in small.describe()
+    for options in ({"build_cache_max": "10Mi"}, {"build_cache_max": "lots"}):
+        with pytest.raises(ClusterError):
+            BuildHost.docker("big", **options)
+    calls: list[list[str]] = []
+
+    class Cli:
+        def argv(self, *args: str) -> list[str]:
+            calls.append(list(args))
+            return ["true"]
+
+    for item in (small, host):
+        docker_container(Cli(), "b:1", cache_max_bytes=item.build_cache_max_bytes)(
+            ["build"], {}, Path("/tmp/out"), lambda _line: None
+        )
+    floor = f"{cache_budget.MIN_FREE_ENV}={pod.MIN_FREE_RATIO}"
+    size = f"{cache_budget.MAX_BYTES_ENV}={200 * GiB}"
+    assert floor in calls[0] and floor in calls[1]
+    assert size not in calls[0] and size in calls[1]
+
+
+@pytest.mark.parametrize("path", ["spec", "components", "source"])
+def test_job_run_holds_the_blobs_while_it_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Through the command itself, for each of its three kinds of build."""
+    from typer.testing import CliRunner
+
+    from piceli.artifacts.node_facts import NodeFacts
+    from piceli.k8s.cli import app
+
+    cache = tmp_path / "cache"
+    (cache / "blobs").mkdir(parents=True)
+    (cache / "blobs" / "data").write_bytes(b"x" * 8192)
+    seen: list[dict[str, Any]] = []
+
+    def build(**_options: Any) -> dict[str, Any]:
+        seen.append(cache_budget.enforce(cache, 1))
+        return {"built": True}
+
+    monkeypatch.setattr("piceli.infra.builders.job_run_spec", build)
+    monkeypatch.setattr("piceli.infra.builders.job_run_components", build)
+    monkeypatch.setattr("piceli.artifacts.cluster_build.job_run", build)
+    facts = NodeFacts.for_platform("linux/amd64").to_dict()
+    monkeypatch.setenv("PICELI_BUILD_FACTS", json.dumps({"linux/amd64": facts}))
+    sources = ["--sources", str(tmp_path)]
+    options = {
+        "spec": [*sources, "--spec", "shop/build.toml", "--image", "{}"],
+        "components": [*sources, "--component", "{}"],
+        "source": ["--source", str(tmp_path), "--spec", "b.toml", "--commit", "a" * 40],
+    }
+    result = CliRunner().invoke(
+        app,
+        ["build", "job-run", *options[path], "--cache", str(cache),
+         "--out", str(tmp_path / "out"), "--registry-url", "oci://127.0.0.1:1/shop"],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert seen[0]["evicted"] == [] and seen[0]["in_use"] == ["blobs"]
+    assert cache_budget.enforce(cache, 1)["evicted"] == ["blobs"]
 
 
 # ------------------------------------------------------- cache-clear Jobs

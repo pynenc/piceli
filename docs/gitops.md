@@ -415,6 +415,36 @@ carries `cache` (`used_bytes`, `max_bytes`, `evicted`, `over_budget`,
 `fs_free_bytes`, `fs_low`), and the controller publishes it under
 `controller.storage.caches`.
 
+**On a docker build host** (0.121.0). The volume `piceli-build-cache` of
+`piceli builder serve` has the same check before each build: while the host's
+disk has less than 15% free, old cached output goes, as described below. To
+limit its size as well, declare it on the host:
+
+```python
+BuildHost.docker("big", context="ssh://builder@big", build_cache_max="200Gi")
+```
+
+`cache_max` is the development cache's limit, not this one.
+
+**What goes first** (0.121.0, on build hosts and in the cluster):
+
+1. Inside the cargo targets, the build outputs of single crates that were not used
+   for the longest time, never one used in the last hour. This works in a target
+   every build uses: the trim takes cargo's own lock and skips a profile where cargo
+   runs (with less than 5% of the disk free it waits up to 10 minutes for it). Cargo builds a removed output again if it needs it. The log
+   says `[build] cache trimmed: 812 old cargo unit(s) (41.0 GiB)`.
+2. If that is not enough, whole units, least recently used first. A unit that a
+   running build uses stays, and the log names it. Without `build_cache_max`, a
+   target used within a day also stays while at least 5% of the disk is free.
+
+Output of an older cargo goes at the next build, without waiting for the disk to
+fill: cargo 1.100 keeps its output in another layout and never reads the old one.
+Only what was not used for a day goes, so a host that builds with an old and a new
+toolchain keeps both.
+
+Without `build_cache_max` nothing is measured until the disk is short, because
+measuring a large cache takes minutes.
+
 **Disk pressure** (0.35.0). Every minute the controller reads which nodes
 report `DiskPressure` and the development cache's last budget check
 ({doc}`dev_builds`), and publishes them as `controller.storage` (`nodes`,

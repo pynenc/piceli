@@ -279,6 +279,12 @@ class BuildHost:
         development cache may hold (``300Gi``), instead of
         ``DevBuilds.cache_size`` times ``cache_budget``: a host with more disk
         than the cluster's claim keeps more lineages warm.
+    :param build_cache_max: ``docker`` only (0.121.0): the most the image
+        build cache of ``piceli builder serve`` on this host (the volume
+        ``piceli-build-cache``) may hold (``200Gi``). Before a build, the least
+        recently used directories no running build uses go. ``None``: no size
+        budget. With or without it they also go while the host's disk has less
+        than 15% free.
     :param machine: 0.104.0: the machine this host lives on (``shop-1``).
         Hosts that name the same machine share it: a hold of one of them
         (``piceli dev hold``, the cluster's builder node included) holds them
@@ -307,6 +313,7 @@ class BuildHost:
     runs: bool = True
     roots_dir: str | None = None
     cache_max: str | None = None
+    build_cache_max: str | None = None
     machine: str | None = None
     ssh: str | None = None
 
@@ -403,6 +410,18 @@ class BuildHost:
                 f"host {self.name}: cache_max is a size of at least 1Gi "
                 "(docker and native hosts only)"
             )
+        if self.build_cache_max is not None and (
+            self.kind != "docker" or (_bytes(self.build_cache_max) or 0) < 1 << 30
+        ):
+            raise _invalid(
+                f"host {self.name}: build_cache_max is a size of at least 1Gi "
+                "(docker hosts only)"
+            )
+
+    @property
+    def build_cache_max_bytes(self) -> int | None:
+        """:attr:`build_cache_max` in bytes (``None``: no size budget)."""
+        return _bytes(self.build_cache_max) if self.build_cache_max else None
 
     @classmethod
     def docker(
@@ -455,6 +474,7 @@ class BuildHost:
                     "image": self.image,
                     "roots_dir": self.roots_dir,
                     "cache_max": self.cache_max,
+                    "build_cache_max": self.build_cache_max,  # 0.121.0
                     "machine": self.machine,  # 0.104.0
                     "ssh": self.ssh,  # 0.105.0: only when set
                     # 0.22.0: only when changed, so earlier declarations keep
@@ -498,6 +518,7 @@ class BuildHost:
             runs=bool(value.get("runs", True)),
             roots_dir=value.get("roots_dir"),
             cache_max=value.get("cache_max"),
+            build_cache_max=value.get("build_cache_max"),
             machine=value.get("machine"),
             ssh=value.get("ssh"),
         )
