@@ -601,9 +601,13 @@ class PlanExecutor:
                     raise ValueError("unsafe retained or unmanaged descendants")
             else:
                 manifest = self._manifest(action.resource)
+                if action.updates_secret and (
+                    current is None or current.ownership is not Ownership.MANAGED
+                ):
+                    raise ValueError("a Secret update requires a managed Secret")
                 if action.removals and (
                     current is None
-                    or current.retained
+                    or (current.retained and not action.updates_secret)
                     or current.ownership is not Ownership.MANAGED
                 ):
                     raise ValueError(
@@ -823,6 +827,36 @@ class PlanExecutor:
         ):
             raise ProviderError("no-op-content-mismatch")
 
+    def _check_unchanged(
+        self,
+        execution: str,
+        plan: DeploymentPlan,
+        snapshot: ObservedSnapshot,
+        deadline: float,
+    ) -> None:
+        """Refuse the whole plan when any of its objects changed since (0.122.0).
+
+        Each object is checked again right before its own write. Without this
+        first pass, a change to a late object stopped the run only after the
+        earlier ones were written.
+        """
+        rows = self.journal.actions(execution)
+        for row, action in zip(rows, plan.actions, strict=False):
+            if row["state"] != "pending":
+                return  # not a fresh execution: some of it already ran
+            current = self.provider.get(
+                _identity(action.resource.ref), deadline=deadline
+            )
+            try:
+                self._check_current(current, action, snapshot)
+            except _PreconditionFailed:
+                raise
+            except ProviderError as error:
+                raise _PreconditionFailed(
+                    error.category,
+                    _object(action) | {"check": "changed-since-the-plan"},
+                ) from None
+
     def _retained_identical(
         self,
         current: DiscoveredResource | None,
@@ -835,6 +869,8 @@ class PlanExecutor:
             # The delete of an old versioned Secret (see
             # ``versioned_secret_deletable``) is a delete, not a write.
             or action.operation is PlanOperation.DELETE
+            # The owner named this Secret for an update of its values.
+            or action.updates_secret
         ):
             return False
         metadata = current.manifest["metadata"]
@@ -1613,6 +1649,8 @@ class PlanExecutor:
                             raise
                     deferred_rows.clear()
 
+                if not resume:
+                    self._check_unchanged(execution, plan, snapshot, deadline)
                 total = len(plan.actions)
                 for index, (row, action) in enumerate(
                     zip(self.journal.actions(execution), plan.actions, strict=False),

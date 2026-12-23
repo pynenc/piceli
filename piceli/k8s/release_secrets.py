@@ -157,7 +157,9 @@ def part_digests(spec: GeneratorSpec) -> dict[str, str]:
     return result
 
 
-def encode(raw: bytes, encoding: str) -> str:
+def encode(raw: bytes, encoding: str) -> Any:
+    if encoding == "json":  # a value taken from a manifest, of any JSON type
+        return json.loads(raw)
     if encoding == "base64":
         return base64.b64encode(raw).decode()
     try:
@@ -168,7 +170,9 @@ def encode(raw: bytes, encoding: str) -> str:
         ) from None
 
 
-def decode(value: str, encoding: str) -> bytes:
+def decode(value: Any, encoding: str) -> bytes:
+    if encoding == "json":
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     return base64.b64decode(value) if encoding == "base64" else value.encode()
 
 
@@ -518,6 +522,11 @@ def describe(name: str, spec: GeneratorSpec) -> dict[str, Any]:
     return value
 
 
+def external_digest(spec: GeneratorSpec, fetched: Fetched) -> str:
+    """What an external value is carried over by: its source and keyed digest."""
+    return _digest({"config": config_digest(spec), "value": fetched.digest})
+
+
 def materialize(
     secrets_spec: Mapping[str, GeneratorSpec],
     *,
@@ -554,7 +563,7 @@ def materialize(
                     f"secret {name!r} was not read from its source before the plan",
                 )
             # The keyed value digest makes a changed value a new version.
-            digests = {"": _digest({"config": digests[""], "value": fetched.digest})}
+            digests = {"": external_digest(spec, fetched)}
         parts[name] = digests
         meta[name] = describe(name, spec)
         if fetched is not None and is_external(spec):

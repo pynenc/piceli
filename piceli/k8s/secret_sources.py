@@ -50,6 +50,7 @@ from piceli.k8s.release_secret_spec import (
     AwsSecretSpec,
     ExternalSpec,
     GeneratorSpec,
+    GivenSecretSpec,
     SecretError,
     SopsSecretSpec,
     VaultSecretSpec,
@@ -212,9 +213,19 @@ class ExternalSources:
     resolve: Callable[[Path], Path] = lambda path: path
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ)
     aws_client: Callable[[AwsSecretSpec], Any] | None = None
+    #: Values read from manifests, by input name (``GivenSecretSpec``).
+    given: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
     def read(self, name: str, spec: ExternalSpec) -> bytes:
-        if isinstance(spec, SopsSecretSpec):
+        if isinstance(spec, GivenSecretSpec):
+            if name not in self.given:
+                _source_refusal(
+                    "secret-source-not-found", name, spec, "the input was not read"
+                )
+            value = json.dumps(
+                self.given[name], sort_keys=True, separators=(",", ":")
+            ).encode()
+        elif isinstance(spec, SopsSecretSpec):
             value = self._sops(name, spec)
         elif isinstance(spec, VaultSecretSpec):
             value = self._vault(name, spec)

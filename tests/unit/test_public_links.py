@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS_URL = "https://docs.pynenc.org/projects/piceli/"
 # Pages missing from the current stable docs (checked 2026-09-25).
 LATEST_ONLY = {
+    "apply",
     "agents_extras",
     "comparisons",
     "compatibility",

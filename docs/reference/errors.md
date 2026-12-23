@@ -47,6 +47,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`api-unavailable`](#error-api-unavailable) | kubernetes | yes |
 | [`applied-resource-drift`](#error-applied-resource-drift) | execution | no |
 | [`apply-crashloop`](#error-apply-crashloop) | execution | no |
+| [`apply-state-in-cluster`](#error-apply-state-in-cluster) | apply | no |
 | [`approval-policy-exceeded`](#error-approval-policy-exceeded) | approval | no |
 | [`approval-policy-invalid`](#error-approval-policy-invalid) | approval | no |
 | [`approval-policy-missing`](#error-approval-policy-missing) | approval | no |
@@ -536,6 +537,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`local-port-in-use`](#error-local-port-in-use) | observe | yes |
 | [`manifest-not-found`](#error-manifest-not-found) | artifacts-registry | yes |
 | [`manifest-rejected`](#error-manifest-rejected) | artifacts-registry | no |
+| [`manifests-changed`](#error-manifests-changed) | apply | no |
+| [`manifests-cluster-kind`](#error-manifests-cluster-kind) | apply | no |
+| [`manifests-empty`](#error-manifests-empty) | apply | no |
+| [`manifests-hooks`](#error-manifests-hooks) | apply | no |
+| [`manifests-invalid`](#error-manifests-invalid) | apply | no |
+| [`manifests-namespace`](#error-manifests-namespace) | apply | no |
+| [`manifests-required`](#error-manifests-required) | apply | no |
+| [`manifests-unreadable`](#error-manifests-unreadable) | apply | no |
 | [`mirror-digest-mismatch`](#error-mirror-digest-mismatch) | artifacts-registry | no |
 | [`mirror-manifest-invalid`](#error-mirror-manifest-invalid) | artifacts-registry | no |
 | [`mirror-platform-unavailable`](#error-mirror-platform-unavailable) | artifacts-registry | no |
@@ -571,6 +580,8 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`orphans-no-release`](#error-orphans-no-release) | release | no |
 | [`orphans-plan-changed`](#error-orphans-plan-changed) | release | yes |
 | [`output-invalid`](#error-output-invalid) | build-spec | no |
+| [`owned-by-gitops`](#error-owned-by-gitops) | apply | no |
+| [`owned-by-helm`](#error-owned-by-helm) | apply | no |
 | [`ownership-precondition-failed`](#error-ownership-precondition-failed) | execution | no |
 | [`pipeline-apply-crashloop`](#error-pipeline-apply-crashloop) | pipeline | no |
 | [`pipeline-apply-not-ready`](#error-pipeline-apply-not-ready) | pipeline | yes |
@@ -744,6 +755,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`secret-source-tool-missing`](#error-secret-source-tool-missing) | secrets | no |
 | [`secret-template-invalid`](#error-secret-template-invalid) | secrets | no |
 | [`secret-unknown-reference`](#error-secret-unknown-reference) | secrets | no |
+| [`secret-update-required`](#error-secret-update-required) | apply | no |
 | [`secrets-age-missing`](#error-secrets-age-missing) | infra | no |
 | [`secrets-backup-empty`](#error-secrets-backup-empty) | infra | no |
 | [`secrets-backup-exists`](#error-secrets-backup-exists) | infra | no |
@@ -895,6 +907,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`unknown-rotate-secret`](#error-unknown-rotate-secret) | release | no |
 | [`unknown-shortcut`](#error-unknown-shortcut) | observe | no |
 | [`unknown-source`](#error-unknown-source) | inputs | no |
+| [`update-secret-entry-not-declared`](#error-update-secret-entry-not-declared) | apply | no |
 | [`upload-rejected`](#error-upload-rejected) | artifacts-registry | yes |
 | [`verification-failed`](#error-verification-failed) | artifacts-delivery | yes |
 | [`versioned-secret-generated`](#error-versioned-secret-generated) | release | no |
@@ -2675,6 +2688,113 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Delivery receipt matches no image.** A delivery receipt in `images_from` matches no built image by config digest.
 
 - **Fix:** Add the build receipt that produced the image, or use `[images.<name>] receipt = …`.
+- **Retry-safe:** no
+
+
+## Plain manifests (`piceli apply`)
+
+(error-apply-state-in-cluster)=
+### `apply-state-in-cluster`
+
+**The history of this name is in the cluster.** The namespace already holds the shared history of this `--name`. A second, local history would not know what the first one did.
+
+- **Fix:** Pass `--state cluster`, or use another `--name` for another set of objects.
+- **Retry-safe:** no
+
+(error-manifests-changed)=
+### `manifests-changed`
+
+**The manifests changed after the plan.** `--approve` read the input again and it no longer says what the plan was made from. `changed` lists the fields, never the values.
+
+- **Fix:** Plan again, review it and approve the new hash. If a chart invents values on every render, render it once to a file and use that file for both steps.
+- **Retry-safe:** no
+
+(error-manifests-cluster-kind)=
+### `manifests-cluster-kind`
+
+**Objects that belong to the whole cluster.** The input holds a Namespace, a custom resource definition or a PersistentVolume. A release never manages them, because deleting one can delete data or objects of other apps.
+
+- **Fix:** Create them once with `kubectl apply`, take them out of the input, and plan again.
+- **Retry-safe:** no
+
+(error-manifests-empty)=
+### `manifests-empty`
+
+**No manifests in the input.** The input holds no object to apply. This usually means that the command that should have produced it failed. It is never read as a request to delete everything.
+
+- **Fix:** Run the command that produces the manifests on its own and read its error; then plan again.
+- **Retry-safe:** no
+
+(error-manifests-hooks)=
+### `manifests-hooks`
+
+**Helm hooks in the input.** The input holds hooks that Helm runs while it installs or upgrades (`helm.sh/hook`), for example a database migration. Piceli does not run Helm hooks, so it stops instead of leaving something out silently.
+
+- **Fix:** If the app works without them, plan again with `--skip-hooks`: the plan lists what is left out. Otherwise run that Job yourself, or turn the hook off in the chart's values.
+- **Retry-safe:** no
+
+(error-manifests-invalid)=
+### `manifests-invalid`
+
+**Manifests not valid.** The input is not valid YAML or JSON, an object lacks `apiVersion`, `kind` or `metadata.name`, a Secret's `data` is not base64, or one object is in the input twice.
+
+- **Fix:** Correct the object the message names (the message never quotes the text, which may hold a password).
+- **Retry-safe:** no
+
+(error-manifests-namespace)=
+### `manifests-namespace`
+
+**Objects in another namespace.** One `piceli apply` covers one namespace, and the input holds objects that name another one.
+
+- **Fix:** Apply those objects in a run of their own, with their own `--name` and `--namespace`.
+- **Retry-safe:** no
+
+(error-manifests-required)=
+### `manifests-required`
+
+**This release is planned from manifests.** A `piceli release` command was asked to plan a release that `piceli apply` made. It has no manifests to plan from.
+
+- **Fix:** Plan with `piceli apply INPUT --name NAME …`. `piceli release status`, `resume`, `rollback` and `stop` work with this `--spec`.
+- **Retry-safe:** no
+
+(error-manifests-unreadable)=
+### `manifests-unreadable`
+
+**Manifests not readable.** `piceli apply` could not read its input: no such file or folder, not UTF-8 text, too large, or a Helm chart instead of rendered manifests.
+
+- **Fix:** Name a manifest file, a folder of `.yaml`, `.yml` or `.json` files, or `-` for standard input. Render a chart first: `helm template NAME CHART > manifests.yaml`.
+- **Retry-safe:** no
+
+(error-owned-by-gitops)=
+### `owned-by-gitops`
+
+**Argo CD or Flux manages the object.** A live object carries the marks of Argo CD or Flux. That tool would undo the change minutes later, so there is no flag to override this.
+
+- **Fix:** Change the object in the place that tool reads it from, or stop the tool managing it first.
+- **Retry-safe:** no
+
+(error-owned-by-helm)=
+### `owned-by-helm`
+
+**Helm manages the object.** A live object belongs to a Helm release. Piceli can take it over without recreating it, but a later `helm upgrade` of that release would overwrite it.
+
+- **Fix:** Plan again with `--adopt Kind/name` for each object, and stop upgrading that release with Helm.
+- **Retry-safe:** no
+
+(error-secret-update-required)=
+### `secret-update-required`
+
+**A Secret would change.** The input holds other values for a Secret that already exists. Piceli never overwrites a Secret unless you name it.
+
+- **Fix:** Plan again with `--update-secret NAME`. If you did not mean to change it, put back the values that are running; a chart that invents a password on every render should be rendered once to a file.
+- **Retry-safe:** no
+
+(error-update-secret-entry-not-declared)=
+### `update-secret-entry-not-declared`
+
+**--update-secret names no Secret in the input.** `--update-secret` must name a Secret that the input holds.
+
+- **Fix:** Check the name; it is the Secret's `metadata.name`.
 - **Retry-safe:** no
 
 

@@ -25,6 +25,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | --- | --- | --- | --- |
 | [`piceli access`](#cli-access) | Forward the app's declared ports to 127.0.0.1 and keep them healthy. | reads | no |
 | [`piceli access stop`](#cli-access-stop) | Stop Piceli's stale forwards and servers for the app; never another process. | none | no |
+| [`piceli apply`](#cli-apply) | Plan, approve and apply any Kubernetes manifests (a file, a folder or -). | writes | yes |
 | [`piceli codegen crd`](#cli-codegen-crd) | Generate pydantic models for one CRD version, from a file or a cluster. | reads | no |
 | [`piceli deploy`](#cli-deploy) | Deploy a pipeline: inputs → build → deliver → plan → apply → checks. | writes | yes |
 | [`piceli explain`](#cli-explain) | Explain an error code: cause, fix and whether a retry can succeed. | none | no |
@@ -294,6 +295,43 @@ Open the UI that `piceli cluster init` installed: forward it and print its URL.
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** Read-only on the cluster. Prints the one URL with the launch token (stdout, or the `started` JSON line with --json); the token is never logged elsewhere. Refuses (access-port-conflict) when 127.0.0.1:8790 is held. Stops the forward on Ctrl-C/SIGTERM/SIGHUP; exit 1 only when the forward gave up.
+
+(cli-apply)=
+### `piceli apply`
+
+Plan, approve and apply any Kubernetes manifests (a file, a folder or -).
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SOURCE` | text | required |  |
+| `--name` | text | required | What to call this set of objects; the same name on every run says which objects belong together |
+| `--namespace` | text | required | The namespace of this run; objects that name none get it |
+| `--kubeconfig` | path |  | Kubeconfig file |
+| `--context` | text |  | Context in that kubeconfig (never the current one) |
+| `--profile` | text |  | A profile made by `piceli login`, instead of --kubeconfig and --context |
+| `--plan` | boolean | `False` | Only show what would change, and print its hash |
+| `--approve` | text |  | Apply the plan with this hash, if the input still says the same |
+| `--skip-hooks` | boolean | `False` | Leave out the Helm hooks of an install or upgrade, which Piceli does not run (the plan lists them) |
+| `--adopt` | text (repeatable) |  | Take over this existing object, as Kind/name; nothing is recreated (repeatable) |
+| `--replace` | text (repeatable) |  | Delete this existing object and create it from the input, as Kind/name, after a backup (repeatable; never a volume or Secret) |
+| `--update-secret` | text (repeatable) |  | Write the input's values into this existing Secret (repeatable) |
+| `--prune` | boolean | `False` | Delete the objects of this --name that left the input (never a volume claim, a Secret or helm.sh/resource-policy: keep) |
+| `--state` | choice | `local` | Where the history of this --name lives: local (--state-dir) or cluster (in the namespace, for CI and teams) |
+| `--state-dir` | path |  | Folder of the local history (default: .piceli/<name>); it holds Secret values |
+| `--allow-exec` | boolean | `False` | Allow the context's exec credential plugin (GKE, EKS, AKS, OIDC) |
+| `--exec-sha256` | text |  | Expected sha256:<hex> of the resolved exec plugin file |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+
+**Contract**
+
+- **Reads:** manifests (file, folder or stdin), kubeconfig or profile
+- **Writes:** state_dir (.piceli/<name>: plans, catalog, journal, secret store), the namespace's shared state with --state cluster
+- **Cluster:** writes
+- **Approval required:** yes
+- **Safe to retry:** no
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
+- **Output contract:** conforms
+- **Notes:** --plan never changes the cluster and prints the plan hash; --approve HASH reads the input again and refuses one that changed (manifests-changed). Prints key names of Secrets, never values. After an interruption: `piceli release resume --spec .piceli/<name>/apply.json`.
 
 (cli-artifacts-build)=
 ### `piceli artifacts build`

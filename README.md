@@ -63,11 +63,19 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.121
+## What's new in 0.122
 
-- **Build hosts keep their disk free.** The image build cache of a Docker build
-  host is trimmed before a build when the disk is nearly full: old outputs of
-  single crates go first, so the next build stays warm.
+- **Approve any manifests, no Python needed.** `piceli apply` takes the output of
+  `helm template`, or any YAML, shows what it would change in the cluster, and applies
+  only the plan you approve:
+
+  ```bash
+  helm template shop ./chart > shop.yaml
+  piceli apply shop.yaml --name shop --namespace shop --kubeconfig F --context C --plan
+  piceli apply shop.yaml --name shop --namespace shop --kubeconfig F --context C --approve <hash>
+  ```
+
+  [How it works and what it refuses](https://docs.pynenc.org/projects/piceli/en/latest/apply.html).
 
 ## Installation
 

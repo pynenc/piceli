@@ -3097,6 +3097,7 @@
    "attrs": [
     "actions",
     "approval_policy",
+    "left_out",
     "levels",
     "plan_hash",
     "protected_resources",
@@ -3110,6 +3111,7 @@
    "init": [
     "actions",
     "approval_policy",
+    "left_out",
     "levels",
     "protected_resources",
     "schema_version",
@@ -8257,7 +8259,8 @@
     "precondition",
     "removals",
     "resource",
-    "summary"
+    "summary",
+    "updates_secret"
    ],
    "init": [
     "adoption",
@@ -8266,7 +8269,8 @@
     "operation",
     "precondition",
     "removals",
-    "resource"
+    "resource",
+    "updates_secret"
    ],
    "methods": {
     "summary": []
@@ -8282,22 +8286,26 @@
     "approval_policy",
     "field_manager",
     "inherited_owner_ids",
+    "left_out",
     "previous",
     "prune_managed",
     "replace_resources",
     "secret_adoptions",
-    "target"
+    "target",
+    "update_secrets"
    ],
    "init": [
     "adopt_resources",
     "approval_policy",
     "field_manager",
     "inherited_owner_ids",
+    "left_out",
     "previous",
     "prune_managed",
     "replace_resources",
     "secret_adoptions",
-    "target"
+    "target",
+    "update_secrets"
    ],
    "methods": {}
   },
@@ -9678,14 +9686,20 @@
     "context",
     "from_dict",
     "from_toml",
+    "given",
     "images",
     "journal_path",
     "kubeconfig_target",
+    "left_out",
+    "lists_dropped",
     "load_composition",
     "model",
+    "other_tools",
     "path",
+    "plan_options",
     "resolve",
     "secret_store_path",
+    "source",
     "state_dir",
     "target_credentials"
    ],
@@ -9713,6 +9727,7 @@
     "resolve": [
      "path"
     ],
+    "source": [],
     "target_credentials": []
    },
    "returns": {
@@ -9720,7 +9735,8 @@
     "from_dict": "ReleaseSpec",
     "from_toml": "ReleaseSpec",
     "images": "ImageRef",
-    "kubeconfig_target": "KubeconfigTarget"
+    "kubeconfig_target": "KubeconfigTarget",
+    "source": "ReleaseSource"
    }
   },
   "ReleaseSpecError": {
@@ -12522,6 +12538,7 @@
     ],
     "subcommands": [
      "access",
+     "apply",
      "artifacts",
      "build",
      "builder",
@@ -12590,6 +12607,31 @@
      "--poll",
      "--ui",
      "--ui-config"
+    ],
+    "subcommands": []
+   },
+   "apply": {
+    "arguments": [
+     "source"
+    ],
+    "flags": [
+     "--adopt",
+     "--allow-exec",
+     "--approve",
+     "--context",
+     "--exec-sha256",
+     "--kubeconfig",
+     "--name",
+     "--namespace",
+     "--plan",
+     "--profile",
+     "--prune",
+     "--replace",
+     "--skip-hooks",
+     "--state",
+     "--state-dir",
+     "--transport",
+     "--update-secret"
     ],
     "subcommands": []
    },
@@ -15596,6 +15638,7 @@
    "api-unavailable",
    "applied-resource-drift",
    "apply-crashloop",
+   "apply-state-in-cluster",
    "approval-policy-exceeded",
    "approval-policy-invalid",
    "approval-policy-missing",
@@ -16085,6 +16128,14 @@
    "local-port-in-use",
    "manifest-not-found",
    "manifest-rejected",
+   "manifests-changed",
+   "manifests-cluster-kind",
+   "manifests-empty",
+   "manifests-hooks",
+   "manifests-invalid",
+   "manifests-namespace",
+   "manifests-required",
+   "manifests-unreadable",
    "mirror-digest-mismatch",
    "mirror-manifest-invalid",
    "mirror-platform-unavailable",
@@ -16120,6 +16171,8 @@
    "orphans-no-release",
    "orphans-plan-changed",
    "output-invalid",
+   "owned-by-gitops",
+   "owned-by-helm",
    "ownership-precondition-failed",
    "pipeline-apply-crashloop",
    "pipeline-apply-not-ready",
@@ -16293,6 +16346,7 @@
    "secret-source-tool-missing",
    "secret-template-invalid",
    "secret-unknown-reference",
+   "secret-update-required",
    "secrets-age-missing",
    "secrets-backup-empty",
    "secrets-backup-exists",
@@ -16444,6 +16498,7 @@
    "unknown-rotate-secret",
    "unknown-shortcut",
    "unknown-source",
+   "update-secret-entry-not-declared",
    "upload-rejected",
    "verification-failed",
    "versioned-secret-generated",
@@ -17729,6 +17784,9 @@
    "Check": {
     "params": null
    },
+   "ClassVar": {
+    "params": null
+   },
    "CompositionFunction": {
     "params": null
    },
@@ -17772,6 +17830,7 @@
    "Literal": {
     "params": null
    },
+   "MANIFESTS_COMPOSITION": {},
    "Mapping": {
     "class": "Mapping"
    },
@@ -17825,6 +17884,7 @@
    "StaticSecretSpec": {
     "class": "StaticSecretSpec"
    },
+   "TYPE_CHECKING": {},
    "TargetSpec": {
     "class": "TargetSpec"
    },
@@ -18531,6 +18591,7 @@
   "piceli.k8s.automation",
   "piceli.k8s.cli",
   "piceli.k8s.cli.access",
+  "piceli.k8s.cli.apply",
   "piceli.k8s.cli.build",
   "piceli.k8s.cli.builder",
   "piceli.k8s.cli.bundle",
@@ -18589,6 +18650,8 @@
   "piceli.k8s.env_access",
   "piceli.k8s.forward_relay",
   "piceli.k8s.forward_watchdog",
+  "piceli.k8s.manifest_spec",
+  "piceli.k8s.manifests",
   "piceli.k8s.observe",
   "piceli.k8s.observe_server",
   "piceli.k8s.operator",
@@ -18607,6 +18670,7 @@
   "piceli.k8s.ops.kubernetes_provider",
   "piceli.k8s.ops.legacy_execution",
   "piceli.k8s.ops.loader",
+  "piceli.k8s.ops.other_tools",
   "piceli.k8s.ops.plan",
   "piceli.k8s.ops.provider_factory",
   "piceli.k8s.ops.replace_backup",
@@ -18797,5 +18861,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.121.0"
+ "version": "0.122.0"
 }

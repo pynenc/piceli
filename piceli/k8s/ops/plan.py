@@ -810,11 +810,23 @@ class PlanAuthorization:
     # release (see :mod:`piceli.k8s.secret_adoption`): recorded in the plan
     # and so in its hash.
     secret_adoptions: tuple[SecretAdoption, ...] = ()
+    # Managed Secrets the plan may write with new values (0.122.0): the only
+    # exception to "a retained object is never rewritten", named one by one.
+    update_secrets: tuple[ResourceRef, ...] = ()
+    # What the caller left out of the desired state (``Job/shop-migrate``):
+    # recorded in the plan and so in its hash; it decides nothing here.
+    left_out: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "adopt_resources", tuple(sorted(set(self.adopt_resources)))
         )
+        object.__setattr__(
+            self, "update_secrets", tuple(sorted(set(self.update_secrets)))
+        )
+        if any(item.kind != "Secret" for item in self.update_secrets):
+            raise ValueError("only a Secret can be named for an update of its values")
+        object.__setattr__(self, "left_out", tuple(sorted(set(self.left_out))))
         if any(not isinstance(item, SecretAdoption) for item in self.secret_adoptions):
             raise ValueError("secret adoptions must be SecretAdoption entries")
         object.__setattr__(
@@ -946,8 +958,17 @@ class PlanAction:
     # dropped and no other field manager owns: a same-owner APPLY sends them
     # as explicit nulls in its merge patch (three-way removal).
     removals: tuple[str, ...] = ()
+    # An APPLY that writes the values of a managed Secret, which its owner
+    # named (``PlanAuthorization.update_secrets``).
+    updates_secret: bool = False
 
     def __post_init__(self) -> None:
+        if self.updates_secret and (
+            self.operation is not PlanOperation.APPLY
+            or self.resource.ref.kind != "Secret"
+            or self.metadata_changes
+        ):
+            raise ValueError("only a full apply of a Secret updates its values")
         if self.adoption is not None and self.operation is not PlanOperation.ADOPT:
             raise ValueError("only adopt actions carry adoption details")
         object.__setattr__(
@@ -978,6 +999,8 @@ class PlanAction:
             value["metadata_only"] = list(self.metadata_changes)
         if self.removals:
             value["removes"] = list(self.removals)
+        if self.updates_secret:
+            value["updates_secret"] = True
         if self.operation is PlanOperation.REPLACE:
             value["replace"] = {
                 "deletes_uid": self.precondition.uid,
@@ -1001,6 +1024,8 @@ class DeploymentPlan:
     # Bound into the hash only when a plan adopts secret values (other plans
     # keep their hash).
     secret_adoptions: tuple[SecretAdoption, ...] = ()
+    # What the caller left out, bound into the hash only when there is any.
+    left_out: tuple[str, ...] = ()
     plan_hash: str = field(init=False)
 
     def __post_init__(self) -> None:
@@ -1022,6 +1047,8 @@ class DeploymentPlan:
             material["secret_adoptions"] = [
                 item.summary() for item in self.secret_adoptions
             ]
+        if self.left_out:
+            material["left_out"] = list(self.left_out)
         object.__setattr__(self, "plan_hash", _digest(material))
 
     def validate_for(self, snapshot: ObservedSnapshot) -> None:
@@ -1053,6 +1080,8 @@ class DeploymentPlan:
             value["secret_adoptions"] = [
                 item.summary() for item in self.secret_adoptions
             ]
+        if self.left_out:
+            value["left_out"] = list(self.left_out)
         return value
 
     def _summary(self) -> dict[str, Any]:
@@ -1475,6 +1504,8 @@ def planned_removals(
     desired: ResourceIntent,
     current: ObservedResource,
     field_manager: str | None,
+    *,
+    update_secret: bool = False,
 ) -> tuple[str, ...]:
     """Three-way removal: keys an earlier release declared and this one dropped.
 
@@ -1482,9 +1513,10 @@ def planned_removals(
     (``previous``), the desired manifest no longer declares it, it is live, and
     no other field manager owns it (``managedFields``; the status subresource
     and this release's own ``field_manager`` excepted). Retained objects are
-    never rewritten, so they get no removals.
+    never rewritten, so they get no removals, except a Secret named for an
+    update (``update_secret``).
     """
-    if previous is None or current.retained:
+    if previous is None or (current.retained and not update_secret):
         return ()
     live = current.intent.manifest
     removals = []
@@ -1920,10 +1952,12 @@ def _refuse_private_change(ref: ResourceRef, private: PrivateEvidence | None) ->
         return
     where = f"{ref.namespace}/{ref.name}" if ref.namespace else ref.name
     raise RetainedContentDiffers(
+        ref,
+        pointers,
         f"retained {ref.kind} {where}: the value of {', '.join(pointers)} would "
         "change, and Piceli never rewrites a retained object; keep the old "
         f"value, or put the new one in a {ref.kind} with a new name (for "
-        f"example {ref.name}-2) and point the workloads at it"
+        f"example {ref.name}-2) and point the workloads at it",
     )
 
 
@@ -1931,6 +1965,14 @@ class RetainedContentDiffers(ValueError):
     """A plan refusal: a retained object's secret-bound value would change."""
 
     code = "retained-content-differs"
+
+    def __init__(
+        self, ref: ResourceRef, pointers: tuple[str, ...], message: str
+    ) -> None:
+        super().__init__(message)
+        self.ref = ref
+        #: The JSON pointers of the values that would change (never a value).
+        self.pointers = pointers
 
 
 def retained_content_contained(
@@ -2226,6 +2268,7 @@ def build_plan(
         for ref in level:
             current = observed.get(ref)
             removals: tuple[str, ...] = ()
+            updates_secret = False
             if current is None:
                 if not snapshot.coverage.is_complete_for(ref.api_version, ref.kind):
                     raise ValueError(
@@ -2262,6 +2305,7 @@ def build_plan(
                             desired[ref],
                             current,
                             authorization.field_manager,
+                            update_secret=ref in authorization.update_secrets,
                         )
                         # An autoscaler owns the replica count: never reset it.
                         if not (ref in scaled and pointer == "/spec/replicas")
@@ -2283,7 +2327,9 @@ def build_plan(
                             f"({', '.join(changed)}); name it with --replace "
                             f"{ref.kind}/{ref.name} to recreate it"
                         )
-                    if current.retained:
+                    if ref in authorization.update_secrets:
+                        updates_secret = True
+                    elif current.retained:
                         # A retained object is never rewritten: only its
                         # labels and annotations may change, with a
                         # metadata-only write.
@@ -2306,6 +2352,7 @@ def build_plan(
                     removals
                     if operation is PlanOperation.APPLY and not changes
                     else (),
+                    updates_secret,
                 )
             )
 
@@ -2324,7 +2371,9 @@ def build_plan(
         kept = [
             resource
             for resource in candidates
-            if resource.retained or deletes_claims(resource.intent.manifest)
+            if resource.retained
+            or deletes_claims(resource.intent.manifest)
+            or keeps_itself(resource.intent.manifest)
         ]
         candidates = [resource for resource in candidates if resource not in kept]
         protected.extend(resource.intent.ref for resource in kept)
@@ -2388,6 +2437,20 @@ def build_plan(
         tuple(sorted(set(protected))),
         approval_policy=authorization.approval_policy,
         secret_adoptions=_secret_adoptions(authorization, observed),
+        left_out=authorization.left_out,
+    )
+
+
+def keeps_itself(manifest: Mapping[str, Any]) -> bool:
+    """Whether the object says it must outlive its release (0.122.0).
+
+    ``helm.sh/resource-policy: keep`` is how chart authors mark an object
+    that an uninstall or an upgrade must never delete; a prune honours it.
+    """
+    annotations = (manifest.get("metadata") or {}).get("annotations")
+    return (
+        isinstance(annotations, Mapping)
+        and annotations.get("helm.sh/resource-policy") == "keep"
     )
 
 

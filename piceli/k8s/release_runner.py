@@ -68,6 +68,7 @@ from piceli.k8s.ops.content_digest import (
     has_versioned_secrets,
     strip_roll_markers,
     version_token,
+    without_secret_digests,
 )
 from piceli.k8s.ops.diagnosis import compact
 from piceli.k8s.ops.discovery import (
@@ -91,8 +92,9 @@ from piceli.k8s.ops.executor import (
     ExecutionLimits,
     PlanExecutor,
 )
-from piceli.k8s.ops.field_diff import plan_diffs
+from piceli.k8s.ops.field_diff import field_changes, plan_diffs
 from piceli.k8s.ops.kubernetes_provider import ProviderError
+from piceli.k8s.ops.other_tools import owning_tool
 from piceli.k8s.ops.plan import (
     REPLACEABLE_MANAGED_KINDS,
     DeploymentComponent,
@@ -151,6 +153,7 @@ from piceli.k8s.release_secrets import (
     config_digest,
     decode,
     describe,
+    external_digest,
     input_names,
     materialize,
 )
@@ -317,6 +320,8 @@ def _plan_authorization(
     previous: Sequence[ResourceIntent] = (),
     policy: ApprovalPolicy | Mapping[str, Any] | None = None,
     secret_adoptions: Sequence[Mapping[str, Any]] = (),
+    update_secrets: Sequence[Mapping[str, str]] = (),
+    left_out: Sequence[str] = (),
 ) -> PlanAuthorization:
     if isinstance(policy, Mapping):
         policy = ApprovalPolicy.from_identity(policy)
@@ -337,6 +342,8 @@ def _plan_authorization(
             )
             for item in secret_adoptions
         ),
+        update_secrets=tuple(ResourceRef(**item) for item in update_secrets),
+        left_out=tuple(left_out),
     )
 
 
@@ -354,6 +361,16 @@ def _adoption_report(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _policy_record(policy: ApprovalPolicy | None) -> dict[str, Any]:
     """The policy a plan was made with, for its sidecar or pending file."""
     return {} if policy is None else {"approval_policy": policy.identity()}
+
+
+def _update_record(
+    update_secrets: Sequence[Mapping[str, str]], left_out: Sequence[str]
+) -> dict[str, Any]:
+    """The named Secret updates and left-out objects a plan is bound to."""
+    return {
+        **({"update_secrets": list(update_secrets)} if update_secrets else {}),
+        **({"left_out": list(left_out)} if left_out else {}),
+    }
 
 
 def _previous_declared(
@@ -562,6 +579,10 @@ class OwnershipResolution:
     replace: list[dict[str, str]]
     adopt_not_needed: list[str]
     replace_not_needed: list[str]
+    # Managed Secrets whose values the plan may write (``--update-secret``).
+    update_secrets: list[dict[str, str]] = field(default_factory=list)
+    # Adopted or replaced objects a Helm release owns (``other_tools``).
+    from_helm: list[dict[str, str]] = field(default_factory=list)
 
 
 def resolve_ownership(
@@ -573,6 +594,8 @@ def resolve_ownership(
     *,
     replace: Sequence[str] = (),
     adopt_all_desired: bool = False,
+    update_secrets: Sequence[str] = (),
+    other_tools: bool = False,
 ) -> OwnershipResolution:
     """Map ``Kind/name`` entries to declared resources that need adoption or replace.
 
@@ -592,6 +615,11 @@ def resolve_ownership(
     would change and that is not named for replace blocks the plan
     (``immutable-field-changed``). ``adopt_all_desired`` adopts every unmanaged
     object the composition declares that is not replaced, and nothing else.
+
+    ``update_secrets`` names declared Secrets whose values may change; one
+    that is absent or not managed yet needs none. With ``other_tools``
+    (``piceli apply``) an object that Argo CD or Flux manages always blocks
+    the plan, and one that Helm manages blocks it until it is adopted.
 
     Every object that blocks the plan is reported in one refusal, each with
     the flags that would unblock it.
@@ -665,6 +693,17 @@ def resolve_ownership(
             adopt.add(ref)
         else:
             not_needed.add(_label(ref))
+    updating = {
+        ref
+        for name in dict.fromkeys(update_secrets)
+        if (
+            ref := _declared_match(
+                name if "/" in name else f"Secret/{name}", declared, "update-secret"
+            )
+        )
+        in observed
+        and observed[ref].ownership is Ownership.MANAGED
+    }
     if adopt_all_desired:
         adopt |= {
             ref
@@ -676,6 +715,38 @@ def resolve_ownership(
     for ref in declared:
         current = observed.get(ref)
         if current is None or ref in refused:
+            continue
+        tool = owning_tool(current) if other_tools else None
+        if tool is not None and tool.gitops:
+            blocking.append(
+                {
+                    "kind": ref.kind,
+                    "name": ref.name,
+                    "code": "owned-by-gitops",
+                    "message": f"{tool} manages it and would undo this change; "
+                    "change it where that tool reads it from, or stop that tool "
+                    "managing it first",
+                    "suggest": [],
+                }
+            )
+            continue
+        if (
+            tool is not None
+            and ref not in adopt
+            and ref not in replaced
+            and current.ownership is Ownership.UNMANAGED
+        ):
+            blocking.append(
+                {
+                    "kind": ref.kind,
+                    "name": ref.name,
+                    "code": "owned-by-helm",
+                    "message": f"{tool} manages it; adopting it recreates "
+                    "nothing, but a later `helm upgrade` would overwrite it. "
+                    f"Pass --adopt {_label(ref)} to take it over",
+                    "suggest": [f"--adopt {_label(ref)}"],
+                }
+            )
             continue
         if (
             ref not in adopt
@@ -713,6 +784,7 @@ def resolve_ownership(
             )
         elif (
             current.retained
+            and ref not in updating
             and (ref in adopt or current.ownership is Ownership.MANAGED)
             and not retained_content_contained(intents[ref], current)
         ):
@@ -724,7 +796,9 @@ def resolve_ownership(
                     "message": "retained object: its spec/data differ from the "
                     "composition, and only labels and annotations may change",
                     "suggest": [
-                        "change the composition to match the live object",
+                        f"--update-secret {ref.name}"
+                        if other_tools and ref.kind == "Secret" and ref not in adopt
+                        else "change the composition to match the live object",
                     ],
                 }
             )
@@ -742,6 +816,14 @@ def resolve_ownership(
         [ref.__dict__ for ref in sorted(replaced)],
         sorted(not_needed),
         sorted(replace_not_needed),
+        [ref.__dict__ for ref in sorted(updating)],
+        [
+            {"kind": ref.kind, "name": ref.name, "helm_release": tool.name}
+            for ref in sorted(adopt | replaced)
+            if other_tools
+            and (tool := owning_tool(observed[ref])) is not None
+            and observed[ref].ownership is Ownership.UNMANAGED
+        ],
     )
 
 
@@ -968,12 +1050,33 @@ def _compact_actions(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
             ),
             **({"replace": action["replace"]} if "replace" in action else {}),
             **({"removes": action["removes"]} if "removes" in action else {}),
+            **({"updates_secret": True} if action.get("updates_secret") else {}),
             **({"cluster_scoped": True} if not action["resource"]["namespace"] else {}),
             # A plan deletes only objects this release's owner wrote that it
             # no longer declares (a prune): the approval policy's ``prune``.
             **({"prune": True} if action["operation"] == "delete" else {}),
         }
         for action in plan["actions"]
+    ]
+
+
+def _dropped(
+    composition: DeploymentComposition, snapshot: ObservedSnapshot
+) -> list[dict[str, Any]]:
+    """Live objects this release manages that ``composition`` no longer has."""
+    desired = {
+        resource.ref
+        for component in composition.components
+        for resource in component.resources
+    }
+    return [
+        {"kind": ref.kind, "name": ref.name, "namespace": ref.namespace or None}
+        for ref in sorted(
+            item.intent.ref
+            for item in snapshot.resources
+            if item.ownership is Ownership.MANAGED and not item.owner_uids
+        )
+        if ref not in desired
     ]
 
 
@@ -1057,6 +1160,8 @@ class _Ownership:
     adopt: tuple[str, ...] = ()
     replace: tuple[str, ...] = ()
     adopt_all_desired: bool = False
+    update_secrets: tuple[str, ...] = ()
+    other_tools: bool = False
 
     def resolve(
         self,
@@ -1073,10 +1178,13 @@ class _Ownership:
             field_manager,
             replace=self.replace,
             adopt_all_desired=self.adopt_all_desired,
+            update_secrets=self.update_secrets,
+            other_tools=self.other_tools,
         )
 
     def report(self, resolved: OwnershipResolution) -> dict[str, Any]:
         return {
+            **({"from_helm": resolved.from_helm} if resolved.from_helm else {}),
             "adopt": sorted(f"{i['kind']}/{i['name']}" for i in resolved.adopt),
             "replace": sorted(f"{i['kind']}/{i['name']}" for i in resolved.replace),
             "adopt_all_desired": self.adopt_all_desired,
@@ -1110,6 +1218,9 @@ class PlanResult:
     # Workloads whose ``spec.replicas`` an autoscaler owns (see
     # ``autoscaled_replicas``); informational, bound through the actions.
     autoscaled: list[dict[str, Any]] = field(default_factory=list)
+    # Live objects of this release that it no longer declares and that this
+    # plan keeps (listed for a spec that reports them; not in the hash).
+    dropped: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def secret_adoptions(self) -> list[dict[str, Any]]:
@@ -1150,6 +1261,7 @@ class PlanResult:
             "autoscaled": self.autoscaled,
             "kept_orphaned": kept_orphaned(self.plan),
             "versioned_secrets": versioned_secrets(self.plan),
+            **({"dropped": self.dropped} if self.dropped else {}),
             **({"plan": self.plan} if full else {}),
         }
 
@@ -1542,6 +1654,8 @@ class ReleaseRunner:
         return kinds
 
     def _source(self, images: Mapping[str, ImageRef]) -> ReleaseSource:
+        if (given := self.spec.source()) is not None:
+            return given
         if len(images) == 1:
             identity = next(iter(images.values())).identity
             return ReleaseSource("oci", identity, artifact_digest=identity)
@@ -1814,7 +1928,7 @@ class ReleaseRunner:
         return fetch_all(
             specs,
             key if key is not None else token_bytes(32),
-            ExternalSources(self.spec.resolve),
+            ExternalSources(self.spec.resolve, given=self.spec.given),
         )
 
     @staticmethod
@@ -1837,6 +1951,7 @@ class ReleaseRunner:
         replace: Sequence[str] = (),
         adopt_all_desired: bool = False,
         rollback_of: str | None = None,
+        update_secrets: Sequence[str] = (),
     ) -> PlanResult:
         """Capture discovery and persist an approvable plan.
 
@@ -1851,6 +1966,7 @@ class ReleaseRunner:
         ``adopt`` and ``replace`` add ``Kind/name`` entries to the spec's
         ``[release] adopt``/``replace`` lists for this plan only;
         ``adopt_all_desired`` adopts every unmanaged declared object.
+        ``update_secrets`` names managed Secrets whose values may change.
         """
         spec = self.spec.model
         for entry in adopt:
@@ -1870,6 +1986,8 @@ class ReleaseRunner:
             tuple(dict.fromkeys((*spec.release.adopt, *adopt))),
             tuple(dict.fromkeys((*spec.release.replace, *replace))),
             adopt_all_desired,
+            tuple(update_secrets),
+            self.spec.other_tools,
         )
         images = self.spec.images()
         function = self.spec.load_composition()
@@ -1976,6 +2094,59 @@ class ReleaseRunner:
         if external:
             document["sources"] = {n: item.digest for n, item in external.items()}
         return hashlib.sha256(_canonical(document).encode()).hexdigest()
+
+    def _offline(self) -> tuple[DeploymentComposition, str, dict[str, Fetched]]:
+        """The composition the spec describes now, its release name and its
+        external values, without the cluster (a spec with no node aliases)."""
+        images = self.spec.images()
+        factory = self._factory(self.spec.load_composition(), images, {})
+        composition, material = self._preview_composition(factory)
+        external = self._external_sources(create=False)
+        fingerprint = self._fingerprint(images, material, external=external)
+        name = f"{self.spec.model.release.name}-{fingerprint[:12]}"
+        return composition, name, external
+
+    def changed_since(self, release: str) -> list[str]:
+        """The fields in which the spec now differs from ``release``.
+
+        Empty when the spec still describes exactly that release. Each entry is
+        ``Kind/name /json/pointer`` (or ``Kind/name: added``/``: removed``);
+        never a value. Local state only, no cluster.
+        """
+        composition, name, external = self._offline()
+        if name == release:
+            return []
+        record = ReleaseCatalog(self.spec.catalog_path).get(release)
+        parts = self._sidecar(release).get("secret_parts", {})
+        by_ref = {ref: item for item, ref in self._placeholders().items()}
+        now = {
+            resource.ref: resource
+            for component in composition.components
+            for resource in component.resources
+        }
+        before = {
+            resource.ref: resource
+            for component in composition_from_archive(record.archive).components
+            for resource in component.resources
+        }
+        changed = [f"{_label(ref)}: added" for ref in sorted(set(now) - set(before))]
+        changed += [f"{_label(ref)}: removed" for ref in sorted(set(before) - set(now))]
+        for ref in sorted(set(now) & set(before)):
+            pointers = {
+                change["path"]
+                for change in field_changes(
+                    without_secret_digests(before[ref].redacted_manifest()),
+                    without_secret_digests(now[ref].redacted_manifest()),
+                )
+            }
+            for binding in now[ref].secret_bindings:
+                item = by_ref[binding.reference]
+                recorded = parts.get(item, {}).get("")
+                spec = self.spec.model.secrets[item]
+                if recorded != external_digest(spec, external[item]):
+                    pointers.add(binding.json_pointer)
+            changed += [f"{_label(ref)} {pointer}" for pointer in sorted(pointers)]
+        return changed
 
     def diff(
         self,
@@ -2214,7 +2385,11 @@ class ReleaseRunner:
     ) -> PlanResult:
         settings = self.spec.model.release
         kinds = self._kinds(composition)
-        if settings.prune or has_versioned_secrets(composition):
+        if (
+            settings.prune
+            or self.spec.lists_dropped
+            or has_versioned_secrets(composition)
+        ):
             kinds |= self._prune_kinds(catalog.records())
         artifact, unavailable = self._observe(binding, composition, kinds)
         snapshot = ObservedSnapshot.from_discovery(artifact)
@@ -2233,6 +2408,8 @@ class ReleaseRunner:
             replace=replace,
             previous=_previous_declared(catalog, previous_releases),
             policy=settings.approval_policy,
+            update_secrets=resolved.update_secrets,
+            left_out=self.spec.left_out,
         )
         window = settings.approval_window_seconds
         expires_at = (_now() + timedelta(seconds=window)).isoformat()
@@ -2375,6 +2552,7 @@ class ReleaseRunner:
                     "adopt": adopt,
                     "inherited_owners": inherited,
                     "replace": replace,
+                    **_update_record(resolved.update_secrets, self.spec.left_out),
                     # Earlier releases whose declarations the plan's field
                     # removals are computed from (records are immutable).
                     "previous_releases": previous_releases,
@@ -2416,6 +2594,7 @@ class ReleaseRunner:
             plan_diffs(planned, snapshot),
             unavailable,
             _autoscaled(stored, snapshot, settings.field_manager),
+            self._reported_drops(composition, snapshot),
         )
         self._persist_plan(result, prune=settings.prune)
         return result
@@ -2441,7 +2620,11 @@ class ReleaseRunner:
         # declare and leaves the rest as it is.
         prune = settings.prune and scope is None
         kinds = self._kinds(composition)
-        if settings.prune or has_versioned_secrets(composition):
+        if (
+            settings.prune
+            or self.spec.lists_dropped
+            or has_versioned_secrets(composition)
+        ):
             # A scoped rollback discovers what a prune would (earlier
             # releases' kinds), so absent objects are known absent.
             kinds |= self._prune_kinds(catalog.records())
@@ -2465,6 +2648,8 @@ class ReleaseRunner:
                 replace=replace,
                 previous=_previous_declared(catalog, previous_releases),
                 policy=settings.approval_policy,
+                update_secrets=resolved.update_secrets,
+                left_out=self.spec.left_out,
             ),
             private=_private(composition, snapshot, store),
         )
@@ -2488,6 +2673,7 @@ class ReleaseRunner:
             plan_diffs(plan, snapshot),
             unavailable,
             _autoscaled(composition, snapshot, settings.field_manager),
+            self._reported_drops(composition, snapshot),
         )
         self._persist_plan(
             result,
@@ -2499,8 +2685,16 @@ class ReleaseRunner:
             previous_releases=previous_releases,
             scope=scope,
             companions=companions,
+            update_secrets=resolved.update_secrets,
         )
         return result
+
+    def _reported_drops(
+        self, composition: DeploymentComposition, snapshot: ObservedSnapshot
+    ) -> list[dict[str, Any]]:
+        if not self.spec.lists_dropped or self.spec.model.release.prune:
+            return []
+        return _dropped(composition, snapshot)
 
     def _persist_plan(
         self,
@@ -2514,6 +2708,7 @@ class ReleaseRunner:
         previous_releases: Sequence[str] = (),
         scope: list[dict[str, Any]] | None = None,
         companions: str | None = None,
+        update_secrets: Sequence[Mapping[str, str]] = (),
     ) -> None:
         _write_private(
             self._plan_path(result.plan_hash),
@@ -2530,6 +2725,14 @@ class ReleaseRunner:
                     "inherited_owners": list(inherited),
                     "replace": list(replace),
                     "previous_releases": list(previous_releases),
+                    **_update_record(update_secrets, self.spec.left_out),
+                    # What the caller needs to repeat this plan's input
+                    # (``piceli apply``); never a value.
+                    **(
+                        {"input": dict(self.spec.plan_options)}
+                        if self.spec.plan_options
+                        else {}
+                    ),
                     **({"scope": scope} if scope is not None else {}),
                     **({"companions_from": companions} if companions else {}),
                     # What apply checks is what was reviewed, not a later spec.
@@ -2688,6 +2891,8 @@ class ReleaseRunner:
                 ),
                 policy=sidecar.get("approval_policy"),
                 secret_adoptions=sidecar.get("secret_adoptions", ()),
+                update_secrets=sidecar.get("update_secrets", ()),
+                left_out=sidecar.get("left_out", ()),
             ),
             grant,
             journal,
@@ -2776,6 +2981,8 @@ class ReleaseRunner:
                             catalog, pending.get("previous_releases", ())
                         ),
                         policy=pending.get("approval_policy"),
+                        update_secrets=pending.get("update_secrets", ()),
+                        left_out=pending.get("left_out", ()),
                     )
                     composition = _reapplied(
                         composition_from_archive(record.archive),

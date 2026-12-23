@@ -25,6 +25,7 @@ Rules for agents:
 - [Deploy](https://docs.pynenc.org/projects/piceli/en/stable/deploy.html): `Pipeline`, `Target`, `piceli deploy`, approval policies
 - [Deploy from CI](https://docs.pynenc.org/projects/piceli/en/stable/ci.html): plan in one job, approve, apply in another
 - [How plans decide what changes](https://docs.pynenc.org/projects/piceli/en/stable/plans_and_diffs.html): no-ops, field-level diffs, what a rollback restores
+- [Approve any manifests](https://docs.pynenc.org/projects/piceli/en/latest/apply.html): `piceli apply` for YAML or `helm template` output, no Python
 - [Releases](https://docs.pynenc.org/projects/piceli/en/stable/release_cli.html): status, rollback, resume, adoption, `release.toml`
 - [Checks](https://docs.pynenc.org/projects/piceli/en/stable/checks.html): HTTP, exec, metric and Python checks, automatic rollback
 - [Shared state](https://docs.pynenc.org/projects/piceli/en/latest/state.html): `state="cluster"`, the release lock

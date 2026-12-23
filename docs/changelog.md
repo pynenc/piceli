@@ -4,6 +4,24 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.122.0
+
+- **`piceli apply`: plan and approve any manifests, no Python needed** ({doc}`apply`).
+  It reads a file, a folder or standard input, such as the output of `helm template`;
+  `--plan` shows what would change in the cluster and prints a hash, and `--approve
+  <hash>` reads the input again and applies only what was approved. An interrupted run
+  resumes, and a release rolls back.
+- It refuses what it cannot do safely: Helm hooks that an install needs, objects that
+  Argo CD, Flux or Helm manage, another namespace, and an empty input. Secret values in
+  the manifests never reach a plan, an error or a record.
+- **`--update-secret NAME`** (`piceli apply` only) writes new values into a Secret of the
+  release. Every other command still never rewrites a Secret.
+- **A prune keeps an object marked `helm.sh/resource-policy: keep`**, in every release.
+- **Every release checks all its objects before the first write.** When one of them
+  changed after the plan, nothing is written. Before, the objects ahead of it already
+  were.
+- `piceli release --spec` also accepts the `apply.json` that `piceli apply` writes.
+
 ## Version 0.121.0
 
 - **The image build cache of a docker build host no longer fills its disk.** The
