@@ -29,6 +29,11 @@ fails the candidate (``candidate-step-failed``, its detail ``"<step>:
 <reason>: <text>"``); ``piceli gitops candidate request`` runs it again
 (:func:`retry`).
 
+0.135.0: a release run (:mod:`piceli.gitops.release_runs`) runs its steps and
+checks with the same wanted build and the same runner. Its entries carry
+``run`` and are named ``<Release>/<step>``; a build host may take one only
+once (:func:`check_claim`).
+
 Importing this module is side-effect free.
 """
 
@@ -70,6 +75,9 @@ _LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 _SECRET = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 _BRANCH = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}")
 _REV = re.compile(r"[0-9a-f]{40}")
+
+
+_NO_RECORDS = "records= names at least one path pattern"
 
 
 def _invalid(message: str) -> Exception:
@@ -118,6 +126,11 @@ def _branch_ok(value: str) -> bool:
 class Step:
     """One step of a release candidate (0.99.0): a command run on a build
     host whose changed files Piceli commits and pushes.
+
+    0.135.0: also a phase of a :class:`~piceli.infra.Release` or the check
+    of a :class:`~piceli.infra.Publish`. There ``records`` and ``push`` may
+    both be left out: the step then commits nothing, and what it changes in
+    its checkout is thrown away.
 
     :param name: The step's name (a DNS label), unique in the candidate.
     :param command: The command and its arguments (no shell), run in a
@@ -187,8 +200,8 @@ class Step:
             records = tuple(dict.fromkeys(check_pattern(item) for item in self.records))
         except ValueError as error:
             raise _invalid(f"{what}: {error}") from None
-        if not records:
-            raise _invalid(f"{what}: records= names at least one path pattern")
+        if not records and self.push:
+            raise _invalid(f"{what}: {_NO_RECORDS}")
         object.__setattr__(self, "records", records)
         try:
             seconds = parse_duration(self.timeout)
@@ -209,7 +222,9 @@ class Step:
             not isinstance(self.branch, str) or not _branch_ok(self.branch)
         ):
             raise _invalid(f"{what}: branch= is a branch name")
-        if not isinstance(self.push, str) or not _SECRET.fullmatch(self.push):
+        if records and (
+            not isinstance(self.push, str) or not _SECRET.fullmatch(self.push)
+        ):
             raise _invalid(
                 f"{what}: push= names the build host's Git write credential "
                 "(a git-token in its Piceli secrets)"
@@ -264,6 +279,9 @@ def check_steps(steps: Any) -> tuple[Step, ...]:
     names = [item.name for item in found]
     if len(set(names)) != len(names):
         raise _invalid("Candidate(steps=) names a step twice")
+    for item in found:
+        if not item.records:  # 0.135.0: only a Release's steps may have none
+            raise _invalid(f"Step {item.name!r}: {_NO_RECORDS}")
     return found
 
 
@@ -274,6 +292,23 @@ def step_source(step: Step, release_sources: Sequence[str]) -> str | None:
         return str(step.source)
     found = sorted(set(release_sources))
     return found[0] if len(found) == 1 else None
+
+
+def declared(
+    step: Step, source: str, branch: str, url: str, records: Sequence[str]
+) -> dict[str, Any]:
+    """All that a release run's approval covers of ``step`` besides its
+    commit (0.135.0): its declaration, and the source, branch, URL and
+    ``Source(records=)`` it comes down to. The controller sends its digest,
+    and a build host whose own composition says otherwise refuses."""
+    return {
+        "kind": "step",
+        **step.to_dict(),
+        "source": source,
+        "branch": branch,
+        "url": url,
+        "source_records": list(records),
+    }
 
 
 def step_branch(step: Step, release_branch: str) -> str:
@@ -311,7 +346,7 @@ def check_declared(candidate: Any, composition: Any) -> str | None:
         source = sources.get(key)
         if source is None:
             return f"Step {step.name!r} commits to {key!r}, which is no source"
-        if not tuple(getattr(source, "records", ()) or ()):
+        if step.records and not tuple(getattr(source, "records", ()) or ()):
             return (
                 f"Step {step.name!r} commits to source {key!r}, which declares no "
                 "Source(records=): its commit would start a run"
@@ -499,6 +534,12 @@ def check_claim(entry: Mapping[str, Any], body: Mapping[str, Any]) -> None:
         raise GitOpsError(
             "gitops-request-invalid",
             f"step {entry.get('step')} runs on {entry.get('builder')}, not {host}",
+        )
+    if entry.get("kind") == KIND and entry.get("run") and entry.get("claimed"):
+        raise GitOpsError(  # 0.135.0: how the first time ended is not known
+            "gitops-request-invalid",
+            f"step {entry.get('step')} was taken before: a release run's step "
+            "runs again only when a person resumes the run",
         )
 
 

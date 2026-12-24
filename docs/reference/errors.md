@@ -395,10 +395,15 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`gitops-promote-not-allowed`](#error-gitops-promote-not-allowed) | gitops | no |
 | [`gitops-promote-unknown`](#error-gitops-promote-unknown) | gitops | no |
 | [`gitops-push-failed`](#error-gitops-push-failed) | gitops | yes |
+| [`gitops-release-check-failed`](#error-gitops-release-check-failed) | gitops | no |
 | [`gitops-release-not-ready`](#error-gitops-release-not-ready) | gitops | yes |
 | [`gitops-release-not-resumable`](#error-gitops-release-not-resumable) | gitops | no |
 | [`gitops-release-plan-changed`](#error-gitops-release-plan-changed) | gitops | no |
+| [`gitops-release-rollback-failed`](#error-gitops-release-rollback-failed) | gitops | no |
+| [`gitops-release-rollback-unavailable`](#error-gitops-release-rollback-unavailable) | gitops | no |
 | [`gitops-release-running`](#error-gitops-release-running) | gitops | yes |
+| [`gitops-release-step-failed`](#error-gitops-release-step-failed) | gitops | yes |
+| [`gitops-release-step-unknown`](#error-gitops-release-step-unknown) | gitops | no |
 | [`gitops-release-superseded`](#error-gitops-release-superseded) | gitops | no |
 | [`gitops-release-timed-out`](#error-gitops-release-timed-out) | gitops | yes |
 | [`gitops-release-unknown`](#error-gitops-release-unknown) | gitops | no |
@@ -5053,6 +5058,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Check the registry, the repository and `--credentials`, then run the same command again; pushes are content-addressed.
 - **Retry-safe:** yes
 
+(error-gitops-release-check-failed)=
+### `gitops-release-check-failed`
+
+**Check after a publish failed.** The host runs the release and its own checks passed, but the command of `Publish(check=)` failed or ran past its timeout. The run failed. The host keeps the release, unless `on_failed_check="rollback"` took it back: the message says which.
+
+- **Fix:** Read the end of the check's output in `piceli gitops release status NAME`. When the host was taken back, it is held there: `piceli host unpin HOST` lets it follow releases again. Then publish a fixed release, or `piceli gitops release resume NAME` to try this one again.
+- **Retry-safe:** no
+
 (error-gitops-release-not-ready)=
 ### `gitops-release-not-ready`
 
@@ -5077,6 +5090,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Review the plan again with `piceli gitops release plan NAME` (a run that stopped: `piceli gitops release resume NAME`) and approve the hash it prints, if it is what you want.
 - **Retry-safe:** no
 
+(error-gitops-release-rollback-failed)=
+### `gitops-release-rollback-failed`
+
+**Going back failed.** A check failed and the run tried to take the host back, but the host was not reached, its previous system is not the one the approved plan names, or the switch failed. The host may still run the release that failed its check.
+
+- **Fix:** Act now: `piceli host status HOST --infra MODULE` shows what it runs and `piceli host rollback HOST --infra MODULE` takes it back. Check that the build host can run that command (root, or `sudo` without a password).
+- **Retry-safe:** no
+
+(error-gitops-release-rollback-unavailable)=
+### `gitops-release-rollback-unavailable`
+
+**Release run cannot take the host back.** A check failed and the Release says `on_failed_check="rollback"`, but the controller published no earlier system for the host, or the host demands a second signature (`NixHost(second_key=)`), which only a person gives. The host still runs the release that failed its check.
+
+- **Fix:** Decide by hand: `piceli host rollback HOST --infra MODULE` takes it back to its previous system; or publish a fixed release; or `piceli gitops release resume NAME` runs the check again.
+- **Retry-safe:** no
+
 (error-gitops-release-running)=
 ### `gitops-release-running`
 
@@ -5084,6 +5113,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Follow it with `piceli gitops release wait NAME`; start or resume again after it ended.
 - **Retry-safe:** yes
+
+(error-gitops-release-step-failed)=
+### `gitops-release-step-failed`
+
+**Step of a release run failed.** A `Step(...)` of the Release failed on its build host, no build host took it within an hour, or a host's check could not run at all (a missing secret, a source that could not be fetched). The run failed there. Hosts published before stay as they are; a check that could not run never takes its host back.
+
+- **Fix:** Read the reason and the end of the output in `piceli gitops release status NAME`. Fix the command or the build host (it runs `piceli builder serve` from the composition that declares the Release), then `piceli gitops release resume NAME` runs that step again.
+- **Retry-safe:** yes
+
+(error-gitops-release-step-unknown)=
+### `gitops-release-step-unknown`
+
+**Nobody knows how a step ended.** A build host took a step or a check of a release run and never said how it ended: it stopped or lost its connection. The step may have done all, some or none of its work, so the controller does not run it again by itself.
+
+- **Fix:** Look at what the step did (a pushed commit, an upload). `piceli gitops release resume NAME` runs it again from the start; do that only when running it twice is safe.
+- **Retry-safe:** no
 
 (error-gitops-release-superseded)=
 ### `gitops-release-superseded`
@@ -5112,7 +5157,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-gitops-release-unsupported)=
 ### `gitops-release-unsupported`
 
-**Controller too old for release runs.** The controller runs a Piceli older than 0.133.0, which knows no release runs. Nothing was sent to it.
+**Controller too old for release runs.** The controller runs a Piceli older than 0.133.0, which knows no release runs, or older than 0.135.0 while the Release declares a `Step(...)` or a `Publish(check=)`. Nothing was sent to it.
 
 - **Fix:** Upgrade the controller (`piceli gitops enable`) and its build hosts, then run the command again.
 - **Retry-safe:** no

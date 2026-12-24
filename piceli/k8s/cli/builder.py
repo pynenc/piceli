@@ -204,6 +204,9 @@ def serve(
         _rehearsals(declared, [cluster, *publish]) if publish else ({}, None)
     )
     run_hosts = _run_hosts([cluster, *publish]) if publish else {}  # 0.133.0
+    run_backs, host_back = (  # 0.135.0
+        _run_backs([cluster, *publish]) if publish else (frozenset(), None)
+    )
     # 0.99.0: the candidate steps its own composition declares.
     candidate_steps = _candidate_steps(declared, [cluster, *(publish or [])])
     registry = declared.registry
@@ -378,6 +381,8 @@ def serve(
             switch_image=switch_image if images and cli is not None else None,
             rehearsals=rehearsals,
             run_hosts=run_hosts,
+            run_backs=run_backs,
+            host_back=host_back,
             host_status=host_status,
             candidate_steps=candidate_steps,
             symbols=symbol_store,
@@ -1134,6 +1139,16 @@ def _run_hosts(refs: list[str]) -> dict[str, Any]:
     return report_hosts(_module_values(refs))
 
 
+def _run_backs(refs: list[str]) -> tuple[frozenset[str], Any]:
+    """0.135.0: the hosts those ``Release(...)`` s let a run take back, and
+    how (:func:`piceli.infra.builder_serve.host_back_runner`)."""
+    from piceli.gitops.release_runs import back_hosts
+    from piceli.infra.builder_serve import host_back_runner
+
+    values = _module_values(refs)
+    return back_hosts(values), host_back_runner(values)
+
+
 def _module_values(refs: list[str]) -> list[Any]:
     """The values of the modules ``refs`` name."""
     from piceli.app.render import load_module
@@ -1151,10 +1166,11 @@ def _module_values(refs: list[str]) -> list[Any]:
 def _candidate_steps(declared: Any, refs: list[str]) -> dict[str, Any]:
     """0.99.0: ``{name: HostStep}`` of the ``Candidate(steps=...)`` the
     loaded cluster's controller declares, each with its source as the
-    ``--cluster`` and ``--publish`` modules declare it."""
+    ``--cluster`` and ``--publish`` modules declare it; 0.135.0: and the
+    steps and checks of their ``Release`` s."""
     from piceli.infra.candidate_step_runner import host_steps
 
-    if not getattr(getattr(declared.controller, "candidate", None), "steps", ()):
+    if getattr(declared.controller, "candidate", None) is None:
         return {}  # nothing to load
     return host_steps(declared, _module_values(refs))
 

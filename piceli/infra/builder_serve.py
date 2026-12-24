@@ -101,7 +101,10 @@ fails it or times out, and answers ``nix-rehearsed``.
 0.133.0: a ``nix-await`` build (:meth:`BuilderServe.await_host`) only reads the
 status of a host that a ``Release(...)`` of this host's own composition
 publishes (:attr:`BuilderServe.run_hosts`), for a couple of minutes at a time,
-and answers ``nix-awaited``.
+and answers ``nix-awaited``. 0.135.0: a ``nix-back`` build
+(:meth:`BuilderServe.take_back`) takes such a host back to its previous system,
+as ``piceli host rollback`` does, only where this host's own composition says
+``Publish(on_failed_check="rollback")``; it too answers ``nix-awaited``.
 
 0.103.0: a docker host held with ``piceli dev hold`` (its hold marker,
 :mod:`piceli.dev.hosts`) claims nothing new while held: no image build,
@@ -169,8 +172,8 @@ TAIL_CHARS_LINES = 120
 SOURCES = "/cache/builder-src"
 #: 0.99.0: the wanted builds a ``--publish`` host serves: a NixRelease's
 #: publish and a candidate's rehearsal; 0.133.0: a release run's read of a
-#: host's report.
-NIX_KINDS = ("nix-publish", "nix-rehearse", "nix-await")
+#: host's report; 0.135.0: and its going back.
+NIX_KINDS = ("nix-publish", "nix-rehearse", "nix-await", "nix-back")
 #: 0.99.0: seconds between two status reads of a rehearsal host (as
 #: ``piceli host wait --interval``), and the wait when the plan names none.
 REHEARSE_POLL_SECONDS = 10.0
@@ -1002,6 +1005,14 @@ class BuilderServe:
     #: (:func:`piceli.gitops.release_runs.report_hosts`); a ``nix-await`` of
     #: any other is refused.
     run_hosts: Mapping[str, Any] = field(default_factory=dict)
+    #: 0.135.0: those of them its own composition lets a run take back
+    #: (:func:`piceli.gitops.release_runs.back_hosts`), and how: runs the
+    #: host agent's ``rollback`` (default: over SSH with this host's keys).
+    run_backs: frozenset[str] = frozenset()
+    host_back: Callable[[Any], Mapping[str, Any]] | None = None
+    #: 0.135.0: the steps of release runs this process asked to claim: one
+    #: claimed before by another process of this host is never run again.
+    _asked_steps: set[str] = field(default_factory=set)
     #: 0.100.0: where the symbol files of a build are kept by GNU build id
     #: (:class:`piceli.artifacts.symbol_store.SymbolStore`); ``None``: kept
     #: nowhere (``--symbols-port`` not given).
@@ -1218,7 +1229,7 @@ class BuilderServe:
             if entry.get("kind") == "candidate-step":  # 0.99.0
                 if entry.get("builder") != self.host:
                     continue
-                why = self._undeclared_step(entry)
+                why = self._undeclared_step(entry) or self._taken_before(entry)
                 if why is not None:
                     self._skip(str(entry.get("id")), why)
                     continue
@@ -1323,15 +1334,17 @@ class BuilderServe:
         return False
 
     def _undeclared_await(self, entry: Mapping[str, Any]) -> str | None:
-        """0.133.0: why this host refuses the ``nix-await`` ``entry``, or
-        ``None`` (also for any other kind): it logs in only to a host that a
-        ``Release(...)`` of its own composition publishes."""
-        if entry.get("kind") != "nix-await":
+        """0.133.0: why this host refuses the ``nix-await`` or (0.135.0)
+        ``nix-back`` ``entry``, or ``None`` (also for any other kind): it logs
+        in only to a host that a ``Release(...)`` of its own composition
+        publishes, and takes one back only where that says so."""
+        if entry.get("kind") not in ("nix-await", "nix-back"):
             return None
+        back = entry.get("kind") == "nix-back"
         release = str(entry.get("release") or "")
         host = self.run_hosts.get(release)
         plan = entry.get("plan") or {}
-        wait = plan.get("await")
+        wait = plan.get("back" if back else "await")
         if (
             host is None
             or not isinstance(wait, Mapping)
@@ -1342,6 +1355,26 @@ class BuilderServe:
                 f"this host's composition declares no Release(...) that publishes "
                 f"{release} as the controller asks; it reads no host for it"
             )
+        if back and (
+            release not in self.run_backs
+            or getattr(host, "second_key", None) is not None
+        ):
+            return (
+                f"this host's composition does not let a release run take {release} "
+                'back (Publish(on_failed_check="rollback"), and no second key)'
+            )
+        return None
+
+    def _taken_before(self, entry: Mapping[str, Any]) -> str | None:
+        """0.135.0: why this host leaves a release run's step that it claimed
+        already, before this process: nobody knows how far the command came,
+        so it runs again only when a person resumes the run."""
+        if (
+            entry.get("run")
+            and (entry.get("claimed") or {}).get("host") == self.host
+            and str(entry.get("id")) not in self._asked_steps
+        ):
+            return "it was started here before and did not answer; not run twice"
         return None
 
     def _undeclared_rehearsal(self, entry: Mapping[str, Any]) -> str | None:
@@ -1396,6 +1429,8 @@ class BuilderServe:
             if entry.get("kind") in NIX_KINDS  # 0.99.0: a rehearsal too
             else None
         )
+        if entry.get("kind") == "candidate-step" and entry.get("run"):
+            self._asked_steps.add(build)  # 0.135.0
         key, body = build_claim_request(build, self.host, proof, recipient)
         self.channel.add_request(key, body)
         deadline = self.clock() + self.claim_wait
@@ -1622,6 +1657,8 @@ class BuilderServe:
             return self.rehearse(entry)
         if entry.get("kind") == "nix-await":  # 0.133.0
             return self.await_host(entry)
+        if entry.get("kind") == "nix-back":  # 0.135.0
+            return self.take_back(entry)
         if entry.get("kind") == "candidate-step":  # 0.99.0
             return self.candidate_step(entry)
         build = str(entry["id"])
@@ -1994,12 +2031,14 @@ class BuilderServe:
                 self._stage("fetch")
                 export_source(url, head, checkout, self.root / "git", self.git)
                 secrets = load_secrets(own.step.secrets)
-                push = load_push_credential(own.step.push)
+                # 0.135.0: a release run's step may commit nothing
+                push = load_push_credential(own.step.push) if own.step.records else None
                 self._stage("build")
                 answer = run_step(
                     entry, own.step, checkout=checkout, git=self.git,
                     secrets=secrets, push_credential=push, clock=self.clock,
                     say=line, branch=own.branch, source_records=own.records,
+                    named=str(entry["step"]) if entry.get("run") else None,
                 )  # fmt: skip
                 secrets = push = {}  # forgotten
             except builds.Cancelled:
@@ -2016,6 +2055,96 @@ class BuilderServe:
             + (f" ({answer['reason']})" if answer.get("reason") else "")
         )
         return build
+
+    def take_back(self, entry: Mapping[str, Any]) -> str:
+        """0.135.0: take a host whose release failed its check back to the
+        system it ran before, with its agent's own ``rollback`` (``piceli
+        host rollback``): the agent switches, runs the host's checks and
+        holds it there. Only from exactly the released system, and only to
+        exactly the system the approved plan names. Answers ``nix-awaited``:
+        ``passed`` (it runs that system), ``failed`` (it cannot, or the
+        switch failed) or ``timeout`` (not reached: the controller asks
+        again)."""
+        from piceli.gitops.state import nix_awaited_request
+
+        build = str(entry["id"])
+        self.say(f"builder: taking {entry.get('release')} back ({build})")
+        tail: deque[str] = deque(maxlen=TAIL_CHARS_LINES)
+        self._progress = self._reporter(build, tail)
+        with self._progress.alive():
+            try:
+                why = self._undeclared_await(entry)
+                if why is not None:
+                    raise BuildFailed(why)
+                self._stage("wait")
+                back = entry["plan"]["back"]
+                outcome, reason, message, runs = self._back(
+                    self.run_hosts[str(entry.get("release"))],
+                    str(back["store_path"]), str(back["to"]),
+                )  # fmt: skip
+            except builds.Cancelled:
+                self.answered.add(build)
+                self.say(f"builder: {build} was cancelled; stopped")
+                return build
+            except Exception as error:  # every refusal answers, with its tail
+                self._publish_failed(build, error, tail)
+                return build
+        self.channel.add_request(
+            *nix_awaited_request(
+                build, self.host, outcome, reason=reason, message=message,
+                store_path=runs,
+            )
+        )  # fmt: skip
+        self.answered.add(build)
+        self.say(
+            f"builder: {build} back: {outcome}" + (f" ({reason})" if reason else "")
+        )
+        return build
+
+    def _back(
+        self, host: Any, current: str, to: str
+    ) -> tuple[str, str | None, str | None, str | None]:
+        """``(outcome, reason, message, the system it runs)``."""
+        read = self.host_status or host_status_reader(())
+
+        def path(value: Any) -> str | None:
+            found = value.get("store_path") if isinstance(value, Mapping) else None
+            return str(found) if found else None
+
+        try:
+            status = dict(read(host) or {})
+        except Exception as error:  # unreachable for now: asked again
+            message = f"{host.name}: {error}"[:300]
+            return "timeout", "nix-rehearsal-unreachable", message, None
+        runs = path(status.get("current"))
+        if runs == to:
+            return "passed", None, None, runs  # an earlier try did it
+        if runs != current:
+            why = f"{host.name} runs another system than the release: {runs}"
+            return "failed", "host-rollback-unavailable", why, runs
+        if path(status.get("previous")) != to:
+            why = (
+                f"the previous system of {host.name} is "
+                f"{path(status.get('previous')) or 'not recorded'}, not {to}"
+            )
+            return "failed", "host-rollback-unavailable", why, runs
+        try:
+            result = dict((self.host_back or host_back_runner(()))(host) or {})
+        except Exception as error:
+            code = str(getattr(error, "code", None) or "host-unreachable")
+            broken = code in ("host-unreachable", "host-ssh-failed")
+            # The session may have ended after the switch: the next try reads.
+            return (
+                "timeout" if broken else "failed",
+                "nix-rehearsal-unreachable" if broken else code,
+                f"{host.name}: {error}"[:300],
+                None,
+            )
+        runs = path(result.get("current"))
+        if result.get("state") == "rolled-back" and runs == to:
+            return "passed", None, None, runs
+        reason = str(result.get("reason") or "host-rollback-failed")
+        return "failed", reason, f"{host.name}: rollback {result.get('state')}", runs
 
     def _await_rehearsal(
         self,
@@ -2620,23 +2749,45 @@ def host_status_reader(values: Sequence[Any]) -> Callable[[Any], dict[str, Any]]
 
     def read(host: Any) -> dict[str, Any]:
         from piceli.hosts.remote import read_status
-        from piceli.infra import Infrastructure
-        from piceli.k8s.cli.host import ssh_for
 
-        infra = None
-        if not isinstance(host.server, str):
-            infra = next(
-                (
-                    item
-                    for item in values
-                    if isinstance(item, Infrastructure) and host.server in item.servers
-                ),
-                None,
-            )
-        target, known = ssh_for(host, infra)
+        target, known = _host_ssh(host, values)
         return read_status(target, known_hosts=known)
 
     return read
+
+
+def host_back_runner(values: Sequence[Any]) -> Callable[[Any], dict[str, Any]]:
+    """0.135.0: runs a ``NixHost``'s agent ``rollback`` as ``piceli host
+    rollback --infra MODULE`` does, reached as :func:`host_status_reader`
+    reaches it. The user needs root there, or ``sudo`` without a password.
+
+    :raises HostError, InfraError: it was not reached or did not run."""
+
+    def back(host: Any) -> dict[str, Any]:
+        from piceli.hosts.remote import control
+
+        target, known = _host_ssh(host, values)
+        return control(target, "rollback", known_hosts=known)
+
+    return back
+
+
+def _host_ssh(host: Any, values: Sequence[Any]) -> tuple[Any, Any]:
+    from piceli.infra import Infrastructure
+    from piceli.k8s.cli.host import ssh_for
+
+    infra = None
+    if not isinstance(host.server, str):
+        infra = next(
+            (
+                item
+                for item in values
+                if isinstance(item, Infrastructure) and host.server in item.servers
+            ),
+            None,
+        )
+    target, known = ssh_for(host, infra)
+    return target, known
 
 
 def docker_container(

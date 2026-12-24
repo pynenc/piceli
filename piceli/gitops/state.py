@@ -692,6 +692,10 @@ def candidate_step_done_request(
         seconds=round(float(seconds), 3)
         if isinstance(seconds, int | float) and not isinstance(seconds, bool)
         else None,
+        # 0.135.0, for a release run: the command ran to a verdict (its exit
+        # or its timeout), and the commit the pushed one stands on.
+        **({"ran": True} if answer.get("ran") is True else {}),
+        **({"parent": str(answer["parent"])[:40]} if answer.get("parent") else {}),
     )
 
 

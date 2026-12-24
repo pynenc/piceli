@@ -612,10 +612,28 @@ def _release_alarms(
 
 def _run_alarms(status: Mapping[str, Any]) -> list[Alarm]:
     """0.133.0: a release run that failed, or that waits for a person (a
-    second signature, or it stopped and wants a decision)."""
+    second signature, or it stopped and wants a decision); 0.135.0: one whose
+    host goes back after a failed check."""
     found = []
     for name, item in sorted(_dict(status.get("release_runs")).items()):
         run = _dict(_dict(item).get("run"))
+        back = next(
+            (p for p in run.get("phases") or () if p.get("state") == "going-back"), None
+        )
+        if back is not None:  # 0.135.0: told at once, and again how it went
+            check = _dict(back.get("check")).get("name")
+            to = _dict(back.get("back"))
+            found.append(
+                Alarm(
+                    "release-failed", name, "gitops-release-check-failed",
+                    f"piceli gitops release wait {name}",
+                    fingerprint=f"{run.get('id')}:{run.get('resumed')}:going-back",
+                    detail=f"release {name}: check {check} of {back.get('host')} failed; "
+                    f"it goes back to {to.get('tag') or ''}@{str(to.get('commit'))[:12]}",
+                    commit=run.get("candidate"),
+                )
+            )  # fmt: skip
+            continue
         if run.get("state") not in ("failed", "waiting"):
             continue
         event = "release-failed" if run["state"] == "failed" else "release-waiting"

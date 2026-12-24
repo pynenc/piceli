@@ -4,7 +4,8 @@ Three kinds of build reach the GitOps controller: a
 :class:`~piceli.infra.NixRelease` publish (``nix-publish``), an
 environment's image build (``images``, on a build host or the in-cluster
 builder) and a merge train's image handoff (``train-handoff``, a
-``prebuilt`` offer). This module holds what they share:
+``prebuilt`` offer); 0.135.0: and, while it lasts, a release run's step or
+check (``release-step``). This module holds what they share:
 
 - **triggers**: :func:`parse_schedule` and :func:`schedule_due` (a
   ``NixRelease(schedule=)``: ``hourly``, ``daily``, ``weekly`` or a
@@ -511,6 +512,29 @@ def _nix_records(
     return found
 
 
+def _run_step_record(entry: Mapping[str, Any], now: float) -> dict[str, Any]:
+    """A release run's step or check that a build host has or waits for
+    (0.135.0). How it ended is in the run (``piceli gitops release status``);
+    nobody cancels or retries it alone."""
+    claimed, progress = _dict(entry.get("claimed")), _dict(entry.get("progress"))
+    return _record(
+        id=f"release-step:{entry.get('id')}",
+        kind="release-step",
+        target=_text(entry.get("step"), 130),
+        trigger=_trigger(f"release {entry.get('run')}", "release"),
+        commit=next(iter(sorted(_dict(entry.get("commits")).values())), None),
+        branch=entry.get("branch"),
+        host=claimed.get("host") or entry.get("builder"),
+        stage=HOST_STAGES.get(str(progress.get("stage")), "building")
+        if claimed
+        else "queued",
+        log_tail=_text(progress.get("log_tail"), 8000),
+        requested_at=entry.get("requested_at"),
+        started_at=claimed.get("at"),
+        seconds=_seconds(entry.get("requested_at"), None, now),
+    )
+
+
 def _image_records(
     status: Mapping[str, Any], history: Mapping[str, Any], now: float
 ) -> list[dict[str, Any]]:
@@ -524,6 +548,9 @@ def _image_records(
         from piceli.infra.nix_releases import NIX_KINDS
 
         if entry.get("kind") in NIX_KINDS:  # 0.99.0: a rehearsal too
+            continue
+        if entry.get("kind") == "candidate-step" and entry.get("run"):
+            found.append(_run_step_record(entry, now))  # 0.135.0
             continue
         if entry.get("fallback") and not entry.get("claimed"):
             continue  # 0.89.0: its in-cluster Job runs: the Job's record below

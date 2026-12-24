@@ -312,7 +312,10 @@ application without a controller.
 ### What the approval covers
 
 The hash covers the candidate's commit, the order, and the whole publish plan
-of each host: commit, tag, cache and prebuilt system. When a host's turn comes,
+of each host: commit, tag, cache and prebuilt system. It also covers each step
+and check in full (command, build host, names of the secrets, records, time
+limit and commit), what follows a failed check, and the system a host would go
+back to. When a host's turn comes,
 the controller makes that host's plan again. It publishes only when the plan
 is exactly the approved one. Anything else stops the run and waits for you: a
 newer tag, another system, a changed declaration, a candidate that is gone, or a
@@ -331,8 +334,8 @@ While a run is going, no other run may publish one of its hosts
 | --- | --- | --- |
 | `running` | It publishes a host, or waits for the host's report. | Nothing. |
 | `waiting` for `signature` | A host with `second_key=` waits for its {ref}`second signature <nix-host-second-signature>`. | Run the `piceli host countersign` command it prints. The run then goes on by itself. |
-| `waiting` for `approval` | A plan was not the approved one. That host was not published. | Read the reason, then `resume`, or start a new run. |
-| `failed` | A publish or a host failed, or a time limit passed. | Fix it, then `resume`. |
+| `waiting` for `approval` | A plan was not the approved one, nobody knows how a step ended, or a host has no way back. Nothing more was done. | Read the reason, then `resume`, or start a new run. |
+| `failed` | A publish, a host, a step or a check failed, or a time limit passed. | Fix it, then `resume`. |
 | `done` | Every host runs the release. | Nothing. |
 
 ```console
@@ -352,14 +355,120 @@ The alarms `release-failed` and `release-waiting` ({doc}`gitops`) tell you when
 it needs you. `piceli gitops history shop` lists the runs, and
 `piceli gitops show RUN` shows one.
 
-A run has no steps or checks of its own between two hosts yet, and never goes
-back by itself.
+### Steps between hosts (0.135.0)
+
+A phase can also be a `Step`: a command that runs on a build host between two
+publishes, for example to upload a client once the workers run.
+
+```python
+from piceli.infra import Publish, Release, Step
+
+shop = Release(
+    "shop",
+    candidate="staging",
+    phases=[
+        Publish(worker_release),
+        Step(
+            "client",
+            command=["./scripts/publish-client.sh"],
+            builder="builder-1",
+            secrets=["store-token"],
+            timeout="10m",
+        ),
+        Publish(
+            web_release,
+            check=Step(
+                "pages",
+                command=["./scripts/check-pages.sh"],
+                builder="builder-1",
+                timeout="5m",
+            ),
+            on_failed_check="rollback",
+        ),
+    ],
+)
+```
+
+It is the `Step` of a candidate, with the same options, environment, secrets
+and hidden secret values ({ref}`below <candidate-steps>`). Two things differ:
+
+- `records` and `push` may be left out, both together. Then the step commits
+  nothing, and the files it changed are thrown away.
+- It runs at the commit the candidate was prebuilt from. With another `source`
+  or `branch`, it runs at the commit that was the head when you made the plan.
+  A branch that moves later changes nothing.
+
+When a step pushes records to a branch that a later host follows, the run still
+publishes the commit you approved. After the run, that host sees the pushed
+commit as new and asks for approval as usual.
+
+### A check after a publish (0.135.0)
+
+`Publish(check=Step(...))` runs a command once the host has reported that it
+runs the release. The run goes on only when the command exits with 0. A check
+has no `records`.
+
+A check that fails, or runs past its `timeout`, fails the run. By default the
+host keeps the release, and the alarm tells you. Piceli never goes back unless
+you ask for it with `on_failed_check="rollback"`.
+
+A check that could not run at all, for example because a secret is missing, says
+nothing about the release. It fails the run too, but never takes the host back.
+
+### Going back (0.135.0)
+
+With `on_failed_check="rollback"`, the build host then does what
+`piceli host rollback` does: the host switches to the system it ran before.
+`piceli gitops release plan` shows which one, for example
+`back to web-v1.0.0@1a2b3c4d5e6f`, and the approval covers it.
+
+- The run goes back only when the host runs exactly this release, and its
+  previous system is exactly the one in the plan.
+- Only that host goes back. Earlier hosts and steps stay as they are.
+- The run still ends as `failed`. The alarm comes when going back starts, and
+  again when it is over.
+- The host is then held at the old system. `piceli host unpin NAME` lets it
+  follow releases again. Do that before `resume`: the run then waits for the
+  host to take the release, and runs the check again.
+- It may take 30 minutes. If it fails, the phase says `rollback-failed` and the
+  reason is `gitops-release-rollback-failed`. Look at that host at once.
+
+Sometimes there is no way back: Piceli published no earlier system for the
+host, or the host has a `second_key=`, whose signature only a person can give.
+The plan says so before you approve. If the check then fails, the run stops and
+waits for you (`gitops-release-rollback-unavailable`).
+
+### A step runs once (0.135.0)
+
+A step can send a mail or upload a file, so Piceli never runs one twice by
+itself. This is the rule:
+
+| What happened | What the run does |
+| --- | --- |
+| The controller restarted | It goes on. The answer of the build host still counts. |
+| No build host took the step for an hour | The run fails. |
+| The step failed | The run fails. `resume` runs the step again. |
+| A build host took it and never said how it ended | The run stops (`gitops-release-step-unknown`). Look at what the step did. `resume` runs it again from the start. |
+| The step finished, and a later phase failed | `resume` does not run it again, unless you changed the step. Then it asks for approval first. |
+
+Checks follow the same rule. A host that finished is not checked again.
+
+### What steps and going back need (0.135.0)
+
+- The controller and the build hosts run Piceli 0.135.0. An older controller
+  does not accept the new composition, and the `release` commands say so.
+- The build host runs `piceli builder serve` from the same commit of the
+  composition as the controller. It takes the command from its own copy. When
+  the two differ, it does not run the step.
+- For going back, its user on the host is root, or may use `sudo` without a
+  password.
 
 ## Not in this release
 
 Nix closure candidates, a macOS build host, records-only paths and an upgrade
 environment are not part of 0.83.0.
 
+(candidate-steps)=
 ## Steps (0.99.0)
 
 A candidate's prebuild starts from the head of `release_branch` only once

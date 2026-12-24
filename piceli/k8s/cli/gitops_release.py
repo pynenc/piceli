@@ -65,13 +65,28 @@ def _document(channel: Any) -> dict[str, Any]:
 def _release(document: Mapping[str, Any], name: str) -> dict[str, Any]:
     """``release_runs.NAME`` of the status; refused when this controller runs
     no releases or its composition declares no such one."""
-    from piceli.gitops.release_runs import SINCE, UNKNOWN, UNSUPPORTED
+    from piceli.gitops.release_runs import SINCE, STEPS_SINCE, UNKNOWN, UNSUPPORTED
 
-    found = (document.get("release_runs") or {}).get(name)
-    if isinstance(found, dict):
-        return found
     controller = document.get("controller") or {}
     version = str(controller.get("version") or "unknown")
+    # 0.135.0: it goes on with the last composition it could read.
+    unread = (controller.get("composition_repo") or {}).get("failed")
+    found = (document.get("release_runs") or {}).get(name)
+    if isinstance(found, dict):
+        if unread:
+            say(
+                f"note: the controller (piceli {version}) cannot read its composition "
+                f"at {str(unread)[:12]}; this is the Release as it was before"
+            )
+        return found
+    if unread and _older(version, STEPS_SINCE) and not _older(version, SINCE):
+        reject(
+            UNSUPPORTED,
+            f"the controller runs piceli {version} and cannot read its "
+            f"composition; a Release with Step(...) or Publish(check=) needs "
+            f"{STEPS_SINCE}: upgrade it with piceli gitops enable",
+            version=version,
+        )
     if not document:
         reject("gitops-not-installed", "the controller has published no status yet")
     if "release_runs" not in document and _older(version, SINCE):
@@ -120,8 +135,16 @@ def _pick(found: Mapping[str, Any], name: str, commit: str | None) -> dict[str, 
 
 
 def _say_plan(plan: Mapping[str, Any]) -> None:
+    from piceli.gitops.release_runs import describe_back, describe_step
+
     say(f"release {plan['release']} of candidate {str(plan['candidate'])[:12]}:")
     for phase in plan["phases"]:
+        if phase["kind"] == "step":  # 0.135.0
+            first, *more = describe_step(phase)
+            say(f"  {phase['index']}. step {first}")
+            for line in more:
+                say(f"     {line}")
+            continue
         ref = phase.get("tag") or phase.get("branch")
         say(f"  {phase['index']}. publish {phase['host']} {ref}@{phase['commit'][:12]}")
         say(f"     system {phase['store_path']}")
@@ -133,6 +156,11 @@ def _say_plan(plan: Mapping[str, Any]) -> None:
                 else ""
             )
         )
+        if phase.get("check"):  # 0.135.0
+            first, *more = describe_step(phase["check"])
+            say(f"     then check {first}")
+            for line in [*more, describe_back(phase)]:
+                say(f"       {line}")
 
 
 def _reach(

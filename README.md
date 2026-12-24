@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.134
+## What's new in 0.135
 
-- **Test your Helm chart as a client installs it.** An environment runs `helm upgrade --install` with
+- **A release that checks itself and can go back.** Between hosts, a release run can now run your own
+  steps. A check after each host stops the run when it fails and, if you ask for it, takes that host
+  back to the system you approved ([how](https://docs.pynenc.org/projects/piceli/en/stable/release_candidates.html)).
+- **Test your Helm chart as a client installs it** (0.134). An environment runs `helm upgrade --install` with
   your client's chart on every deploy, with Piceli's plan, approval and checks around it
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/chart_environments.html)).
 - **Release several hosts with the laptop closed** (0.133). The controller publishes them in order, waits for

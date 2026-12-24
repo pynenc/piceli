@@ -230,6 +230,12 @@ DYNAMIC |= {
     "gitops-release-not-resumable",
     "gitops-release-superseded",
     "gitops-release-timed-out",
+    # 0.135.0: its steps, checks and going back
+    "gitops-release-step-failed",
+    "gitops-release-step-unknown",
+    "gitops-release-check-failed",
+    "gitops-release-rollback-unavailable",
+    "gitops-release-rollback-failed",
     # envs/chart_run.py: what became of a helm call (0.134.0), chosen by its
     # outcome in _Run._failed
     "chart-upgrade-failed",
