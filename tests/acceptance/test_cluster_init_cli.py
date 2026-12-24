@@ -439,3 +439,27 @@ def test_a_refused_object_is_reported_after_the_rest_of_the_plan_is_applied(
     assert body["failed"][0]["name"] == "piceli-dev-cache"
     assert ("ConfigMap", "piceli-cluster") in api.objects  # the rest was applied
     assert body["done"]
+
+
+def test_init_keeps_the_chart_kinds_gitops_enable_added(
+    cluster: tuple[FakeAPI, str], tmp_path: Path
+) -> None:
+    from piceli.gitops.install import NAME, render_foundation
+
+    api, url = cluster
+    ref = _composition(tmp_path, url)
+    planned = json.loads(_init(ref).stdout)
+    assert _init(ref, "--approve", planned["plan_hash"]).exit_code == 0
+    # `gitops enable --chart-cluster-kinds` widened the controller's ClusterRole.
+    wider = next(
+        item
+        for item in render_foundation(
+            "piceli-system", chart_kinds=("PriorityClass", "StorageClass")
+        )
+        if item["kind"] == "ClusterRole" and item["metadata"]["name"] == NAME
+    )
+    api.objects[("ClusterRole", NAME)]["rules"] = wider["rules"]
+    again = _init(ref)
+    assert again.exit_code == 0, again.output
+    assert json.loads(again.stdout)["state"] == "unchanged"
+    assert api.objects[("ClusterRole", NAME)]["rules"] == wider["rules"]

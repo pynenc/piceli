@@ -19,13 +19,18 @@
 # The controller carries `sops` (0.109.0, pinned by version and sha256) so a
 # composition's `Sops(...)` secret sources decrypt in the cluster, with the
 # age identity `piceli gitops enable` puts in the Secret `piceli-sops-age`.
+#
+# It carries `helm` (0.134.0, pinned the same way, the version CI tests the
+# charts with) for environments that install the client's Helm chart
+# (`Environment(chart=ChartInstall(...))`). Its sums are those published at
+# https://get.helm.sh/helm-v4.3.0-linux-<arch>.tar.gz.sha256sum.
 
 ARG PYTHON_IMAGE=docker.io/library/python:3.13-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed
 ARG RUST_IMAGE=docker.io/library/rust:1.97.0-slim-bookworm@sha256:6d220bf85c74e842a79da63997af8d2e74455c0b8847d8bb3a5888572334991d
 
 FROM ${RUST_IMAGE} AS rust
 
-# --- controller: piceli (with the UI it serves in the cluster), git, sops ---
+# --- controller: piceli (with the UI it serves in the cluster), git, sops, helm ---
 FROM ${PYTHON_IMAGE} AS controller
 # Links the GHCR package to the repository (its page, README and access).
 LABEL org.opencontainers.image.source="https://github.com/pynenc/piceli" \
@@ -35,6 +40,9 @@ ARG TARGETARCH
 ARG SOPS_VERSION=3.13.3
 ARG SOPS_SHA256_AMD64=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
 ARG SOPS_SHA256_ARM64=53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77
+ARG HELM_VERSION=4.3.0
+ARG HELM_SHA256_AMD64=86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb
+ARG HELM_SHA256_ARM64=31c5794dd55c66a51e6b7d2e2ac7a114ae8b1de41ff1d9ba51748ac973b06a08
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -55,6 +63,23 @@ RUN set -eu; \
     echo "$sum  /tmp/sops" | sha256sum -c -; \
     install -m 0755 /tmp/sops /usr/local/bin/sops; \
     rm /tmp/sops
+# helm (0.134.0): fetched, retried and checked like sops; only the program.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) sum="$HELM_SHA256_AMD64" ;; \
+      arm64) sum="$HELM_SHA256_ARM64" ;; \
+      *) echo "no helm for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    url="https://get.helm.sh/helm-v${HELM_VERSION}-linux-${TARGETARCH}.tar.gz"; \
+    for attempt in 1 2 3 4 5; do \
+      python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+        "$url" /tmp/helm.tgz && break; \
+      [ "$attempt" = 5 ] && exit 1; sleep 3; \
+    done; \
+    echo "$sum  /tmp/helm.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/helm.tgz -C /tmp "linux-${TARGETARCH}/helm"; \
+    install -m 0755 "/tmp/linux-${TARGETARCH}/helm" /usr/local/bin/helm; \
+    rm -r /tmp/helm.tgz "/tmp/linux-${TARGETARCH}"
 RUN --mount=type=bind,source=dist,target=/tmp/dist \
     set -eu; wheel="$(ls /tmp/dist/piceli-*.whl)"; \
     pip install --no-cache-dir "piceli[ui,telemetry] @ file://${wheel}"

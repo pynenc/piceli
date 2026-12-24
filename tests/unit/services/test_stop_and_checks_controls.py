@@ -241,3 +241,20 @@ def test_a_controller_that_is_down_wins_over_its_last_document(
     # A local state directory (no cluster) keeps the document's own state.
     del channel.client  # type: ignore[attr-defined]
     assert control.overview()["controller"]["state"] == "running"
+
+
+def test_a_chart_environment_has_no_stop_in_the_ui(tmp_path: Path) -> None:
+    """0.134.0: Helm owns its workloads; Piceli scales none of them."""
+    status = _status()
+    (rule,) = [r for r in status["controller"]["environments"] if r["name"] == "rc"]
+    rule["chart"] = "shop"
+    control, channel = _control(tmp_path, status)
+    actions = NamedEnvironmentActions(control)
+    assert actions.options("rc")["stop"] == {
+        "allowed": False,
+        "reason": "gitops-env-stop-unsupported",
+    }
+    with pytest.raises(QueryError) as rejected:
+        actions.stop("rc")
+    assert rejected.value.code == "gitops-env-stop-unsupported"
+    assert channel.requests() == {}

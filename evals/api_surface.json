@@ -1754,6 +1754,27 @@
     "publish": "PublishStep"
    }
   },
+  "ChartInstall": {
+   "attrs": [
+    "allow_cluster",
+    "describe",
+    "rollback_on_failure",
+    "secret_values",
+    "timeout"
+   ],
+   "init": [
+    "allow_cluster",
+    "chart",
+    "release",
+    "rollback_on_failure",
+    "secret_values",
+    "timeout",
+    "values"
+   ],
+   "methods": {
+    "describe": []
+   }
+  },
   "CheckContext": {
    "attrs": [
     "api_client",
@@ -10876,6 +10897,17 @@
    },
    "pydantic": true
   },
+  "SecretValues": {
+   "attrs": [
+    "keys",
+    "secret"
+   ],
+   "init": [
+    "keys",
+    "secret"
+   ],
+   "methods": {}
+  },
   "SecretVersionRef": {
    "attrs": [
     "store_id",
@@ -14189,6 +14221,7 @@
      "--builder-image",
      "--builder-selector",
      "--canary",
+     "--chart-cluster-kinds",
      "--cluster-rbac",
      "--context",
      "--credentials-secret",
@@ -16004,10 +16037,13 @@
    "candidate-step-timeout",
    "candidate-step-unrecorded-change",
    "chart-artifact-changed",
+   "chart-check-unknown",
+   "chart-controller-too-old",
    "chart-empty",
    "chart-invalid",
    "chart-out-refused",
    "chart-push-failed",
+   "chart-right-missing",
    "chart-secret-value",
    "chart-target-invalid",
    "chart-values-invalid",
@@ -16251,6 +16287,7 @@
    "gitops-controller-locked",
    "gitops-empty",
    "gitops-env-stop-declared",
+   "gitops-env-stop-unsupported",
    "gitops-git-failed",
    "gitops-history-unavailable",
    "gitops-image-unpinned",
@@ -17717,6 +17754,9 @@
    "Branches": {
     "class": "Branches"
    },
+   "ChartInstall": {
+    "class": "ChartInstall"
+   },
    "EnvConfig": {
     "class": "EnvConfig"
    },
@@ -17737,6 +17777,9 @@
    },
    "Rollout": {
     "class": "Rollout"
+   },
+   "SecretValues": {
+    "class": "SecretValues"
    },
    "Stack": {
     "class": "Stack"
@@ -18794,6 +18837,7 @@
   "piceli.bounds",
   "piceli.bundle",
   "piceli.bundle.build",
+  "piceli.bundle.chart_build",
   "piceli.bundle.guides",
   "piceli.bundle.helm",
   "piceli.bundle.images",
@@ -18841,6 +18885,8 @@
   "piceli.dev.worktree",
   "piceli.envs",
   "piceli.envs.access",
+  "piceli.envs.chart",
+  "piceli.envs.chart_rules",
   "piceli.envs.cluster",
   "piceli.envs.isolation",
   "piceli.envs.model",
@@ -18891,6 +18937,7 @@
   "piceli.infra.builders",
   "piceli.infra.builds",
   "piceli.infra.candidate_step_runner",
+  "piceli.infra.chart_env",
   "piceli.infra.cluster",
   "piceli.infra.cluster_builds",
   "piceli.infra.cluster_init",

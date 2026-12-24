@@ -20,7 +20,9 @@ environments with their own trigger (:class:`Branch`, :class:`Tag`,
 :class:`Promote`), :class:`Stack` and placement; in a composition
 (:mod:`piceli.infra`) ``follow`` maps each source to its rule and
 :meth:`Environment.per_branch` declares the branch environments. See
-``docs/environments.md``.
+``docs/environments.md``. :class:`ChartInstall` (0.134.0) makes a
+composition environment install the client's Helm chart instead; see
+``docs/gitops.md``.
 
 Importing this package reads no file and contacts nothing.
 """
@@ -28,6 +30,7 @@ Importing this package reads no file and contacts nothing.
 from typing import TYPE_CHECKING, Any
 
 from piceli.envs.access import Access, TailnetDns
+from piceli.envs.chart import ChartInstall, SecretValues
 from piceli.envs.model import (
     Branch,
     BranchEnv,
@@ -61,6 +64,7 @@ __all__ = [
     "BranchEnv",
     "BranchEnvironments",
     "Branches",
+    "ChartInstall",
     "EnvConfig",
     "EnvError",
     "EnvStatus",
@@ -68,6 +72,7 @@ __all__ = [
     "Placement",
     "Promote",
     "Rollout",
+    "SecretValues",
     "Stack",
     "Tag",
     "TailnetDns",

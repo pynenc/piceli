@@ -488,6 +488,9 @@ env = {"APP_RELEASE": HelmRelease.name, "APP_NAMESPACE": HelmRelease.namespace}
 the chart sets to `{{ .Release.Name }}`; in a kustomize bundle or a
 `piceli deploy` the annotation is absent and the variable is empty.
 
+To test this chart in your own cluster on every push, let a GitOps environment
+install it: {doc}`chart_environments` (0.134.0).
+
 ### Values that need other values (0.95.0)
 
 Some optional objects are useful only with others. A collector that sends
