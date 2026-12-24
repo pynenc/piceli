@@ -2175,7 +2175,9 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "(dev-command-failed), timed out, ran out of memory, was cancelled or "
             "the run broke; 2 refused (dev-not-enabled, dev-ref-unknown, "
             "dev-source-invalid, dev-profile-unknown, dev-run-invalid). The run's "
-            "Job is removed on every outcome. 0.22.0: a quarantined build host is "
+            "Job is removed on every outcome. 0.129.0: exit 1 also when a file "
+            "that --artifact asks for is over --artifact-max "
+            "(dev-artifacts-too-large). 0.22.0: a quarantined build host is "
             "skipped (said on stderr); a run showing a machine-health sign "
             "records an event on its host (health and host_quarantined in the "
             "result).",

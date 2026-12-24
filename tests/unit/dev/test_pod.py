@@ -240,6 +240,32 @@ def test_artifacts_are_collected_for_the_client(tmp_path: Path) -> None:
     assert done["result"]["artifacts"] == ["a.txt", "target/rep/junit.xml"]
 
 
+def test_an_artifact_over_the_limit_is_named_and_fails_the_run(tmp_path: Path) -> None:
+    """0.129.0: it was dropped without a word, with every file after it."""
+    command = [
+        "sh",
+        "-c",
+        "head -c 5000 /dev/zero > b.bin; echo a > a.txt; echo c > c.txt",
+    ]
+    data = _archive({"app/x.txt": "x"})
+    spec = _spec(
+        data, command, artifacts=["*.txt", "*.bin"], artifact_max_bytes=1000,
+        collect_timeout_seconds=0.01,
+    )  # fmt: skip
+    result, lines = _run(tmp_path, data, spec)
+    assert result["artifacts"] == ["a.txt", "c.txt", "x.txt"]
+    assert result["artifacts_left_out"] == [{"name": "b.bin", "bytes": 5000}]
+    assert (result["state"], result["reason"]) == ("failed", "dev-artifacts-too-large")
+    assert result["exit_code"] == 0 and result["artifact_max_bytes"] == 1000
+    assert "b.bin" in result["message"] and "--artifact-max" in result["message"]
+    assert any("b.bin" in line for line in lines if line.startswith("[piceli-dev]"))
+    # A command that failed keeps its own reason; the file is still named.
+    failing = {**spec, "command": ["sh", "-c", command[2] + "; exit 3"]}
+    result, _ = _run(tmp_path, data, failing, "second")
+    assert (result["reason"], result["exit_code"]) == ("dev-command-failed", 3)
+    assert result["artifacts_left_out"] == [{"name": "b.bin", "bytes": 5000}]
+
+
 def test_old_free_lineages_are_evicted_over_the_cache_size(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     for key, used in (("old-key", 1), ("new-key", 2)):

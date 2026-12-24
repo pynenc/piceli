@@ -420,7 +420,8 @@ dir, so every worktree of a repository builds warm on the same lineages),
 `--cwd` (where the command runs inside it), `--source NAME=PATH[@REF]`
 (repeat), `--profile`, `--priority round|agent|normal`, `--requester`,
 `--artifact GLOB` (repeat; `target/...` is the cargo target directory),
-`--artifacts-dir`, `--queue-timeout`, `--unschedulable-seconds` (0.35.0,
+`--artifacts-dir`, `--artifact-max SIZE` (0.129.0, default `512Mi`: the most
+all artifacts may hold together), `--queue-timeout`, `--unschedulable-seconds` (0.35.0,
 default 60), `--quiet` (no streamed log), `--keep` (keep the Job), `--json`.
 
 **Never a silent wait** (0.35.0). A new run says at once what it waits
@@ -979,6 +980,10 @@ span per phase (`queue`, `sync`, `fetch`, `build`, `test`), an event
   packages in `Cargo.lock` (`hit_ratio`).
 - `log_tail`: the last 80 lines, when the command did not pass.
 - `artifacts`: the local paths of copied files.
+- `artifacts_left_out` (0.129.0): the files that did not fit in
+  `artifact_max_bytes` (`--artifact-max`), each with its `name` and `bytes`.
+  The run then ends as `failed` with `dev-artifacts-too-large`, also when the
+  command passed (`exit_code` stays `0`). The files that fit are copied.
 - `publish` and `published` (0.103.0): the outputs the run was asked to
   keep, their keys, and which were kept; see
   {ref}`dev-builds-publish`.
@@ -1225,6 +1230,7 @@ push another's out. The plan lists them under `tag_patterns`.
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `dev-command-failed` | The command exited non-zero | Read `first_error` and `log_tail`, fix, run again; with `cache.suspect`, `piceli dev cache clear --lineage NAME` |
+| `dev-artifacts-too-large` | The command passed, but files that match `--artifact` do not fit in the limit (0.129.0) | Raise `--artifact-max`, or copy fewer or smaller files |
 | `dev-cache-clear-failed` | `dev cache clear`'s Job ended without a result | Check its pod in `piceli-dev`; run it again |
 | `dev-registry-src-damaged` | A crate's extracted source in the cargo home was damaged again after a fresh extraction, or could not be removed (0.77.0) | Check the build host's disk and memory; `piceli dev cache clear --registry-src` |
 | `dev-run-timed-out` | Over the profile's `timeout` (process group killed) | Split the command or find what hangs |

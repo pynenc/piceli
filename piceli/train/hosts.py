@@ -38,6 +38,8 @@ from piceli.train.runner import Command, Completed, LocalRunner, now_iso
 
 #: The run's requester priority on a build host's queue.
 PRIORITY = "round"
+#: 0.129.0: a step's declared outputs together (512 MiB dropped large ones).
+OUTPUTS_MAX_BYTES = 32 << 30
 
 
 class PlacedRunner(Protocol):
@@ -161,6 +163,7 @@ class DevHostRunner:
                 priority=PRIORITY,
                 artifacts=artifact_globs(command.outputs),
                 artifacts_dir=Path(scratch),
+                artifact_max_bytes=OUTPUTS_MAX_BYTES,
                 queue_timeout=float(command.timeout or 3600.0),
             )
             try:

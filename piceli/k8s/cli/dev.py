@@ -184,6 +184,18 @@ def _run_env(items: Sequence[str]) -> dict[str, str]:
     return env
 
 
+def _artifact_max(value: str) -> int:
+    """0.129.0: ``--artifact-max`` (``4Gi``) in bytes."""
+    from piceli.dev.model import DevError, bytes_of
+
+    size = bytes_of(value)
+    if size <= 0:
+        raise DevError(
+            "dev-run-invalid", f"--artifact-max {value}: give a size such as 4Gi"
+        )
+    return size
+
+
 @app.command("run")
 def run(
     command: Annotated[
@@ -278,6 +290,14 @@ def run(
     artifacts_dir: Annotated[
         Path, typer.Option("--artifacts-dir", help="Where artifacts land (under RUN/)")
     ] = Path("piceli-dev-artifacts"),
+    artifact_max: Annotated[
+        str,
+        typer.Option(
+            "--artifact-max",
+            help="The most all artifacts may hold together; a run with a file "
+            "over it fails (0.129.0)",
+        ),
+    ] = "512Mi",
     env: Annotated[
         list[str] | None,
         typer.Option(
@@ -373,6 +393,7 @@ def run(
             priority=priority,
             artifacts=list(artifact or ()),
             artifacts_dir=artifacts_dir,
+            artifact_max_bytes=_artifact_max(artifact_max),
             queue_timeout=float(queue_timeout),
             unschedulable_timeout=float(unschedulable_seconds),
             keep=keep,
@@ -547,6 +568,8 @@ def _record_health(chosen: Any, result: dict[str, Any]) -> None:
 
 def _finish_run(result: dict[str, Any], quiet: bool, as_json: bool) -> None:
     say(run_summary(result))
+    if result.get("reason") == "dev-artifacts-too-large":  # 0.129.0
+        say(str(result.get("message")))
     if result.get("state") != "passed" and result.get("first_error"):
         say("first error:")
         for line in result["first_error"]:

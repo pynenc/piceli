@@ -4,6 +4,23 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.129.0
+
+- **An image build no longer downloads every Rust crate again.** On a docker build host
+  (`piceli builder serve`), and in the Job of `piceli build job`, cargo's downloads
+  now stay in the build cache ({ref}`how <build-host-cargo-home>`). They count toward the
+  cache's size limit and are the last thing it removes.
+- **The first Rust build after this update compiles everything once more**, because cargo
+  rebuilds a crate whose source folder moved. If you update from 0.127 or older, this and
+  the same step of 0.128.0 happen together, once.
+- **`piceli dev run` no longer drops large artifacts without a word.** When the files that
+  match `--artifact` were over 512 MiB together, the ones that did not fit, and every
+  file after them, were missing from a run that had passed. Now each file that fits is
+  copied, the log and the result (`artifacts_left_out`) name the others with their sizes,
+  and the run fails with `dev-artifacts-too-large`.
+- **New: `piceli dev run --artifact-max SIZE`** raises that limit (`4Gi`, for example).
+  Train steps on a build host and `piceli dev nix build --artifact` now allow 32 GiB.
+
 ## Version 0.128.0
 
 - **A development run and an image build of the same source now make the same Rust

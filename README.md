@@ -63,9 +63,13 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.128
+## What's new in 0.129
 
-- **What you tested is what you ship.** A development run and an image build of the same
+- **Rust image builds download each crate once.** A build host keeps cargo's downloads in
+  its cache ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **No file goes missing quietly.** `piceli dev run` names every artifact over the size
+  limit and fails, and `--artifact-max` raises the limit.
+- **What you tested is what you ship** (0.128). A development run and an image build of the same
   source now make the same Rust program, byte for byte
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/host_builds.html)).
 - **A smaller Piceli** (0.127). `piceli operator`, its old local dashboard and

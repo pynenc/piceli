@@ -6594,6 +6594,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "dev",
     ),
     _E(
+        "dev-artifacts-too-large",
+        "Artifacts over the size limit",
+        "0.129.0: the command passed, but files that match `--artifact` do not fit in the limit for all of a run's artifacts together (512 MiB unless `--artifact-max` says otherwise). The files that fit were copied; `artifacts_left_out` lists the others with their sizes. Before 0.129.0 they were dropped without a word.",
+        "Raise the limit (`--artifact-max 4Gi`), copy fewer files, or make them smaller (strip debug information).",
+        True,
+        "dev",
+    ),
+    _E(
         "dev-cache-over-cap",
         "Run's cache lineage over its cap",
         "0.38.1: while the command ran, its lineage (the run's tree and cargo target in the shared cache) grew past its cap, the cache's budget (`cache_budget` of `cache_size`) less what the rest of the cache holds, or the cache's disk fell under 15% free while the lineage grew. 0.53.0: only when no other run held a lineage (while others do, the youngest run pauses and the rest continue), so this lineage alone is larger than the budget. The run was stopped and the lineage evicted, so the next run builds it cold. On `local-path` storage a claim's size is never enforced: without this stop one run could fill the node's disk.",

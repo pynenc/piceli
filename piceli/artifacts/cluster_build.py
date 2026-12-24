@@ -396,6 +396,7 @@ def _claim(
 #: ``GIT_ASKPASS`` reading the environment, never a URL, argument or log line.
 _SCRIPT = f"""set -eu
 export HOME={_WORK_DIR}/home GIT_TERMINAL_PROMPT=0
+export CARGO_HOME="${{CARGO_HOME:-{_CACHE_DIR}/cargo-home}}"
 mkdir -p "$HOME" {_WORK_DIR}/src {_WORK_DIR}/out
 cat > {_WORK_DIR}/askpass <<'ASK'
 #!/bin/sh

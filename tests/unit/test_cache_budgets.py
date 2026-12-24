@@ -310,6 +310,57 @@ def test_a_docker_build_host_passes_its_limits_to_every_build() -> None:
     assert size not in calls[0] and size in calls[1]
 
 
+def test_cargos_downloads_are_the_last_to_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.129.0: small, and every Rust build uses them; but never without a limit."""
+    cache = _component_cache(tmp_path)
+    home = cache / "cargo-home"
+    (home / "registry" / "cache").mkdir(parents=True)
+    (home / "registry" / "cache" / "a.crate").write_bytes(b"x" * 16384)
+    cache_budget.mark_used(cache, [home], now=0)  # the oldest of the three
+    assert cache_budget.enforce(cache, 40_000)["evicted"] == ["target/old"]
+    with cache_budget.in_use(cache, [home]):
+        report = cache_budget.enforce(cache, 1)
+        assert report["evicted"] == ["target/new"]
+        assert report["in_use"] == ["cargo-home"]
+    # Only a short disk: what a build used today stays until it is critical.
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (100, 1000))
+    env = cache_budget.container_env(None)
+    report = cache_budget.from_environment(cache, env)
+    assert report is not None and report["evicted"] == [] and home.is_dir()
+    monkeypatch.setattr(pod, "filesystem", lambda _path: (40, 1000))
+    report = cache_budget.from_environment(cache, env)
+    assert report is not None and report["evicted"] == ["cargo-home"]
+
+
+def test_a_host_build_holds_the_cargo_home_of_its_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from piceli.artifacts import host_execution
+
+    cache = _component_cache(tmp_path)
+    build = host_execution.HostExecution.__new__(host_execution.HostExecution)
+    build.cache = cache
+    build.stage = cache / "stage" / "shop"
+    build.target = cache / "target" / "new"
+    build.shared_target = cache / "target" / "shared"
+    seen: list[dict[str, float]] = []
+
+    def execute(_self: Any, _out: Path) -> dict[str, Any]:
+        seen.append(json.loads((cache / cache_budget.USED_FILE).read_text()))
+        return {}
+
+    monkeypatch.setattr(host_execution.HostExecution, "_execute", execute)
+    monkeypatch.setenv("CARGO_HOME", str(cache / "cargo-home"))
+    build.execute(tmp_path / "out")
+    assert "cargo-home" in seen[0]
+    # One outside the cache is not the cache's to count.
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "elsewhere"))
+    build.execute(tmp_path / "out")
+    assert not any("elsewhere" in name for name in seen[1])
+
+
 @pytest.mark.parametrize("path", ["spec", "components", "source"])
 def test_job_run_holds_the_blobs_while_it_builds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str

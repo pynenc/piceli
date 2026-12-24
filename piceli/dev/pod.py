@@ -846,6 +846,8 @@ def du(path: Path) -> int:
 #: 0.35.0: the share of a cache claim its contents may use before the least
 #: recently used lineages (or build targets) are evicted.
 CACHE_BUDGET = 0.8
+#: The artifacts of one run together, unless its spec says otherwise.
+ARTIFACT_MAX_BYTES = 512 << 20
 #: 0.35.0: the share of the cache's filesystem kept free. On a storage class
 #: without quotas (k3s ``local-path``) a claim is a directory on the node's
 #: disk: its size is not enforced and a full cache is a full node.
@@ -2658,10 +2660,25 @@ def run_command(
 # ------------------------------------------------------------------ artifacts
 
 
+def left_out_message(left_out: list[dict[str, Any]], limit: int) -> str:
+    """0.129.0: which artifacts did not fit, and the option that makes room."""
+    mib = 1 << 20
+    shown = [f"{i['name']} ({i['bytes'] / mib:.1f} MiB)" for i in left_out[:20]]
+    if len(left_out) > len(shown):
+        shown.append(f"{len(left_out) - len(shown)} more")
+    return (
+        f"{len(left_out)} artifact(s) not copied, over the {limit / mib:.0f} MiB "
+        f"limit for all of them together: {', '.join(shown)}; raise it with "
+        "--artifact-max SIZE"
+    )
+
+
 def collect(
     patterns: list[str], cwd: Path, target: Path, out: Path, limit: int
-) -> list[str]:
-    """Pack the files matching ``patterns`` (``target/...`` is the target dir)."""
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Pack the files matching ``patterns`` (``target/...`` is the target dir):
+    their names, and (0.129.0) ``{"name", "bytes"}`` of each file left out
+    because it did not fit in ``limit`` bytes with those before it."""
     found: dict[str, Path] = {}
     for pattern in patterns:
         if pattern.startswith("/") or ".." in Path(pattern).parts:
@@ -2674,18 +2691,21 @@ def collect(
             if path.is_file() and not path.is_symlink():
                 found[prefix + str(path.relative_to(base))] = path
     if not found:
-        return []
+        return [], []
     out.mkdir(parents=True, exist_ok=True)
     total = 0
-    names = []
+    names: list[str] = []
+    left_out: list[dict[str, Any]] = []
     with tarfile.open(out / "artifacts.tar.gz", "w:gz") as tar:
         for name, path in sorted(found.items()):
-            total += path.stat().st_size
-            if total > limit:
-                break
+            size = path.stat().st_size
+            if total + size > limit:
+                left_out.append({"name": name, "bytes": size})
+                continue
+            total += size
             tar.add(path, arcname=name)
             names.append(name)
-    return names
+    return names, left_out
 
 
 def _final_key(entry: Mapping[str, Any], version: str | None) -> str:
@@ -2982,6 +3002,7 @@ def main(
     min_free = float(spec.get("cache_min_free_ratio") or 0)
     tree = work / "tree"
     collected = False
+    passed = False
     version: str | None = None  # 0.105.0: the toolchain's identity in a key
     # 0.124.0: claimed as early as the key is known: at once, or after the
     # toolchain probe when its version is in the key.
@@ -3653,14 +3674,22 @@ def main(
             )
         else:
             result.update(state="failed", reason="dev-command-failed")
+        passed = result["state"] == "passed"
         timeline.phase("artifacts")
-        result["artifacts"] = collect(
-            list(spec.get("artifacts") or ()),
-            cwd,
-            target,
-            work / "out",
-            int(spec.get("artifact_max_bytes") or 512 << 20),
+        max_bytes = int(spec.get("artifact_max_bytes") or ARTIFACT_MAX_BYTES)
+        result["artifacts"], left_out = collect(
+            list(spec.get("artifacts") or ()), cwd, target, work / "out", max_bytes
         )
+        if left_out:
+            # 0.129.0: never without a word, and a run that lacks a file it was
+            # asked for has not passed.
+            why = left_out_message(left_out, max_bytes)
+            emit(f"[piceli-dev] {why}")
+            result.update(artifacts_left_out=left_out, artifact_max_bytes=max_bytes)
+            if passed:
+                result.update(
+                    state="failed", reason="dev-artifacts-too-large", message=why
+                )
         collected = bool(result["artifacts"])
     except RunError as error:
         result.update(
@@ -3675,7 +3704,7 @@ def main(
             try:
                 result["published"] = publish(
                     list(spec["publish"]),
-                    result["state"] == "passed",
+                    passed,
                     None if lineage is None else lineage.path,
                     cache,
                     spec.get("run"),
