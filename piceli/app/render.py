@@ -158,9 +158,13 @@ def render_app_target(
         is given and the target yields no App.
     """
     composition, app = _render_app_target(target, context, env)
-    # As a release applies it: content digests on every workload (raw
-    # compositions included) and no opt-out marker.
-    return strip_roll_markers(content_digests(composition)), app
+    return as_released(composition), app
+
+
+def as_released(composition: DeploymentComposition) -> DeploymentComposition:
+    """As a release applies it: content digests on every workload (raw
+    compositions included) and no opt-out marker."""
+    return strip_roll_markers(content_digests(composition))
 
 
 def _render_app_target(

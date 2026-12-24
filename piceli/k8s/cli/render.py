@@ -302,6 +302,7 @@ def _render_pipeline(
         )
     try:
         context, composition = offline_composition(pipeline)
+        composition = rendering.as_released(composition)
     except PipelineError as error:
         model = error.code == "render-model-invalid"
         reject("render-model-invalid" if model else "render-target-invalid", str(error))

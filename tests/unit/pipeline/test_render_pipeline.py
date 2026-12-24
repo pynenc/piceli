@@ -117,3 +117,39 @@ def test_render_app_still_uses_an_empty_context(tmp_path: Path) -> None:
     # The App alone knows no nodes: node="core" is refused as before.
     assert result.exit_code == 2
     assert json.loads(result.stdout)["reason"] == "render-model-invalid"
+
+
+def test_a_pipeline_renders_what_a_release_applies(tmp_path: Path) -> None:
+    """Digests of the configuration the pods read, and no opt-out marker."""
+    module = tmp_path / "digests.py"
+    module.write_text(
+        """
+from piceli import App, Pipeline, Target
+
+target = Target.kubeconfig("missing.yaml", context="c", namespace="shop")
+app = App("shop")
+settings = app.config("settings", {"greeting": "hello"})
+IMAGE = "registry.example.org/web@sha256:" + "a" * 64
+app.deployment("web", image=IMAGE, env={"GREETING": settings.key("greeting")})
+app.deployment(
+    "kept", image=IMAGE, env={"GREETING": settings.key("greeting")}, roll_on_change=False
+)
+pipeline = Pipeline(app, target)
+"""
+    )
+    result = CliRunner().invoke(
+        cli, ["render", f"{module}:pipeline", "--format", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    workloads = {
+        resource["manifest"]["metadata"]["name"]: resource["manifest"]
+        for component in json.loads(result.stdout)["components"]
+        for resource in component["resources"]
+        if resource["manifest"]["kind"] == "Deployment"
+    }
+    digest = "piceli.io/configmaps-digest"
+    template = workloads["web"]["spec"]["template"]["metadata"]
+    assert digest in template["annotations"]
+    kept = workloads["kept"]["spec"]["template"]["metadata"]
+    assert digest not in (kept.get("annotations") or {})
+    assert "piceli.io/roll-on-change" not in json.dumps(workloads)

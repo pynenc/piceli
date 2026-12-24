@@ -22,6 +22,11 @@ For detailed information on each version, please visit the [Piceli GitHub Releas
 - **Fixed:** `Secrets(x={"type": "import", …})` was accepted, and `--plan` then ended in a
   Python traceback. A value that is not a generator is now refused at once
   (`pipeline-invalid`).
+- **Fixed:** `piceli render app.py:pipeline` left out the configuration digests that
+  `piceli deploy` puts on each workload ({ref}`roll-on-change`), and printed Piceli's own
+  `piceli.io/roll-on-change` marker. An `App` was right. If Argo CD or Flux applies files
+  you write with `--out` from a `Pipeline`, the next write adds the digests: pods that read
+  a ConfigMap or Secret are replaced once, and from then on when their configuration changes.
 - **Changed (preview command):** the generated file has no `build(ctx)` function any more,
   secret inputs are named `web_token_token` instead of `web-token-token`, and the app name
   has at most 42 characters, as in a `Pipeline`. If you import for a `release.toml`, use the
