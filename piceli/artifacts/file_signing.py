@@ -56,6 +56,7 @@ __all__ = [
     "save_signing_key",
     "sign",
     "sign_file",
+    "signing_principal",
     "verify",
 ]
 
@@ -263,22 +264,43 @@ def public_key_line(key: Ed25519PrivateKey, comment: str | None = None) -> str:
     return f"{text} {comment}" if comment else text
 
 
+def check_principal(principal: str) -> str:
+    """Refuse (``sign-principal-invalid``) what cannot be the first field of
+    an ``allowed_signers`` line, which OpenSSH ends at the first space."""
+    if _WORD.fullmatch(principal):
+        return principal
+    why = (
+        "has a space, and a principal is one word"
+        if any(c.isspace() for c in principal)
+        else "is not a principal: 1 to 128 letters, digits and @._+-, starting "
+        "with a letter or digit"
+    )
+    raise SigningError(
+        "sign-principal-invalid",
+        f"--principal {principal!r} {why}, for example release@example.org "
+        "(free text goes in --comment)",
+    )
+
+
 def allowed_signers_line(
     public_key: str, principal: str, namespace: str = NAMESPACE
 ) -> str:
     """The ``allowed_signers`` line ``ssh-keygen -Y verify -I PRINCIPAL`` reads."""
-    if not _WORD.fullmatch(principal):
-        raise SigningError("sign-file-invalid", "invalid principal")
+    check_principal(principal)
     _check_namespace(namespace)
     parse_public_key(public_key)
     key = " ".join(public_key.split()[:2])
     return f'{principal} namespaces="{namespace}" {key}'
 
 
-def save_signing_key(name: str, private: str, comment: str | None = None) -> str:
-    """Store ``private`` as credential ``name`` (kind ``signing-key``); its public key."""
+def save_signing_key(
+    name: str, private: str, comment: str | None = None, principal: str | None = None
+) -> str:
+    """Store ``private`` as credential ``name`` (kind ``signing-key``) with
+    the principal it signs as (default: ``name``); its public key."""
     from piceli.infra.machines.credentials import _write
 
+    principal = check_principal(principal or name)
     key = private_key_of(private)
     public = public_key_line(key, comment)
     del key
@@ -289,9 +311,26 @@ def save_signing_key(name: str, private: str, comment: str | None = None) -> str
             "kind": KIND,
             "value": base64.b64encode(private.encode()).decode(),
             "public_key": public,
+            "principal": principal,
         },
     )
     return public
+
+
+def signing_principal(name: str) -> tuple[str, bool]:
+    """The principal of the stored key ``name``, and whether it was recorded.
+
+    A key stored before 0.131.0 has none: it keeps the one its
+    ``allowed_signers`` line always had, the first word of its comment (or
+    ``name``), so the files made from it do not change."""
+    from piceli.infra.machines.credentials import read_stored
+
+    _, body = read_stored(name, KIND)
+    recorded = body.get("principal")
+    if isinstance(recorded, str) and _WORD.fullmatch(recorded):
+        return recorded, True
+    words = str(body.get("public_key") or "").split()
+    return (words[2] if len(words) > 2 else name), False
 
 
 def load_signing_key(name: str) -> tuple[Ed25519PrivateKey, str]:

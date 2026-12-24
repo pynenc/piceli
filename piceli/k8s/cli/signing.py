@@ -33,8 +33,16 @@ def signing_key_secret(
         str | None,
         typer.Option(
             "--comment",
-            help="The public key's comment and the allowed_signers principal "
-            "(default: NAME)",
+            help="The public key's comment, free text (default: NAME)",
+        ),
+    ] = None,
+    principal: Annotated[
+        str | None,
+        typer.Option(
+            "--principal",
+            help="Who the key signs as in allowed_signers (ssh-keygen -I), one "
+            "word such as release@example.org (default: NAME, or what a stored "
+            "key has)",
         ),
     ] = None,
     replace: Annotated[
@@ -51,9 +59,11 @@ def signing_key_secret(
         KIND,
         SigningError,
         allowed_signers_line,
+        check_principal,
         generate_private_key,
         load_signing_key,
         save_signing_key,
+        signing_principal,
     )
     from piceli.infra.machines.credentials import credential_present
     from piceli.infra.machines.model import InfraError
@@ -63,10 +73,15 @@ def signing_key_secret(
     if generate and file is not None:
         reject("infra-prompt-required", "pass one of --generate or --file")
     label = comment or name
+    recorded = True
     with _guard():
         try:
+            if principal is not None:
+                check_principal(principal)  # before anything is stored
             if not generate and file is None:
                 public = load_signing_key(name)[1]
+                if principal is None:
+                    principal, recorded = signing_principal(name)
                 state = "present"
             else:
                 if credential_present(name) and not replace:
@@ -83,16 +98,22 @@ def signing_key_secret(
                         private = file.expanduser().read_text()
                     except (OSError, UnicodeDecodeError):
                         reject("infra-credential-invalid", "the key file is unreadable")
-                public = save_signing_key(name, private, label)
+                principal = principal or name
+                public = save_signing_key(name, private, label, principal)
                 del private
                 state = "stored"
-            principal = public.split()[2] if len(public.split()) > 2 else label
             signers = allowed_signers_line(public, principal)
         except (SigningError, InfraError) as error:
             reject(error.code, str(error))
     say(f"credential {name} ({KIND}); the private key was not printed")
     say(f"public key: {public}")
     say(f"allowed_signers: {signers}")
+    if not recorded and principal != name:
+        say(
+            f"  principal {principal!r}: the first word of the comment, as before "
+            "0.131.0, so allowed_signers files made from this key still match; "
+            "--principal NAME prints another"
+        )
     emit_json(
         {
             "state": state,
@@ -100,6 +121,7 @@ def signing_key_secret(
             "kind": KIND,
             "public_key": public,
             "allowed_signers": signers,
+            "principal": principal,
         }
     )
 

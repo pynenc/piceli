@@ -9,7 +9,9 @@ command needs them and go to OpenTofu through its environment, never as an
 argument; they are never printed, logged or put in a plan. A file another
 user can read is refused (``infra-credential-unsafe``). ``piceli secrets
 delete NAME`` removes one (:func:`delete_credential`), without reading its
-value out.
+value out. A credential the owner protected (``piceli secrets protect``)
+keeps its value in the macOS Keychain and only a pointer in the file
+(:mod:`~.credential_protection`).
 
 Importing this module is side-effect free.
 """
@@ -31,8 +33,10 @@ __all__ = [
     "delete_credential",
     "generate_passphrase",
     "load_credential",
+    "read_stored",
     "save_credential",
     "save_parts",
+    "write_file",
 ]
 
 CREDENTIALS_ENV = "PICELI_CREDENTIALS_DIR"
@@ -181,6 +185,28 @@ def save_parts(name: str, provider: str, parts: dict[str, str]) -> Path:
 
 
 def _write(name: str, content: dict[str, object]) -> Path:
+    """Store ``content`` under ``name``; a protected name stays protected."""
+    from piceli.infra.machines.credential_protection import marker, rewrite
+
+    held = marker(name, _json(_path(name)))
+    if held is not None:
+        return rewrite(name, content, held)
+    return write_file(name, content)
+
+
+def _json(path: Path) -> object:
+    """The JSON of a stored file, ``None`` when missing or damaged."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_file(
+    name: str, content: dict[str, object], *, mtime: float | None = None
+) -> Path:
+    """Replace the file of ``name`` by ``content`` as it is (atomic,
+    ``0600``); ``mtime`` keeps a time, when only the storage changes."""
     path = _path(name)
     directory = path.parent
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -191,6 +217,8 @@ def _write(name: str, content: dict[str, object]) -> Path:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w") as handle:
             handle.write(body + "\n")
+        if mtime is not None:
+            os.utime(staged, (mtime, mtime))
         os.replace(staged, path)
     finally:
         if os.path.exists(staged):
@@ -202,12 +230,18 @@ def credential_present(name: str) -> bool:
     return _path(name).is_file()
 
 
-def load_credential(name: str, kind: str) -> str:
-    """The value stored under ``name`` (a registered refusal when missing or unsafe)."""
+def read_stored(name: str, kind: str | None = None) -> tuple[Path, dict[str, object]]:
+    """The file of ``name`` and its JSON as stored: a protected one is a
+    pointer, not unlocked. A registered refusal when missing, unsafe or
+    damaged; ``kind`` only words the command of a missing one."""
     path = _path(name)
     try:
         info = path.stat()
     except FileNotFoundError:
+        if kind is None:
+            raise InfraError(
+                "infra-credential-missing", f"no credential named {name!r}"
+            ) from None
         command = _SET_UP.get(kind, _SET_UP["provider-token"]).format(name)
         raise InfraError(
             "infra-credential-missing", f"no credential named {name!r}; run `{command}`"
@@ -223,16 +257,29 @@ def load_credential(name: str, kind: str) -> str:
         raise InfraError(
             "infra-credential-invalid", f"credential {name!r} is unreadable"
         ) from None
-    if (
-        not isinstance(body, dict)
-        or body.get("kind") != kind
-        or not isinstance(body.get("value", body.get("parts")), str | dict)
+    if not isinstance(body, dict):
+        raise InfraError(
+            "infra-credential-invalid",
+            f"credential {name!r} is {'not a ' + kind if kind else 'unreadable'}",
+        )
+    return path, body
+
+
+def load_credential(name: str, kind: str) -> str:
+    """The value stored under ``name`` (a registered refusal when missing or
+    unsafe, or protected and not readable here)."""
+    from piceli.infra.machines.credential_parts import joined
+    from piceli.infra.machines.credential_protection import resolve
+
+    _, body = read_stored(name, kind)
+    if body.get("kind") == kind:
+        body = resolve(name, body)
+    if body.get("kind") != kind or not isinstance(
+        body.get("value", body.get("parts")), str | dict
     ):
         raise InfraError(
             "infra-credential-invalid", f"credential {name!r} is not a {kind}"
         )
-    from piceli.infra.machines.credential_parts import joined
-
     return joined(name, body)
 
 
@@ -266,8 +313,12 @@ def stored_kind(name: str) -> tuple[Path, str | None]:
 def delete_credential(name: str, kind: str | None = None) -> tuple[Path, str | None]:
     """Remove the credential ``name`` (only if it holds ``kind``, when given):
     its path and the kind it held. The value is never read out."""
+    from piceli.infra.machines.credential_protection import forget
+
     path, found = stored_kind(name)
     require_kind(name, found, kind)
+    # The Keychain item first: when it cannot go, the file still names it.
+    forget(name, _json(path))
     path.unlink()
     return path, found
 

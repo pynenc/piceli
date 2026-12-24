@@ -733,6 +733,7 @@ $ piceli secrets backup --to /Volumes/backup/piceli-secrets.age --force   # late
   sha256 and names of the last backup (never a value).
 - **Is it current?** `backup --json` reports `staleness`: the last backup's
   time, the newest file's, and the names changed or added since.
+- **`--to` is required.** Without it the command prints the full form to use.
 
 On a new machine, install Piceli and age, then:
 
@@ -747,6 +748,48 @@ and writes nothing; `--approve DIGEST` restores those. An archive with an
 absolute path, `..`, a link or a file outside the store is refused
 (`secrets-restore-archive-invalid`). Read the identity from the password
 manager into a file only for the restore, and delete it afterwards.
+
+(protect-credentials)=
+### Keep a credential in the macOS Keychain
+
+Since 0.131.0, opt-in, one credential at a time. A stored credential is a
+`0600` file: other users cannot read it, but whoever copies the disk or your
+home directory can. On a Mac, its value can live in the login Keychain
+instead, which macOS encrypts:
+
+```console
+$ piceli secrets protect release-signing     # the value moves into the Keychain
+$ piceli sign-file dist/SHA256SUMS --key release-signing   # reads it as before
+$ piceli secrets unprotect release-signing   # back into the 0600 file
+```
+
+- **What it does.** `protect` makes a new Keychain item, reads it back,
+  compares it, and only then replaces the file by a pointer without the
+  value. `unprotect` checks the file before it removes the item. The value
+  is never printed and never in a command's argument list.
+- **It stays protected.** Storing the credential again (`--replace`, a new
+  S3 pair from `infra apply`, a restore) writes to the Keychain too, until
+  you run `unprotect`. `piceli secrets delete` removes the item as well.
+- **Where it cannot be read** the command stops with
+  `infra-credential-locked`: the Keychain is locked, over SSH, in a job
+  without a login session, on Linux. It never uses another copy. **Leave
+  what a build host, a controller or an unattended job reads as a plain
+  file.** `infra-credential-protected-missing` means the item is gone.
+- **What it does not stop.** While you are logged in, the Keychain is
+  unlocked and a program running as you can read the item, as Piceli does.
+  For a key that must ask each time, use an SSH agent with a passphrase or a
+  hardware key (`piceli sign-file --agent`).
+- **Old copies.** Backups of your disk made before may still hold the plain
+  file. If that matters, make a new key and protect it.
+- **Piceli's own backup** holds the value, encrypted with age like the rest,
+  so it does not depend on this Mac. Run it where the Keychain is unlocked.
+  Restored elsewhere, the credential is a plain `0600` file; the restore
+  names it (`unprotected`).
+- **Limits.** Up to about 2800 bytes (keys and tokens fit; large user data
+  does not), a two-part credential stored by part, and Piceli 0.131.0 or
+  later wherever that store is read. An older one refuses a protected
+  credential (`infra-credential-invalid`), and its `secrets backup` archives
+  only the pointer, without the value.
 
 (build-host-secrets)=
 ### Moving a build host's keys there
@@ -856,6 +899,7 @@ the command line with their approvals.
 | `piceli secrets delete NAME [--kind KIND] [--yes]` | Delete a stored credential (asks first; never printed) | 0, 2, 3 |
 | `piceli secrets backup --to PATH [--recipient R] [--force] [--single-recipient]` | Back the store up, encrypted with age (two recipients) | 0, 1, 2 |
 | `piceli secrets backup-key --out PATH [--add] [--force]` | Create the offline age key; print only its recipient | 0, 1, 2 |
+| `piceli secrets protect NAME`, `piceli secrets unprotect NAME` | Move a credential's value into the macOS Keychain, or back | 0, 2 |
 | `piceli secrets restore PATH [--identity F] [--approve DIGEST]` | Restore it (plans first into a used store) | 0, 1, 2, 3 |
 
 `--tofu PATH` (or `$PICELI_TOFU`) chooses the OpenTofu binary; otherwise

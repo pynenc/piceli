@@ -168,6 +168,16 @@ def _no_foreign_process_groups(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_keychain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """No test reaches the developer's macOS Keychain: the ``security``
+    program is a missing file unless a test names a fake one."""
+    missing = tmp_path_factory.getbasetemp() / "no-real-security"
+    monkeypatch.setenv("PICELI_SECURITY", str(missing))
+
+
+@pytest.fixture(autouse=True)
 def _no_ambient_cluster(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,

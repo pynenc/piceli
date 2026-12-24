@@ -65,6 +65,7 @@ _TITLES = {
 
 
 def _document(ref: str) -> dict[str, Any]:
+    from piceli.infra.machines.model import InfraError
     from piceli.infra.machines.secrets_status import report
     from piceli.k8s.cli.host import _is_ref, load_module_of
 
@@ -76,6 +77,8 @@ def _document(ref: str) -> dict[str, Any]:
         return report(name, vars(module), attr)
     except LookupError:
         reject("infra-not-found", f"{name} has no attribute {attr}")
+    except InfraError as error:  # an age identity in a locked Keychain
+        reject(error.code, str(error))
     except ValueError:
         reject(
             "secrets-nothing-declared",

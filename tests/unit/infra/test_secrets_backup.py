@@ -168,6 +168,18 @@ def test_backup_refuses_without_age(
     assert not (homes / "b.age").exists()
 
 
+def test_backup_without_to_prints_the_full_form(homes: Path) -> None:
+    done = _run("backup")
+    assert done.exit_code == 2
+    assert json.loads(done.stdout)["reason"] == "secrets-backup-destination-missing"
+    assert "piceli secrets backup --to FILE --recipient age1..." in done.output
+    one = _run("backup", "--only", "hcloud")
+    assert "piceli secrets backup --only hcloud --to FILE --recipient" in one.output
+    sb.remember_recipients(["age1" + "q" * 58, "age1" + "p" * 58])
+    later = _run("backup")
+    assert "uses the remembered recipients" in later.output
+
+
 def test_backup_needs_recipients_and_a_store(homes: Path) -> None:
     if not AGE:
         pytest.skip("age is not on PATH")
