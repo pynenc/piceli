@@ -568,6 +568,13 @@ def _name(manifest: Mapping[str, Any]) -> str:
     return f"{manifest['kind']}/{manifest['metadata']['name']}"
 
 
+def _runs(
+    hooks: Iterable[tuple[dict[str, Any], tuple[str, ...]]],
+) -> list[tuple[dict[str, Any], tuple[str, ...]]]:
+    """The hooks of a deploy: all but the chart's tests."""
+    return [item for item in hooks if set(item[1]) - {"test", "test-success"}]
+
+
 class _Run:
     """One call of :func:`run_chart` (it holds the environment's lock)."""
 
@@ -919,6 +926,7 @@ class _Run:
                 "--dry-run=server", "--output", "json",
             )  # fmt: skip
             if not output.ok:
+                self._explain_scope(output)
                 raise failed(output)
             body = self._release_json(output)
             objects = self._documents(str(body.get("manifest") or ""))
@@ -935,9 +943,36 @@ class _Run:
             *(("--is-upgrade",) if recovery["action"] == "rollback" else ()),
         )  # fmt: skip
         if not output.ok:
+            self._explain_scope(output)
             raise failed(output)
+        return self._split_hooks(output.stdout)
+
+    def _explain_scope(self, planned: Output) -> None:
+        """Say that a cluster-wide object is not allowed, if that is the reason.
+
+        Helm reads every object while it plans. Without rights to a kind that
+        the environment does not allow, it fails with the API server's words,
+        so the objects are rendered without the cluster.
+
+        :raises EnvError: ``chart-cluster-scope``.
+        """
+        if planned.state != "failed":
+            return
+        output = self.helm.run("template", self.release_name, *self.files)
+        if not output.ok:
+            return
+        try:
+            objects, hooks = self._split_hooks(output.stdout)
+            self._check_scope([*objects, *(item for item, _ in _runs(hooks))])
+        except EnvError as error:
+            if error.code == "chart-cluster-scope":
+                raise
+
+    def _split_hooks(
+        self, text: str
+    ) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], tuple[str, ...]]]]:
         objects, hooks = [], []
-        for manifest in self._documents(output.stdout):
+        for manifest in self._documents(text):
             events = _annotations(manifest).get(HOOK)
             if events is None:
                 objects.append(manifest)
@@ -1062,7 +1097,7 @@ class _Run:
         recovery = self._recovery(release)
         base = release.base
         rendered, hooks = self._render(recovery)
-        hooks = [item for item in hooks if set(item[1]) - {"test", "test-success"}]
+        hooks = _runs(hooks)
         self._check_scope([*rendered, *(item for item, _ in hooks)])
         new = {self._key(item): item for item in rendered}
         old = {self._key(item): item for item in self._base_manifests(base)}
