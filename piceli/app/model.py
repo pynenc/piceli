@@ -867,6 +867,99 @@ class ClaimTemplate(_Volume):
         }
 
 
+#: Where client libraries look for the service account's credentials.
+SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def token_sources(
+    expiration_seconds: int, audience: str | None = None
+) -> list[dict[str, Any]]:
+    """Projected sources with the pod's token (``token``) and the cluster CA
+    (``ca.crt``), which Kubernetes keeps in a ConfigMap of every namespace."""
+    return [
+        {
+            "serviceAccountToken": _compact(
+                path="token", expirationSeconds=expiration_seconds, audience=audience
+            )
+        },
+        {
+            "configMap": {
+                "name": "kube-root-ca.crt",
+                "items": [{"key": "ca.crt", "path": "ca.crt"}],
+            }
+        },
+    ]
+
+
+class ServiceAccountTokenVolume(_Volume):
+    """The pod's service account token, for the containers that mount it (0.131.0).
+
+    Kubernetes mounts the token into every container of a pod, or into none
+    (``automount_token=``). Set ``automount_token=False`` on the workload and
+    mount this volume in the containers that call the Kubernetes API: the
+    others get no token. Without ``automount_token=False``, a pod bound to an
+    account declared with ``app.service_account`` still gets the token in
+    every container.
+
+    It renders a ``projected`` volume with the files ``token``, ``ca.crt``
+    and ``namespace``, as Kubernetes' own mount has. Mounted at
+    ``/var/run/secrets/kubernetes.io/serviceaccount``, client libraries find
+    them with no configuration. The mount is always read-only.
+
+    Non-root containers can read it. The kubelet gives the token file mode
+    0600 and the pod's ``run_as_user`` as owner, or, with ``fs_group``, lets
+    that group read it. With neither set, the files have mode 0644.
+
+    :param expiration_seconds: Lifetime of each token, from 600 (10 minutes,
+        the Kubernetes minimum) to 2**32. The kubelet writes a new token to
+        the file before the old one expires, so a program must re-read it.
+    :param audience: Who the token is for; the API server when unset. The API
+        server refuses a token for another audience, so set it only for
+        another service that checks tokens.
+    :param name: Volume name; defaults to one derived from the mount path.
+
+    Example::
+
+        Container(
+            name="watcher",
+            image=ctx.image("watcher"),
+            volumes={
+                "/var/run/secrets/kubernetes.io/serviceaccount":
+                    ServiceAccountTokenVolume(),
+            },
+        )
+    """
+
+    kind: Literal["service-account-token"] = "service-account-token"
+    expiration_seconds: int = Field(default=3600, ge=600, le=2**32)
+    audience: str | None = Field(default=None, min_length=1)
+
+    def source(self) -> dict[str, Any]:
+        # The API server's defaults (defaultMode, apiVersion) are written out,
+        # so the live object equals the rendered one.
+        return {
+            "projected": {
+                "defaultMode": 0o644,
+                "sources": [
+                    *token_sources(self.expiration_seconds, self.audience),
+                    {
+                        "downwardAPI": {
+                            "items": [
+                                {
+                                    "path": "namespace",
+                                    "fieldRef": {
+                                        "apiVersion": "v1",
+                                        "fieldPath": "metadata.namespace",
+                                    },
+                                }
+                            ]
+                        }
+                    },
+                ],
+            }
+        }
+
+
 Volume = (
     ConfigVolume
     | SecretVolume
@@ -875,6 +968,7 @@ Volume = (
     | FilesImage
     | ExistingClaim
     | ClaimTemplate
+    | ServiceAccountTokenVolume
 )
 
 
@@ -898,6 +992,16 @@ class Mount(_Model):
 
     def __init__(self, volume: Volume, /, **data: Any) -> None:
         super().__init__(**{"volume": volume, **data})
+
+    @model_validator(mode="after")
+    def _token_directory(self) -> Mount:
+        if self.sub_path and isinstance(self.volume, ServiceAccountTokenVolume):
+            raise ValueError(
+                "a ServiceAccountTokenVolume takes no sub_path=: Kubernetes never "
+                "refreshes a sub_path mount, so the token would expire; mount "
+                "the directory"
+            )
+        return self
 
 
 # ------------------------------------------------------------------ containers
@@ -981,7 +1085,7 @@ class Container(_Model):
             volume = item.volume if isinstance(item, Mount) else item
             name = volume.volume_name(path)
             read_only = (
-                isinstance(volume, FilesImage)
+                isinstance(volume, FilesImage | ServiceAccountTokenVolume)
                 or (
                     isinstance(volume, ExistingClaim | ClaimTemplate)
                     and volume.read_only

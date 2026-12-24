@@ -170,6 +170,45 @@ def _dry_runs(api) -> list[dict]:
     ]
 
 
+TOKEN_COMPOSITION = """
+from piceli import App, Container, ServiceAccountTokenVolume
+
+PATH = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def build(ctx):
+    app = App("app")
+    app.deployment(
+        "worker",
+        image=ctx.image("api"),
+        automount_token=False,
+        sidecars=[Container(name="watcher", image=ctx.image("api"),
+                            volumes={PATH: ServiceAccountTokenVolume()})],
+    )
+    return app
+"""
+
+
+def test_a_token_volume_replans_as_no_op(release_env):
+    api, tmp_path = release_env
+    spec = tmp_path / "release.toml"
+    spec.write_text(spec.read_text().split("[secrets.password]")[0])
+    (tmp_path / "compose.py").write_text(TOKEN_COMPOSITION)
+    code, _, result = _run(tmp_path, "apply", "--auto-approve")
+    assert code == 0, result.output
+    live = api.objects[("Deployment", "worker")]["spec"]["template"]["spec"]
+    (volume,) = live["volumes"]
+    assert volume["projected"]["defaultMode"] == 0o644
+    assert volume["projected"]["sources"][0] == {
+        "serviceAccountToken": {"path": "token", "expirationSeconds": 3600}
+    }
+
+    code, planned, result = _run(tmp_path, "plan")
+    assert code == 0, result.output
+    assert _operations(planned) == {"Deployment/worker": "no-op"}
+    assert planned["diffs"] == []
+
+
 def test_unchanged_release_plans_all_noop_despite_server_defaults(release_env):
     api, tmp_path = release_env
     code, applied, result = _run(tmp_path, "apply", "--auto-approve")

@@ -10939,6 +10939,29 @@
    },
    "pydantic": true
   },
+  "ServiceAccountTokenVolume": {
+   "attrs": [
+    "audience",
+    "expiration_seconds",
+    "kind",
+    "name",
+    "source",
+    "volume_name"
+   ],
+   "init": [
+    "audience",
+    "expiration_seconds",
+    "kind",
+    "name"
+   ],
+   "methods": {
+    "source": [],
+    "volume_name": [
+     "mount_path"
+    ]
+   },
+   "pydantic": true
+  },
   "ServicePort": {
    "attrs": [
     "app_protocol",
@@ -16520,6 +16543,9 @@
    "ServiceAccount": {
     "class": "ServiceAccount"
    },
+   "ServiceAccountTokenVolume": {
+    "class": "ServiceAccountTokenVolume"
+   },
    "ServicePort": {
     "class": "ServicePort"
    },
@@ -16783,6 +16809,9 @@
    },
    "ServiceAccount": {
     "class": "ServiceAccount"
+   },
+   "ServiceAccountTokenVolume": {
+    "class": "ServiceAccountTokenVolume"
    },
    "ServicePort": {
     "class": "ServicePort"

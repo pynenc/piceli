@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from piceli.app.app import _named_items
+from piceli.app.model import ServiceAccountTokenVolume
 from piceli.importing.clean import PRIVATE, is_default, strip_defaults
 from piceli.importing.codegen import (
     Atom,
@@ -77,6 +78,7 @@ _PICELI = frozenset(
         "SecretKey",
         "SecretVolume",
         "Secrets",
+        "ServiceAccountTokenVolume",
         "ServicePort",
         "Target",
     }
@@ -810,9 +812,7 @@ class _Generator:
                 "sizeLimit",
             }:
                 return None
-            default = (
-                re.sub(r"[^a-z0-9]+", "-", mount_path.lower()).strip("-")[:63] or "root"
-            )
+            default = _path_name(mount_path)
             return call(
                 "MemoryVolume" if source.get("medium") == "Memory" else "ScratchVolume",
                 name=explicit(default),
@@ -831,6 +831,18 @@ class _Generator:
                 name=explicit(claim.replace(".", "-")[:63]),
                 read_only=literal(True) if read_only else None,
             ), read_only
+        if source_key == "projected":
+            token = _token_volume(source)
+            if token is None:
+                return None
+            return call(
+                "ServiceAccountTokenVolume",
+                name=explicit(_path_name(mount_path)),
+                expiration_seconds=literal(token.expiration_seconds)
+                if token.expiration_seconds != 3600
+                else None,
+                audience=literal(token.audience) if token.audience else None,
+            ), True
         return None
 
     def _mounts(
@@ -859,7 +871,7 @@ class _Generator:
             read_only = mount.get("readOnly") is True
             sub_path = mount.get("subPath")
             if claim_read_only and not read_only:
-                continue  # a read-only claim is always mounted read-only
+                continue  # a read-only claim or a token is always mounted read-only
             if (read_only and not claim_read_only) or sub_path:
                 expr = call(
                     "Mount",
@@ -1584,6 +1596,30 @@ def _port_name_like(value: str) -> bool:
 
 def _strings(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _path_name(mount_path: str) -> str:
+    """The volume name the typed model derives from a mount path."""
+    return re.sub(r"[^a-z0-9]+", "-", mount_path.lower()).strip("-")[:63] or "root"
+
+
+def _token_volume(source: Mapping[str, Any]) -> ServiceAccountTokenVolume | None:
+    """The typed volume that renders exactly this ``projected`` source, if any."""
+    sources = source.get("sources")
+    first = sources[0] if isinstance(sources, list) and sources else None
+    request = first.get("serviceAccountToken") if isinstance(first, dict) else None
+    if not isinstance(request, dict):
+        return None
+    try:
+        volume = ServiceAccountTokenVolume(
+            expiration_seconds=request.get("expirationSeconds", 3600),
+            audience=request.get("audience"),
+        )
+    except ValueError:
+        return None
+    path = ("spec", "template", "spec", "volumes", "*", "projected")
+    rendered = volume.source()["projected"]
+    return volume if diff(rendered, source, "Deployment", path) is SAME else None
 
 
 def _items(items: Any) -> dict[str, str] | bool | None:
