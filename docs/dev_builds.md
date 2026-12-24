@@ -644,7 +644,8 @@ folder of a crate that is gone; the sync result counts them in
 holds as well (Git tracks no empty folder, so one is a leftover of a branch
 switch).
 `CARGO_HOME` (the registry and downloaded crates) is shared per toolchain;
-cargo locks it itself.
+cargo locks it itself. Neither folder's place changes the program (0.128.0): an
+image build of the same tree makes the same one ({ref}`rust-same-bytes`).
 
 **The cache's budget** (0.35.0, held during a run since 0.38.1). On k3s
 `local-path` storage a claim is a directory on the node's disk: its

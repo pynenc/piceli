@@ -274,19 +274,27 @@ def test_the_wrapper_imports_nothing_but_the_standard_library() -> None:
         "except ImportError:\n"
         "    from piceli.dev import outputs\n"
     )
-    assert source.count(bundled) == 1 and source.count(outputs) == 1
-    source = source.replace(bundled, "").replace(outputs, "")
+    # 0.128.0: and the fixed names of cargo's folders.
+    names = (
+        "try:  # 0.128.0: bundled the same way (jobs.wrapper_source)\n"
+        "    import piceli_dev_rust_paths as rust_paths  # type: ignore[import-not-found]\n"
+        "except ImportError:\n"
+        "    from piceli.dev import rust_paths\n"
+    )
+    for block in (bundled, outputs, names):
+        assert source.count(block) == 1
+        source = source.replace(block, "")
     assert "import piceli" not in source and "from piceli" not in source
-    for name in ("toolchains.py", "outputs.py"):
+    for name in ("toolchains.py", "outputs.py", "rust_paths.py"):
         shared = Path(pod.__file__).with_name(name).read_text()
         assert "import piceli" not in shared and "from piceli" not in shared
     # Shipped as one compressed `python3 -c` argument (Linux caps one
     # argument at 128 KiB); the source itself may grow. 0.77.0: 63 KB;
-    # 0.103.0: 73 KB with the outputs module.
+    # 0.103.0: 73 KB with the outputs module; 0.128.0: 82 KB.
     from piceli.dev.jobs import wrapper_source
 
     source = wrapper_source()
-    assert len(source) < 80_000
+    assert len(source) < 90_000
     assert "piceli_dev_outputs" in source
 
 
@@ -687,6 +695,22 @@ def test_a_damaged_registry_source_is_extracted_again_and_run_once_more(
     assert (src / "chrono-0.4.45" / "src" / "lib.rs").read_text() == "extracted\n"
     assert (src / "serde-1.0.0").is_dir()  # the others stay
     assert (home / "registry" / "cache" / _INDEX / "chrono-0.4.45.crate").is_file()
+
+
+def test_a_damaged_source_is_found_by_its_fixed_name(tmp_path: Path) -> None:
+    """0.128.0: rustc names the crate's file under ``/cargo/home``; the log
+    shows the real folder and the crate is extracted again."""
+    home = _damaged_home(tmp_path)
+    script = _registry_script("damaged").replace(
+        "read \\`$CARGO_HOME/", "read \\`/cargo/home/"
+    )
+    assert "/cargo/home/registry" in script
+    data = _archive({"app/build.sh": script})
+    result, lines = _run(tmp_path, data, _spec(data, ["sh", "build.sh"]))
+    assert result["state"] == "passed", result
+    assert result["cache"]["repaired"]["crates"] == ["chrono-0.4.45"]
+    assert any(f"couldn't read `{home}/registry/src/" in line for line in lines)
+    assert not any("/cargo/home" in line for line in lines)
 
 
 def test_a_registry_source_damaged_again_fails_and_points_at_the_host(

@@ -63,10 +63,13 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.127
+## What's new in 0.128
 
-- **A smaller Piceli.** `piceli operator`, its old local dashboard and `piceli heavy` are gone
-  ([what to use instead](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
+- **What you tested is what you ship.** A development run and an image build of the same
+  source now make the same Rust program, byte for byte
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/host_builds.html)).
+- **A smaller Piceli** (0.127). `piceli operator`, its old local dashboard and
+  `piceli heavy` are gone ([what to use instead](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
 - **A deploy waits only for the images it uses** (0.125). With `early_apply=True`, an image that
   only a release needs builds after the deploy
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).

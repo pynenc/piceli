@@ -82,6 +82,37 @@ the network. Approving the plan approves that. Use the Docker builder for
 sources you do not trust.
 ```
 
+(rust-same-bytes)=
+## The same Rust program from every build
+
+rustc writes the paths of the files it compiles into the program: a panic message
+names the dependency's file under `CARGO_HOME`, or a build script's generated file
+under `CARGO_TARGET_DIR`. A development run ({doc}`dev_builds`), a build host and a
+cluster Job keep those folders in different places. Since 0.128.0 all of them write two
+fixed names instead:
+
+| Folder | Written into the program as |
+| --- | --- |
+| `CARGO_HOME` | `/cargo/home` |
+| `CARGO_TARGET_DIR` | `/cargo/target` |
+
+So one source tree, built with the same toolchain, commands and `env`, gives the same
+program wherever Piceli builds it.
+
+How it works: Piceli sets `RUSTC_WRAPPER` to a small script that adds
+`--remap-path-prefix` to each rustc command. It does not touch `RUSTFLAGS`, so the
+flags in your cargo config still apply.
+
+- **Your own wrapper still runs**, whether you set `RUSTC_WRAPPER` or cargo's
+  `build.rustc-wrapper` (sccache, for example).
+- **To turn it off**, set `RUSTC_WRAPPER = ""` in the build's `env`.
+- **The first build after updating to 0.128.0 compiles everything once more**, because
+  the crates already in the cache carry the old paths. The log says so.
+- **Compiler messages and backtraces of an image build** show the fixed names. A
+  development run's log shows the real folders.
+- **The source folder is not renamed.** A finished program holds it only in its debug
+  information, so compare programs after stripping them.
+
 ## Target node facts
 
 The build compiles for one node: `Build.spec(..., builder="host", node="worker")`

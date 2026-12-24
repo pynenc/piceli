@@ -4,6 +4,20 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.128.0
+
+- **A development run and an image build of the same source now make the same Rust
+  program.** rustc writes the paths of dependencies and generated files into what it
+  compiles, and each kind of build kept cargo's folders in a different place. So the
+  bytes differed, and a size check that passed in a development run could fail in the
+  image build. Every build now writes the same fixed names, `/cargo/home` and
+  `/cargo/target` ({ref}`rust-same-bytes`).
+- **The first Rust build after this update compiles everything once more**, in each
+  target directory of a build cache. The build's log says so. Update every machine that
+  uses the same cache: an older Piceli still writes the old paths.
+- Your own `RUSTC_WRAPPER` or `build.rustc-wrapper` (sccache, for example) still runs.
+  `RUSTC_WRAPPER = ""` in the build's `env` turns the fixed names off.
+
 ## Version 0.127.0
 
 - **Removed: the commands that 0.126.0 warned about.** If you still need one, stay on

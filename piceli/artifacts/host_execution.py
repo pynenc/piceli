@@ -496,6 +496,9 @@ class HostExecution:
                 if before.get(key) != value
             )
             cwd = self.stage.joinpath(*PurePosixPath(self.spec.workdir).parts)
+            self._rust_paths(cwd, environment, self.target)
+            if self.plan.shared_commands:
+                self._rust_paths(cwd, shared, self.shared_target)
             if self.overlap:
                 files, details, images = self._overlapped(
                     cwd, environment, shared, output_dir
@@ -847,6 +850,21 @@ class HostExecution:
                 "seconds": round(time.monotonic() - began, 3),
                 "start_seconds": start,
             }
+        )
+
+    def _rust_paths(self, cwd: Path, env: dict[str, str], target: Path) -> None:
+        """0.128.0: the same bytes as a development run of these sources
+        (:mod:`piceli.dev.rust_paths`)."""
+        from piceli.dev import rust_paths
+
+        contexts = [
+            self.stage.joinpath(*PurePosixPath(item.target or item.name).parts)
+            for item in self.spec.contexts
+        ]
+        rust_paths.refresh(
+            target,
+            fixed=rust_paths.select(env, self.cache, [cwd, *contexts]),
+            say=lambda text: self.log.say(f"[piceli] {text}"),
         )
 
     def _collectors(self, environment: Mapping[str, str]) -> None:
