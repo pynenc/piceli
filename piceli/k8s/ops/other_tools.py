@@ -9,9 +9,9 @@ Importing this module is side-effect free.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from piceli.k8s.ops.plan import ObservedResource
@@ -47,10 +47,16 @@ def owning_tool(resource: ObservedResource) -> OwningTool | None:
     Argo CD and Flux win over Helm: both can install Helm charts, and then
     they are the ones that write the object again.
     """
-    metadata = resource.intent.manifest.get("metadata") or {}
+    return tool_of(
+        resource.intent.manifest.get("metadata") or {},
+        {entry.manager for entry in resource.field_managers},
+    )
+
+
+def tool_of(metadata: Mapping[str, Any], managers: Set[str]) -> OwningTool | None:
+    """:func:`owning_tool` from an object's metadata and field manager names."""
     annotations = _strings(metadata.get("annotations"))
     labels = _strings(metadata.get("labels"))
-    managers = {entry.manager for entry in resource.field_managers}
     if _ARGO_TRACKING in annotations or managers & _ARGO_MANAGERS:
         application = annotations.get(_ARGO_TRACKING, "").partition(":")[0]
         return OwningTool(

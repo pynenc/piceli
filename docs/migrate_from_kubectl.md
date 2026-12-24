@@ -2,8 +2,8 @@
 
 You have an app that you made by hand with `kubectl` commands. This tutorial
 moves it into one Python file that you deploy with `piceli deploy`. Nothing
-restarts: Piceli reads the live objects, writes the Python for them, and takes
-them over as they are. From then on, you see every change as a plan and
+restarts: Piceli reads the live objects, writes that file for you, and takes
+the objects over as they are. From then on, you see every change as a plan and
 approve it.
 
 ```{admonition} Maturity: preview
@@ -92,8 +92,8 @@ spec:
   PersistentVolumeClaims, Deployments, NetworkPolicies and Pods in the
   namespace. To deploy, they must also be able to change those objects.
 - Images named by **digest** (`nginx:1.27-alpine@sha256:…`, the exact content),
-  as in `web.yaml`. If yours have only a tag (`nginx:1.27-alpine`), the pods
-  are replaced once: read
+  as in `web.yaml`. If yours have only a tag (`nginx:1.27-alpine`), the first
+  deploy replaces the pods once: read
   [If an image has only a tag](#if-an-image-has-only-a-tag) before step 4.
 
 Work in one folder that holds `my-cluster.kubeconfig`.
@@ -105,10 +105,11 @@ Work in one folder that holds `my-cluster.kubeconfig`.
 ```console
 $ piceli import live --kubeconfig my-cluster.kubeconfig --context kind-my-cluster \
     --namespace shop --out app.py
-imported 5 objects from live namespace shop: 4 typed, 0 raw, 1 existing claims; 2 untyped fields kept as overrides; 1 secret inputs to declare (listed in the module docstring)
+imported 5 objects from live namespace shop: 4 typed, 0 raw, 1 existing claims; 2 untyped fields kept as overrides; 1 secret values that the first deploy reads from the cluster
 skipped ConfigMap/kube-root-ca.crt: created by Kubernetes in every namespace
 wrote app.py
-{"app": "shop", "images": [{"container": "nginx", "deployment": "web", "image": "nginx:1.27-alpine@sha256:6564…2a10", "running_digest_ref": "docker.io/library/nginx@sha256:6564…2a10"}], "module_sha256": "4d85…4351", "namespace": "shop", "objects": […], "out": "app.py", "secret_inputs": [{"input": "web-token-token", "key": "token", "secret": "web-token"}], "skipped": […], "source": "live", "state": "imported"}
+next: piceli deploy app.py:pipeline --plan
+{"adopt": ["ConfigMap/web-settings", …], "app": "shop", "images": [{"container": "nginx", "deployment": "web", "image": "nginx:1.27-alpine@sha256:6564…2a10", "module_image": "nginx:1.27-alpine@sha256:6564…2a10", "running_digest_ref": "docker.io/library/nginx@sha256:6564…2a10"}], "module_sha256": "4d85…4351", "namespace": "shop", "objects": […], "out": "app.py", "secret_inputs": [{"input": "web_token_token", "key": "token", "secret": "web-token"}], "skipped": […], "source": "live", "state": "imported"}
 ```
 
 The command only reads the cluster. It writes `app.py` (refused if the file
@@ -120,119 +121,31 @@ matching objects; `--name` sets the app name (default: the namespace).
 **1b. From files.** `piceli import yaml manifests/ --out app.py` reads every
 `*.yaml`, `*.yml` and `*.json` file below `manifests/` and generates the same
 kind of module, without a cluster. The namespace is the one the files name (or
-`--namespace`).
+`--namespace`). Files do not say which cluster they are for, so put your
+kubeconfig file and context in the `target` line. There is no `adopt` list
+either: if the objects already run, the first plan prints it for you.
 
 ### 2. Read the generated module
 
-The file starts with notes: the secrets to declare, the volume claims it
-mounts, the running images and what was skipped. Then comes one function that
-declares your objects ({doc}`typed_apps` explains each call):
+The file is complete: you can deploy it as it is. It says where the app runs
+(`target`), what it is made of (`app`, see {doc}`typed_apps`), and how it is
+deployed (`pipeline`). This is all of it, after the notes at the top:
 
 ```python
-def build(ctx: ReleaseContext) -> DeploymentComposition:
-    app = App("shop", labels={})
-
-    web_settings = app.config("web-settings", {"greeting": "hello"})
-
-    web_token = app.secret("web-token", {"token": ctx.secret("web-token-token")})
-
-    web = app.deployment(
-        "web",
-        container="nginx",
-        image="nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
-        env={"GREETING": web_settings.key("greeting"), "TOKEN": web_token.key("token")},
-        ports=[80],
-        ready=app.probe.http("/", 80, period_seconds=2),
-        volumes={"/data": ExistingClaim("web-data", name="data")},
-        selector={"app": "web"},
-        roll_on_change=False,
-    )
-    # not typed: spec.template.spec.containers[nginx].securityContext
-    app.override(
-        web,
-        {
-            "spec": {
-                "template": {
-                    "spec": {
-                        "containers": [
-                            {
-                                "name": "nginx",
-                                "securityContext": {"allowPrivilegeEscalation": False},
-                            }
-                        ]
-                    }
-                }
-            }
-        },
-    )
-
-    web_service = app.service(web, 8080, target_port=80)
-    # not typed: metadata.labels
-    app.override(web_service, {"metadata": {"labels": {"app": "web"}}})
-
-    return app.composition(ctx)
-```
-
-What the importer did:
-
-| Live object | In the module |
-| --- | --- |
-| ConfigMap, Deployment, Service, NetworkPolicy | Declared with the typed API (`app.config`, `app.deployment`, `app.service`, `app.network_policy`) |
-| Secret | `app.secret(...)` with one `ctx.secret(...)` input per key. **Values are never copied**: the docstring lists an `import` generator for each key |
-| PersistentVolumeClaim | `ExistingClaim(...)` where a Deployment mounts it: the release never creates, changes or deletes it |
-| A Deployment that reads a ConfigMap or Secret | `roll_on_change=False`, so the adoption changes nothing (the content digest would roll the pods once); remove it to roll the pods when their configuration changes ({ref}`roll-on-change`) |
-| A field the typed API does not cover (a security context, tolerations, an extra label, an env var from `resourceFieldRef`, a list order the model cannot produce) | `app.override(obj, {...})`, with one `# not typed: <field>` comment per field |
-| Another kind (StatefulSet, Ingress, …) or an object the typed API cannot express | A raw manifest in `app.add(DeploymentComponent(...))`, with a comment giving the reason |
-| Server-populated fields (UIDs, status, cluster IPs, `managedFields`, revision annotations) and API defaults (`dnsPolicy: ClusterFirst`, `protocol: TCP` …) | Left out |
-| The `kube-root-ca.crt` ConfigMap, service-account token Secrets, objects owned by another object | Skipped (listed in the docstring and the summary) |
-
-The module is deterministic (the same objects give the same file) and passes
-`ruff check` and `ruff format --check`. Before writing it, the importer
-executes it and checks that it renders back **every** imported field; if not,
-it refuses with `import-roundtrip-mismatch` and writes nothing.
-
-### 3. Turn it into a pipeline
-
-`piceli deploy` needs a `Pipeline`: the app, the cluster it runs on, and how to
-check it. The importer does not write one yet, so make four edits by hand:
-
-1. **Add the target**: the kubeconfig file, the context and the namespace.
-2. **Declare the secrets.** The notes at the top of the file list them as a
-   block for `release.toml`, another way to configure a release. Here they go in
-   Python: one `ImportSecretSpec` per key. The first deploy reads the value
-   from the live Secret, so it never appears in the file.
-3. **Take the declarations out of `build(ctx)`**: delete the `def` and `return`
-   lines, remove the indentation, and replace `ctx.secret("web-token-token")`
-   with `secrets.ref("web_token")`.
-4. **Add the pipeline** at the end, with a check: after each deploy, `/` must
-   answer `200`.
-
-This is the complete `app.py` afterwards:
-
-```python
-"""The shop, imported from the live namespace and deployed with Piceli."""
-
-from piceli import App, Checks, ExistingClaim, Pipeline, Secrets, Target
-from piceli.k8s.release_spec import ImportSecretSpec
+from piceli import App, ExistingClaim, LiveSecret, Pipeline, Secrets, Target
 
 target = Target.kubeconfig(
-    "my-cluster.kubeconfig",  # an explicit file, next to this one
-    context="kind-my-cluster",
-    namespace="shop",
+    "my-cluster.kubeconfig", context="kind-my-cluster", namespace="shop"
 )
 
-# Read the value from the live Secret on the first deploy. It is not in this file.
-secrets = Secrets(
-    web_token=ImportSecretSpec(
-        type="import", secret={"name": "web-token", "key": "token"}
-    ),
-)
+# The first deploy reads these values from the live Secrets.
+secrets = Secrets(web_token_token=LiveSecret("web-token", "token"))
 
 app = App("shop", labels={})
 
 web_settings = app.config("web-settings", {"greeting": "hello"})
 
-web_token = app.secret("web-token", {"token": secrets.ref("web_token")})
+web_token = app.secret("web-token", {"token": secrets.ref("web_token_token")})
 
 web = app.deployment(
     "web",
@@ -268,41 +181,49 @@ web_service = app.service(web, 8080, target_port=80)
 # not typed: metadata.labels
 app.override(web_service, {"metadata": {"labels": {"app": "web"}}})
 
+# adopt: the first deploy takes these objects over as they are. Delete
+# the list after it.
 pipeline = Pipeline(
     app,
     target,
     secrets=secrets,
-    checks=Checks.http(web_service, "/", expect=200),
+    adopt=[
+        "ConfigMap/web-settings",
+        "Secret/web-token",
+        "Deployment/web",
+        "Service/web",
+    ],
 )
 ```
 
-Now you can print the Kubernetes objects it describes. This contacts no
-cluster, and secret values show as `<redacted>`:
+To **adopt** an object is to take it over in place. Piceli never touches an
+object it did not make unless its name is in this list.
 
-```sh
-piceli render app.py:pipeline
-```
+What the importer did:
 
-Review the file like any code change. You can rename variables, or replace an
-override with a typed argument when one exists.
+| Live object | In the module |
+| --- | --- |
+| ConfigMap, Deployment, Service, NetworkPolicy | Declared with the typed API (`app.config`, `app.deployment`, `app.service`, `app.network_policy`) |
+| Secret | `app.secret(...)` with one `LiveSecret("web-token", "token")` per key. **Values are never copied**: the first deploy reads them from the cluster |
+| PersistentVolumeClaim | `ExistingClaim(...)` where a Deployment mounts it: the release never creates, changes or deletes it |
+| A Deployment that reads a ConfigMap or Secret | `roll_on_change=False`, so the adoption changes nothing (the content digest would roll the pods once); remove it to roll the pods when their configuration changes ({ref}`roll-on-change`) |
+| A field the typed API does not cover (a security context, tolerations, an extra label, an env var from `resourceFieldRef`, a list order the model cannot produce) | `app.override(obj, {...})`, with one `# not typed: <field>` comment per field |
+| Another kind (StatefulSet, Ingress, …) or an object the typed API cannot express | A raw manifest in `app.add(DeploymentComponent(...))`, with a comment giving the reason |
+| An image named only by a tag | The same tag with the digest that runs now, and a comment ([why](#if-an-image-has-only-a-tag)) |
+| An object that Helm, Argo CD or Flux manages | Declared like the others, but left out of `adopt`, with a comment. That tool would write its own version again: stop it from managing the object first |
+| Server-populated fields (UIDs, status, cluster IPs, `managedFields`, revision annotations) and API defaults (`dnsPolicy: ClusterFirst`, `protocol: TCP` …) | Left out |
+| The `kube-root-ca.crt` ConfigMap, service-account token Secrets, objects owned by another object | Skipped (listed in the notes at the top and in the summary) |
 
-### 4. Plan, and adopt what is there
+The module is deterministic (the same objects give the same file) and passes
+`ruff check` and `ruff format --check`. Before writing it, the importer
+executes it and checks that it renders back **every** imported field (with the
+digests it added); if not, it refuses with `import-roundtrip-mismatch` and writes
+nothing.
 
-A plan shows what a deploy would do, and changes nothing in the cluster. The
-first one is refused (exit `2`), because Piceli never touches objects it did
-not make unless you say so:
+### 3. Add a check
 
-```console
-$ piceli deploy app.py:pipeline --plan
-rejected: existing objects are not managed by this release's owner: … (resource-requires-adoption)
-  blocking ConfigMap/web-settings: exists and is not managed by this release's owner -> Pipeline(adopt=["ConfigMap/web-settings"]) or Pipeline(replace=["ConfigMap/web-settings"])
-  blocking Deployment/web: exists and is not managed by this release's owner -> Pipeline(adopt=["Deployment/web"]) or Pipeline(replace=["Deployment/web"])
-  blocking Secret/web-token: exists and is not managed by this release's owner; retained: replace is never allowed -> Pipeline(adopt=["Secret/web-token"])
-  blocking Service/web: exists and is not managed by this release's owner -> Pipeline(adopt=["Service/web"]) or Pipeline(replace=["Service/web"])
-```
-
-To **adopt** an object is to take it over in place. (`replace` deletes it and
-makes it again; you do not want that here.) Name all four in the pipeline:
+A check tells `piceli deploy` whether the app works after a deploy. Import
+`Checks` as well, and add one line to the pipeline: `/` must answer `200`.
 
 ```python
 pipeline = Pipeline(
@@ -319,7 +240,19 @@ pipeline = Pipeline(
 )
 ```
 
-Plan again:
+Now you can print the Kubernetes objects the file describes. This contacts no
+cluster, and secret values show as `<redacted>`:
+
+```sh
+piceli render app.py:pipeline
+```
+
+Review the file like any code change. You can rename variables, or replace an
+override with a typed argument when one exists.
+
+### 4. Plan
+
+A plan shows what a deploy would do, and changes nothing in the cluster:
 
 ```console
 $ piceli deploy app.py:pipeline --plan
@@ -336,12 +269,26 @@ approve with:
 The volume claim is not in the plan: it is an `ExistingClaim`, so Piceli mounts
 it and never changes it.
 
-This plan names the objects, not their fields. To see the fields, run
-`piceli release plan --spec app.py:pipeline`; it does not change the cluster
-either. It lists fields that adoption removes, such as
-`progressDeadlineSeconds: 600`. Those are defaults that Kubernetes filled in,
-and it fills them in again with the same values. A line that starts with `~` is
-a real change: a changed `image`, for example, replaces the pods.
+If an adoption would replace the pods, the plan says so and names the fields that
+change. To see every field, run `piceli release plan --spec app.py:pipeline`; it
+does not change the cluster either. It also lists fields that adoption removes,
+such as `progressDeadlineSeconds: 600`. Those are defaults that Kubernetes filled
+in, and it fills them in again with the same values.
+
+**If an object is missing from `adopt`**, the plan is refused (exit `2`) and prints
+the list to paste into the `Pipeline`:
+
+```console
+$ piceli deploy app.py:pipeline --plan
+rejected: existing objects are not managed by this release's owner: … (resource-requires-adoption)
+  blocking ConfigMap/web-settings: exists and is not managed by this release's owner
+  blocking Secret/web-token: exists and is not managed by this release's owner; retained: replace is never allowed
+to take them over as they are, add this to the Pipeline:
+    adopt=[
+        "ConfigMap/web-settings",
+        "Secret/web-token",
+    ],
+```
 
 ### 5. Approve
 
@@ -452,31 +399,36 @@ See {doc}`release_cli` for the rest.
 ## If an image has only a tag
 
 A tag such as `nginx:1.27-alpine` can point to a different image tomorrow, so a
-`Pipeline` refuses it:
-
-```console
-$ piceli deploy app.py:pipeline --plan
-rejected: Deployment/web container 'nginx' uses 'nginx:1.27-alpine', which is not pinned by digest; use repository@sha256:… or a build handle (pipeline-image-not-pinned)
-```
-
-Use the digest that runs now. `piceli import live` wrote it in the notes at the
-top of the module, under "Running images":
+`Pipeline` refuses it. `piceli import live` therefore writes the tag together with
+the digest that runs now, and says so on stderr and in the file:
 
 ```python
-    image="docker.io/library/nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+# nginx: was nginx:1.27-alpine, now with the digest that runs.
+# The first deploy replaces these pods once.
+web = app.deployment(
+    "web",
+    container="nginx",
+    image="nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
 ```
 
 The new pods run the same image, but its name in the Deployment changes, and
 Kubernetes replaces the pods for that. So here the adoption in step 5 **does
 replace the pods, once**, as a normal rolling update. Choose a quiet moment. The
-plan of `piceli deploy` says only `adopt Deployment/web`;
-`piceli release plan --spec app.py:pipeline` shows the new image:
+plan says it too:
 
 ```text
-    adopt Deployment/web  […]
-            ~ /spec/template/spec/containers/0/image:
-                "nginx:1.27-alpine"
-             -> "docker.io/library/nginx@sha256:65645c7bb6a0…2f2a10"
+  plan     adopting Deployment/web replaces its pods once, because these fields change:
+           image nginx:1.27-alpine
+              -> nginx:1.27-alpine@sha256:65645c7bb6a0…2f2a10
+```
+
+When the importer cannot know the digest (`piceli import yaml`, no running pod, or
+pods with different digests during a rollout), it keeps the tag and leaves a comment.
+Add the digest yourself; until then the deploy is refused:
+
+```console
+$ piceli deploy app.py:pipeline --plan
+rejected: Deployment/web container 'nginx' uses 'nginx:1.27-alpine', which is not pinned by digest; use repository@sha256:… or a build handle (pipeline-image-not-pinned)
 ```
 
 ## If it fails
@@ -491,7 +443,7 @@ prints the same entry as {doc}`reference/errors`.
 | `import-discovery-failed` | Listing a kind failed (`rbac-denied`, `api-unavailable` …). | Grant `list` on the kinds above; retry when the API is reachable. |
 | `import-select-invalid` | A `--select` is neither `Kind/name` nor `label=value`. | Fix it; kinds are case-sensitive (`Deployment/web`). |
 | `import-nothing-selected` | No importable object, or none matches `--select`. | Check the namespace, directory and selectors. |
-| `import-name-invalid` | `--name` (or the namespace) is not a DNS label. | Pass `--name` with lowercase letters, digits and `-`. |
+| `import-name-invalid` | `--name` (or the namespace) is not a DNS label. | Pass `--name` with lowercase letters, digits and `-`, at most 42 characters. |
 | `import-manifests-invalid` | A file is not YAML/JSON, a document lacks `apiVersion`/`kind`/`metadata.name`, an object is declared twice, or the files name several namespaces. | Fix the file named on stderr, or pass `--namespace`. |
 | `import-output-refused` | `--out` exists, or its directory does not. | Add `--force`, or choose another path. |
 | `import-roundtrip-mismatch` | The generated module does not render back every imported field (a bug). Nothing was written. | Report it; import the other objects with `--select`. |
@@ -512,7 +464,7 @@ piceli import live --kubeconfig FILE --context NAME --namespace NS
 | Reads | The kubeconfig file named by `--kubeconfig`, and the namespace: ConfigMaps, Secrets, Services, PersistentVolumeClaims, Deployments, NetworkPolicies, and Pods (only for their running image digests). Secret values are replaced before generation and never written. |
 | Writes | Only `--out` (atomically; refused if it exists without `--force`). Never writes to the cluster. |
 | stdout | With `--out`: one JSON summary. Without: the module source, or with `--json` one JSON object that also holds `module`. |
-| Summary fields | Schema: `docs/schemas/piceli-import-summary-v1.schema.json`. `state` (`imported`), `app`, `namespace`, `source` (`live`/`yaml`), `out`, `module_sha256`, `objects` (`kind`, `name`, `as`: `typed`/`raw`/`existing-claim`, `untyped_fields`, `reason`), `secret_inputs` (`input`, `secret`, `key`), `skipped` (`kind`, `name`, `reason`), `images` (`deployment`, `container`, `image`, `running_digest_ref`). |
+| Summary fields | Schema: `docs/schemas/piceli-import-summary-v1.schema.json`. `state` (`imported`), `app`, `namespace`, `source` (`live`/`yaml`), `out`, `module_sha256`, `objects` (`kind`, `name`, `as`: `typed`/`raw`/`existing-claim`, `untyped_fields`, `reason`), `secret_inputs` (`input`, `secret`, `key`), `skipped` (`kind`, `name`, `reason`), `images` (`deployment`, `container`, `image`, `running_digest_ref`, `module_image`: what the module declares), `adopt`. |
 | Approval | None. |
 | Retry | Always safe; the output is deterministic for the same objects. |
 | Exit codes | `0` imported, `2` rejected. |

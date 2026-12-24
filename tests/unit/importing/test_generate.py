@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import copy
-from types import MappingProxyType
 from typing import Any
 
 import pytest
 
-from piceli.app.render import placeholder_inputs
-from piceli.importing import ImportFailure
+from piceli.importing import ImportFailure, TargetSource
 from piceli.importing.clean import scrub, strip_defaults
-from piceli.importing.generate import SAME, diff, generate
+from piceli.importing.generate import SAME, diff, generate, pin
 from piceli.k8s.ops.content_digest import strip_roll_markers
-from piceli.k8s.release_spec import ReleaseContext
 from tests.unit.importing import objects
 from tests.unit.importing.objects import NS, SECRET_VALUE
 
@@ -29,18 +26,15 @@ def _generate(items: list[dict[str, Any]], **kwargs: Any):
     )
 
 
-def _render(result) -> dict[tuple[str, str], dict[str, Any]]:
-    namespace: dict[str, Any] = {}
+def _pipeline(result) -> Any:
+    namespace: dict[str, Any] = {"__name__": "app"}
     exec(compile(result.module, "app.py", "exec"), namespace)
-    ctx = ReleaseContext(
-        namespace=NS,
-        images=MappingProxyType({}),
-        secrets=MappingProxyType(
-            placeholder_inputs([item.input for item in result.secrets])
-        ),
-    )
+    return namespace["pipeline"]
+
+
+def _render(result) -> dict[tuple[str, str], dict[str, Any]]:
     # What a release applies: the opt-out markers are removed.
-    composition = strip_roll_markers(namespace["build"](ctx))
+    composition = strip_roll_markers(_pipeline(result).app.render(NS))
     return {
         (resource.ref.kind, resource.ref.name): resource
         for component in composition.components
@@ -76,7 +70,7 @@ def test_typed_declarations_and_one_comment_per_untyped_field() -> None:
     for fragment in (
         "settings = app.config(",
         "cache_auth = app.secret(",
-        '"password": ctx.secret("cache-auth-password")',
+        '"password": secrets.ref("cache_auth_password")',
         'container="redis"',
         '"MODE": settings.key("mode")',
         '"PASSWORD": cache_auth.key("password")',
@@ -95,7 +89,7 @@ def test_typed_declarations_and_one_comment_per_untyped_field() -> None:
         "# not typed: metadata.labels",
     ):
         assert fragment in module, fragment
-    assert module.count("    app.override(") == 3  # clear the order, the rest; service
+    assert module.count("\napp.override(") == 3  # clear the order, the rest; service
 
 
 def test_secret_values_never_reach_the_module() -> None:
@@ -103,9 +97,94 @@ def test_secret_values_never_reach_the_module() -> None:
     assert SECRET_VALUE not in result.module
     assert "super-secret" not in result.module
     assert [(s.input, s.secret, s.key) for s in result.secrets] == [
-        ("cache-auth-password", "cache-auth", "password")
+        ("cache_auth_password", "cache-auth", "password")
     ]
-    assert '[secrets.cache-auth-password]\n    type = "import"' in result.module
+    assert 'cache_auth_password=LiveSecret("cache-auth", "password")' in result.module
+
+
+LIVE = TargetSource("my.kubeconfig", "kind-shop")
+RUNS = "docker.io/library/redis@sha256:" + "a" * 64
+
+
+def test_a_live_import_is_a_complete_pipeline(ruff_clean) -> None:
+    """0.130.0: target, secrets and the list of what the first deploy adopts."""
+    result = _generate(
+        objects.stack(),
+        target=LIVE,
+        running_images={("cache", "redis"): RUNS},
+        managed={("Service", "cache"): "Helm (release shop)"},
+    )
+    ruff_clean(result.module)
+    pipeline = _pipeline(result)
+    assert (pipeline.target.context, pipeline.target.namespace) == ("kind-shop", NS)
+    assert pipeline.target.kubeconfig.name == "my.kubeconfig"
+    assert pipeline.secrets["cache_auth_password"].source() == (
+        "secret:cache-auth/password"
+    )
+    adopt = (
+        "ConfigMap/settings",
+        "Secret/cache-auth",
+        "Deployment/cache",
+        "NetworkPolicy/cache-ingress",
+    )
+    assert pipeline.adopt == result.adopt == adopt
+    assert result.summary()["adopt"] == list(adopt)
+    # A later `helm upgrade` would undo the change: the owner decides.
+    assert (
+        "# Service/cache is not in adopt: Helm (release shop) manages it."
+        in result.module
+    )
+
+
+def test_files_give_a_target_to_fill_in_and_adopt_nothing(ruff_clean) -> None:
+    result = _generate(objects.stack())
+    ruff_clean(result.module)
+    assert "# Put your kubeconfig file and its context here.\ntarget = " in (
+        result.module
+    )
+    assert _pipeline(result).adopt == () and "adopt" not in result.module
+
+
+def test_a_tag_gets_the_digest_that_runs(ruff_clean) -> None:
+    """A pipeline refuses a tag. The rest of the pod stays as it is."""
+    item = objects.deployment()
+    result = _generate([item], target=LIVE, running_images={("cache", "redis"): RUNS})
+    ruff_clean(result.module)
+    tag = item["spec"]["template"]["spec"]["containers"][0]["image"]
+    pod = _render(result)[("Deployment", "cache")].manifest["spec"]["template"]
+    images = {c["name"]: c["image"] for c in pod["spec"]["containers"]}
+    assert images["redis"] == f"{tag}@sha256:{'a' * 64}"
+    assert f"# redis: was {tag}, now with the digest that runs." in result.module
+    assert "# The first deploy replaces these pods once." in result.module
+    # No pod told us the digest of the other one: the module says what to do.
+    assert f"# exporter: add the digest of {images['exporter']} " in result.module
+    declared = {i.container: i.declared for i in result.images}
+    assert declared["redis"] == images["redis"]
+
+
+@pytest.mark.parametrize(
+    ("image", "running", "expected"),
+    [
+        ("nginx:1", "docker.io/library/nginx@sha256:d", "nginx:1@sha256:d"),
+        ("nginx", "docker.io/library/nginx@sha256:d", "nginx@sha256:d"),
+        ("org/app:1", "docker.io/org/app@sha256:d", "org/app:1@sha256:d"),
+        ("reg:5000/app:1", "reg:5000/app@sha256:d", "reg:5000/app:1@sha256:d"),
+        # The node pulled it under another name: that name has the digest.
+        ("app:1", "mirror.example/app@sha256:d", "mirror.example/app@sha256:d"),
+        ("app@sha256:e", "docker.io/library/app@sha256:d", "app@sha256:e"),
+        ("app:1", None, "app:1"),
+    ],
+)
+def test_pin(image: str, running: str | None, expected: str) -> None:
+    assert pin(image, running) == expected
+
+
+def test_names_of_the_module_are_never_taken() -> None:
+    items = [objects.config() for _ in range(4)]
+    for item, name in zip(items, ("app", "secrets", "target", "pipeline"), strict=True):
+        item["metadata"]["name"] = name
+    result = _generate(items, target=LIVE)
+    assert len(_pipeline(result).adopt) == 4 and len(_render(result)) == 4
 
 
 def test_unscrubbed_secrets_are_refused() -> None:
@@ -145,7 +224,7 @@ def test_other_kinds_are_kept_raw_and_service_without_workload_too(ruff_clean) -
     }
     assert modes[("StatefulSet", "queue")] == ("raw", "StatefulSet is not typed yet")
     assert modes[("Service", "orphan")][0] == "raw"
-    assert "    DeploymentComponent,\n" in result.module
+    assert "import DeploymentComponent" in result.module
     assert [(s.kind, s.name) for s in result.skipped] == [("Secret", "default-token")]
     assert SECRET_VALUE not in result.module
     rendered = _render(result)

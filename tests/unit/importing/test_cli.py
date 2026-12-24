@@ -69,9 +69,12 @@ def test_yaml_out_writes_the_file_and_prints_a_summary(tmp_path: Path) -> None:
     assert summary["module_sha256"]
     assert {item["as"] for item in summary["objects"]} == {"typed", "existing-claim"}
     assert summary["secret_inputs"] == [
-        {"input": "cache-auth-password", "secret": "cache-auth", "key": "password"}
+        {"input": "cache_auth_password", "secret": "cache-auth", "key": "password"}
     ]
     assert 'App("store"' in out.read_text()
+    assert f"next: piceli deploy {out}:pipeline --plan" in result.stderr
+    assert "to do: put your kubeconfig file and its context in target" in result.stderr
+    assert "container redis: add the digest of" in result.stderr
     again = _invoke("yaml", str(_files(tmp_path)), "--out", str(out))
     assert again.exit_code == 2
     body = json.loads(again.stdout)
@@ -106,6 +109,7 @@ def test_select_by_label(tmp_path: Path) -> None:
         (["--select", "Deployment/none"], "import-nothing-selected"),
         (["--namespace", "other"], "import-manifests-invalid"),
         (["--name", "Not_A_Label"], "import-name-invalid"),
+        (["--name", "a" * 43], "import-name-invalid"),
     ],
 )
 def test_yaml_refusals(tmp_path: Path, args: list[str], code: str) -> None:
@@ -158,6 +162,16 @@ def test_live_refuses_a_bad_selector_first(tmp_path: Path) -> None:
         "nonsense",
     )
     assert json.loads(result.stdout)["reason"] == "import-select-invalid"
+
+
+def test_the_module_names_the_kubeconfig_from_where_it_is(tmp_path: Path) -> None:
+    from piceli.importing import _beside
+
+    config = tmp_path / "kube" / "a.kubeconfig"
+    config.parent.mkdir()
+    config.touch()
+    assert _beside(config, tmp_path) == "kube/a.kubeconfig"
+    assert _beside(config, tmp_path / "app") == str(config)
 
 
 def test_selector_parsing() -> None:

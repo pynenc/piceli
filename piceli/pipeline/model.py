@@ -1540,13 +1540,14 @@ class Pipeline:
         self.deliver = deliver
         self.checks = _checks(checks)
         self.rollback_on_failed_checks = bool(rollback_on_failed_checks)
-        from piceli.pipeline.secrets import Secrets
+        from piceli.pipeline.secrets import Secrets, check_generators
 
         if secrets is None:
             self.secrets: dict[str, Any] = {}
         elif isinstance(secrets, Secrets):
             self.secrets = dict(secrets.generators)
         else:
+            check_generators(secrets)
             self.secrets = dict(secrets)
         self.adopt = tuple(adopt)
         self.replace = tuple(replace)

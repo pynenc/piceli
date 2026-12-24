@@ -4,6 +4,29 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.130.0
+
+- **`piceli import live` writes a file you can deploy.** Before, it wrote a function for
+  `release.toml`, and you had to make a `Pipeline` out of it by hand. Now the file has the
+  target, the secrets and the `adopt=[…]` list, and the next command is
+  `piceli deploy app.py:pipeline --plan` ({doc}`migrate_from_kubectl`). `piceli import yaml`
+  writes the same, with a target for you to fill in.
+- **An image named only by a tag gets the digest that runs now**, because a pipeline
+  refuses a tag. The first deploy replaces those pods once; the file and the command say so.
+- **`piceli deploy --plan` says when an adoption replaces the pods**, and which fields
+  cause it. In JSON: `replaces_pods` in the `plan` stage.
+- **A refusal prints one `adopt=[…]` list to paste**, not one suggestion per object.
+- An object that Helm, Argo CD or Flux manages is not in the generated `adopt` list.
+- **New: `LiveSecret("web-token", "token")`** for `Secrets(...)`: the first deploy reads the
+  value from the live Secret ({doc}`secrets`).
+- **Fixed:** `Secrets(x={"type": "import", …})` was accepted, and `--plan` then ended in a
+  Python traceback. A value that is not a generator is now refused at once
+  (`pipeline-invalid`).
+- **Changed (preview command):** the generated file has no `build(ctx)` function any more,
+  secret inputs are named `web_token_token` instead of `web-token-token`, and the app name
+  has at most 42 characters, as in a `Pipeline`. If you import for a `release.toml`, use the
+  pipeline instead: `piceli release` takes it too (`--spec app.py:pipeline`).
+
 ## Version 0.129.0
 
 - **An image build no longer downloads every Rust crate again.** On a docker build host

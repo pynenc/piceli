@@ -258,6 +258,40 @@ def _drifted(drift: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+_POD_OWNERS = frozenset({"Deployment", "StatefulSet", "DaemonSet"})
+
+
+def _replaced_pods(result: PlanResult) -> list[dict[str, Any]]:
+    """0.130.0: the workloads whose pods an adoption replaces, and why.
+
+    To adopt an object leaves it as it is, unless the app declares other pod
+    fields (an image pinned by digest, for example). Fields the app leaves out
+    are not listed: most are defaults that Kubernetes fills in again."""
+    found = []
+    for item in result.diffs:
+        resource = item.get("resource") or {}
+        if item.get("operation") != "adopt" or resource.get("kind") not in _POD_OWNERS:
+            continue
+        changes = [
+            {
+                "path": str(change["path"]),
+                **(
+                    {"before": change.get("before"), "after": change.get("after")}
+                    if str(change["path"]).endswith("/image")
+                    else {}
+                ),
+            }
+            for change in item.get("changes") or []
+            if str(change["path"]).startswith("/spec/template/")
+            and change.get("op") != "remove"
+        ]
+        if changes:
+            found.append(
+                {"kind": resource["kind"], "name": resource["name"], "changes": changes}
+            )
+    return found
+
+
 def _diff_fields(result: PlanResult) -> list[dict[str, Any]]:
     """Per changed object, the JSON pointers its apply changes (no values)."""
     found = []
@@ -376,10 +410,22 @@ def classify(error: BaseException) -> PipelineError:
 #: How a pipeline authorizes unmanaged objects: its own declaration, since
 #: ``piceli deploy`` takes no ``--adopt``/``--replace`` (they are part of the
 #: pipeline, and so of the combined hash).
-PIPELINE_AUTHORIZATION = (
-    'declare them in the Pipeline: adopt=["Kind/name"] or replace=["Kind/name"], '
-    "or delete them"
-)
+def pipeline_authorization(names: Sequence[str]) -> str:
+    """How to unblock the unmanaged objects ``names`` (``Kind/name``): one
+    list to paste (0.130.0)."""
+    return (
+        f"declare them in the Pipeline: adopt={json.dumps(list(names))} takes them "
+        'over as they are, replace=["Kind/name"] deletes and makes them again'
+    )
+
+
+def adoptable(blocking: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The ``Kind/name`` of every blocking object that only needs ``adopt=``."""
+    return [
+        f"{item['kind']}/{item['name']}"
+        for item in blocking
+        if item.get("code") == "resource-requires-adoption"
+    ]
 
 
 def pipeline_suggestion(suggestion: str) -> str:
@@ -424,7 +470,9 @@ def app_release_refusal(error: BaseException) -> PipelineError:
     ]
     return PipelineError(
         failure.code,
-        blocking_message(rewritten, PIPELINE_AUTHORIZATION),
+        blocking_message(
+            rewritten, pipeline_authorization(adoptable(rewritten)), each=False
+        ),
         failed=failure.failed,
         details={**failure.details, "blocking": rewritten},
     )
@@ -1364,6 +1412,7 @@ class PipelineRunner:
         drift = _drift(result)
         kept = result.to_dict()["kept_orphaned"]
         adopted = result.secret_adoptions
+        replaced = _replaced_pods(result)
         stage = {
             "state": "planned",
             "release": result.release,
@@ -1371,6 +1420,7 @@ class PipelineRunner:
             "summary": result.counts,
             "changes": _changes(result),
             "drift": drift,
+            **({"replaces_pods": replaced} if replaced else {}),
             "images": work.release_images,
             **({"kept_orphaned": kept} if kept else {}),
             **({"secret_adoptions": adopted} if adopted else {}),

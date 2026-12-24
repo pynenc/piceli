@@ -2814,7 +2814,7 @@ Generate a typed module from the objects of a live namespace (read-only).
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** Read-only on the cluster: lists ConfigMaps, Secrets, Services, PersistentVolumeClaims, Deployments, NetworkPolicies and Pods. Secret values are never written; --out refuses to overwrite without --force.
+- **Notes:** Read-only on the cluster: lists ConfigMaps, Secrets, Services, PersistentVolumeClaims, Deployments, NetworkPolicies and Pods. Secret values are never written; --out refuses to overwrite without --force. 0.130.0: the module is ready for piceli deploy FILE:pipeline --plan, with adopt= for every object that no other tool manages.
 
 (cli-import-yaml)=
 ### `piceli import yaml`
@@ -2840,7 +2840,7 @@ Generate a typed module from a directory of manifests (no cluster).
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** Never contacts a cluster. Secret values are never written; --out refuses to overwrite without --force.
+- **Notes:** Never contacts a cluster. Secret values are never written; --out refuses to overwrite without --force. 0.130.0: put the kubeconfig and context in the module's target.
 
 (cli-infra-apply)=
 ### `piceli infra apply`

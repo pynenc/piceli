@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from piceli.k8s.release_secret_spec import (
         AwsSecretSpec,
         GeneratorSpec,
+        ImportSecretSpec,
         RandomSecretSpec,
         SopsSecretSpec,
         StaticSecretSpec,
@@ -79,6 +80,28 @@ def Static(value: str, *, encoding: str = "base64") -> StaticSecretSpec:
 
     return StaticSecretSpec.model_validate(
         {"type": "static", "value": value, "encoding": encoding}
+    )
+
+
+def LiveSecret(
+    name: str, key: str, *, rotate: str = "random", encoding: str = "base64"
+) -> ImportSecretSpec:
+    """0.130.0: the value that ``key`` of the live Secret ``name`` holds now.
+
+    The first deploy reads it from the target's namespace; later deploys carry
+    it over. The value is never in the pipeline's file nor in a plan.
+    ``rotate`` says what a rotation does: ``"random"`` makes a new token,
+    ``"reimport"`` reads the live Secret again.
+    """
+    from piceli.k8s.release_secret_spec import ImportSecretSpec
+
+    return ImportSecretSpec.model_validate(
+        {
+            "type": "import",
+            "secret": {"name": name, "key": key},
+            "rotate": rotate,
+            "encoding": encoding,
+        }
     )
 
 
@@ -227,11 +250,29 @@ def AwsSecret(
     )
 
 
+def check_generators(generators: Mapping[str, Any]) -> None:
+    """0.130.0: refuse a value that is not a generator, such as a ``dict`` in
+    the shape of ``release.toml`` (it was accepted, and the plan then failed
+    with a Python error)."""
+    from typing import get_args
+
+    from piceli.k8s.release_secret_spec import GeneratorSpec
+
+    for name, spec in generators.items():
+        if not isinstance(spec, get_args(GeneratorSpec)):
+            raise PipelineError(
+                "pipeline-invalid",
+                f"secret {name!r} is a {type(spec).__name__}, not a generator; "
+                "declare it with Random(), Template(), Static(), TlsCa(), "
+                "LiveSecret(NAME, KEY), Sops(), Vault() or AwsSecret()",
+            )
+
+
 class Secrets:
     """Named secret generators and the references an app binds to their outputs.
 
     :param generators: Generator name → spec (``Random``, ``Template``,
-        ``Static``, ``TlsCa``, ``Sops``, ``Vault``, ``AwsSecret`` or any
+        ``Static``, ``TlsCa``, ``LiveSecret``, ``Sops``, ``Vault``, ``AwsSecret`` or any
         ``release.toml`` secret spec).
 
     :meth:`ref` returns an opaque reference to one output: the generator name
@@ -245,6 +286,7 @@ class Secrets:
         for name in generators:
             if not _NAME.fullmatch(name):
                 raise PipelineError("pipeline-invalid", f"invalid secret name {name!r}")
+        check_generators(generators)
         try:
             check_secrets(generators)
         except ValueError as error:

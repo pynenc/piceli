@@ -23,6 +23,7 @@ live state and runs only when the combined hash is still the approved one.
 
 from __future__ import annotations
 
+import json
 import signal
 import sys
 import textwrap
@@ -283,6 +284,17 @@ def _describe(plan: Any, entry: str) -> None:
             f"  plan     release {release['release']} ({release['mode']}): ",
             changes or "no changes",
         )
+        for item in release.get("replaces_pods", ()):  # 0.130.0
+            say(
+                f"  plan     adopting {item['kind']}/{item['name']} replaces its "
+                "pods once, because these fields change:"
+            )
+            for change in item["changes"]:
+                if "after" in change:
+                    say(f"{_INDENT}image {change['before']}")
+                    say(f"{_INDENT}   -> {change['after']}")
+                else:
+                    say(f"{_INDENT}{change['path']}")
         for item in release.get("drift", ()):
             _say_wrapped(
                 f"  plan     drift {item['kind']}/{item['name']}: desired fields "
@@ -789,13 +801,26 @@ def _fail(
     env: str | None = None,
     events: Any = None,
 ) -> None:
+    from piceli.pipeline.runner import adoptable
+
     say(f"{'failed' if error.failed else 'rejected'}: {error} ({error.code})")
-    for item in error.details.get("blocking", ()):
+    blocking = error.details.get("blocking", ())
+    adopt = adoptable(blocking)
+    listed = len(adopt) > 1  # 0.130.0: one list to paste, not one per object
+    for item in blocking:
         suggest = " or ".join(item.get("suggest", ()))
+        if listed and item.get("code") == "resource-requires-adoption":
+            suggest = ""
         say(
             f"  blocking {item['kind']}/{item['name']}: {item['message']}"
             + (f" -> {suggest}" if suggest else "")
         )
+    if listed:
+        say("to take them over as they are, add this to the Pipeline:")
+        say("    adopt=[")
+        for name in adopt:
+            say(f"        {json.dumps(name)},")
+        say("    ],")
     preview = error.details.get("preview")
     if isinstance(preview, dict):
         say(

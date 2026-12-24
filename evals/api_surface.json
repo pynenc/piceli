@@ -16408,6 +16408,15 @@
    "Job": {
     "class": "Job"
    },
+   "LiveSecret": {
+    "params": [
+     "encoding",
+     "key",
+     "name",
+     "rotate"
+    ],
+    "returns": "ImportSecretSpec"
+   },
    "MemoryVolume": {
     "class": "MemoryVolume"
    },
@@ -17897,6 +17906,15 @@
    "ImageHandle": {
     "class": "ImageHandle"
    },
+   "LiveSecret": {
+    "params": [
+     "encoding",
+     "key",
+     "name",
+     "rotate"
+    ],
+    "returns": "ImportSecretSpec"
+   },
    "NodeImport": {
     "class": "NodeImport"
    },
@@ -18608,5 +18626,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.129.0"
+ "version": "0.130.0"
 }
