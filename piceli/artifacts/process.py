@@ -195,11 +195,13 @@ def _run_process(
     expires_at: float | None = None,
     environment: dict[str, str] | None = None,
     on_output: Callable[[str, bytes], None] | None = None,
+    on_start: Callable[[int], None] | None = None,
 ) -> tuple[dict[str, Any], bytes, bytes]:
     """Run with bounded private output for trusted adapters; callers redact it.
 
     ``on_output(stream, block)`` receives each block as it is read
     (``stream`` is ``"stdout"`` or ``"stderr"``), so callers can stream it.
+    ``on_start(pid)`` receives the leader of the command's process group.
     """
     if os.name != "posix":
         raise ValueError("bounded process-group execution currently requires POSIX")
@@ -226,6 +228,8 @@ def _run_process(
     output = {"stdout": bytearray(), "stderr": bytearray()}
     selector = selectors.DefaultSelector()
     try:
+        if on_start is not None:
+            on_start(proc.pid)
         for pipe in (proc.stdout, proc.stderr):
             assert pipe is not None
             os.set_blocking(pipe.fileno(), False)

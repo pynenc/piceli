@@ -116,4 +116,14 @@ def chart_up(
 
     :raises EnvError: ``env-plan-changed`` and the ``chart-*`` codes.
     """
-    raise NotImplementedError
+    from piceli.envs.chart_run import run_chart
+
+    return run_chart(
+        request,
+        approve=approve,
+        approve_if_policy=approve_if_policy,
+        plan_only=plan_only,
+        on_event=on_event,
+        checks=checks,
+        say=say,
+    )
