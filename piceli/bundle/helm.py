@@ -1968,6 +1968,9 @@ class HelmBundle:
     protected: tuple[str, ...] = ()
     #: 0.113.0: the network-policy probe the chart runs after install, if any.
     policy_probe: PolicyProbe | None = None
+    #: 0.134.0: "Kind/name" of the workloads declared ``expect_ready=False``
+    #: (not in the chart's files; a chart environment does not wait for them).
+    expected_not_ready: tuple[str, ...] = ()
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -3159,6 +3162,7 @@ def build_helm(
         raise BundleError("bundle-invalid", str(error)) from None
     chart = HelmBundle(
         name=bundle.name,
+        expected_not_ready=bundle.expected_not_ready,
         version=bundle.version,
         app_version=app_version,
         files=files,

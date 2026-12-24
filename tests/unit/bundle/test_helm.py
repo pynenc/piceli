@@ -1103,3 +1103,18 @@ def test_storage_texts_name_each_claim_when_sizes_differ() -> None:
         _declared_sizes({"state of db": "20Gi", "cache": "5Gi"})
         == " (declared: cache 5Gi, state of db 20Gi)"
     )
+
+
+def test_workloads_expected_not_ready_are_named_and_not_written() -> None:
+    """A chart environment reads them from the bundle; the client's files are
+    the same with and without the mark."""
+    components = _components()
+    plain = build_helm(_bundle(_components()))
+    assert plain.expected_not_ready == ()
+    for component in components:
+        for resource in component["resources"]:
+            if resource["manifest"]["kind"] == "StatefulSet":
+                resource["expected_not_ready"] = True
+    marked = build_helm(_bundle(components))
+    assert marked.expected_not_ready == ("StatefulSet/agent",)
+    assert marked.files == plain.files
