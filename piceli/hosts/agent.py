@@ -8,7 +8,9 @@ JSON, and runs it as a systemd oneshot on a timer. Each run:
 1. **resolve**: read the signed ref pointer of the followed branch, or list
    the tag pointers and take the highest version that matches; refuse a
    pointer whose signature fails or whose ``published_at`` is older than
-   one already seen (a replay), and never move to an older version;
+   one already seen (a replay), and never move to an older version; with
+   ``second_key`` (0.131.0) also refuse one the owner's key did not sign
+   for this host;
 2. **verify**: fetch the build manifest, check its sha256 against the
    pointer, its signature, its attribute and its system, then the store
    path's ``.narinfo``: its signature and its ``NarHash``;
@@ -63,12 +65,14 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import fnmatch
+import hashlib
 import json
 import os
 import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -111,6 +115,18 @@ GC_SECONDS = 3600
 _FREED = re.compile(r"(\d+) store paths deleted, ([0-9.]+ [KMGT]?i?B) freed")
 QUEUE_MAX = 500
 OTLP_TIMEOUT = 2.0
+#: 0.131.0: with several endpoints, how long the end of a run waits for the
+#: sends still in progress (all of them together).
+REPORT_WAIT = 5.0
+#: 0.131.0: how many release pointers the state remembers as reported, and
+#: how many of them the status shows.
+POINTERS_KEPT = 200
+POINTERS_SHOWN = 20
+#: Why a pointer is not deployed though nothing is wrong with it: reported
+#: only when the pointer itself is new.
+_QUIET = ("older", "host-build-bad")
+_COMMIT = re.compile(r"[0-9a-f]{40,64}")
+_PUBLISHED = re.compile(r"[0-9TZ:.+-]{1,40}")
 _STORE_PATH = re.compile(r"/nix/store/([0-9a-df-np-sv-z]{32})-[A-Za-z0-9+._?=-]+")
 _SEMVER = re.compile(
     r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -415,6 +431,7 @@ class Reporter:
         queue_file: str,
         *,
         opener: Opener | None = None,
+        state_file: str = REPORT_STATE_FILE,
     ) -> None:
         self.report = dict(report or {})
         self.host = host
@@ -426,7 +443,7 @@ class Reporter:
         self.queue: list[dict[str, Any]] = []
         #: 0.52.0: trace id -> the parent span id its records carry (``spanId``).
         self.spans: dict[str, str] = {}
-        self.state_file = os.path.join(os.path.dirname(queue_file), REPORT_STATE_FILE)
+        self.state_file = os.path.join(os.path.dirname(queue_file), state_file)
         self.last: dict[str, Any] = {}
         if self.report:
             try:
@@ -497,6 +514,11 @@ class Reporter:
     def flush(self) -> None:
         if not self.report or self.down or not self.queue:
             return
+        batch = list(self.queue)
+        self._settle(batch, self._send(batch))
+
+    def _send(self, batch: list[dict[str, Any]]) -> tuple[str, str] | None:
+        """One POST of ``batch``: ``None``, or the error's code and detail."""
         payload = {
             "resourceLogs": [
                 {
@@ -511,7 +533,7 @@ class Reporter:
                     "scopeLogs": [
                         {
                             "scope": {"name": "piceli.hosts.agent"},
-                            "logRecords": self.queue,
+                            "logRecords": batch,
                         }
                     ],
                 }
@@ -529,21 +551,28 @@ class Reporter:
             if not 200 <= status < 300:
                 raise Failure("host-report-failed", f"HTTP {status}")
         except Failure as failed:
-            self._failed(failed.code, failed.detail)
-            return
+            return failed.code, failed.detail
         except urllib.error.HTTPError as refused:  # the collector said no
-            self._failed("host-report-failed", f"HTTP {refused.code}")
-            return
+            return "host-report-failed", f"HTTP {refused.code}"
         except Exception as error:  # a collector that is down never fails a deploy
-            self._failed("host-report-failed", type(error).__name__)
+            return "host-report-failed", type(error).__name__
+        return None
+
+    def _settle(
+        self, batch: list[dict[str, Any]], failed: tuple[str, str] | None
+    ) -> None:
+        """Record how the send of ``batch`` ended."""
+        if failed is not None:
+            self._failed(*failed)
             return
-        self.sent += len(self.queue)
+        self.sent += len(batch)
         self.last.update(
             last_sent_at=now_text(),
-            sent_total=int(self.last.get("sent_total") or 0) + len(self.queue),
+            sent_total=int(self.last.get("sent_total") or 0) + len(batch),
             last_error=None, last_error_detail=None,
         )  # fmt: skip
-        self.queue = []
+        gone = {id(record) for record in batch}
+        self.queue = [record for record in self.queue if id(record) not in gone]
 
     def _failed(self, code: str, detail: str) -> None:
         """0.51.0: the error stays in the state file until a send succeeds."""
@@ -588,6 +617,140 @@ class Reporter:
                 )
             },
         }
+
+
+class _Endpoint(Reporter):
+    """One of several endpoints (0.131.0): it sends in a thread of its own,
+    so one that hangs delays neither the deploy nor the others."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.lock = threading.RLock()
+        self.worker: threading.Thread | None = None
+        self.again = False
+
+    def _queue(self, *args: Any, **kwargs: Any) -> None:
+        with self.lock:
+            super()._queue(*args, **kwargs)
+
+    def flush(self) -> None:
+        with self.lock:
+            if self.down or not self.queue or self.worker is not None:
+                return
+            self.worker = threading.Thread(target=self._work, daemon=True)
+            try:
+                self.worker.start()
+            except RuntimeError:  # no thread to be had
+                self.worker = None
+                self._failed("host-report-failed", "RuntimeError")
+
+    def _work(self) -> None:
+        me = threading.current_thread()
+        while True:
+            with self.lock:
+                if self.worker is not me:
+                    return
+                if self.down or not self.queue:
+                    self.worker = None
+                    return
+                batch = list(self.queue)
+            failed = self._send(batch)
+            with self.lock:
+                if self.worker is not me:  # given up: the records are kept
+                    return
+                self._settle(batch, failed)
+                if failed is not None and self.again:
+                    self.down = False
+                self.again = False
+
+    def retry(self) -> None:
+        with self.lock:
+            self.again = self.worker is not None
+            super().retry()
+
+    def wait(self, until: float) -> None:
+        """Wait for the send in progress, at most to ``until`` (monotonic)."""
+        with self.lock:
+            worker = self.worker
+        if worker is None:
+            return
+        worker.join(max(0.0, until - time.monotonic()))
+        with self.lock:
+            if self.worker is worker:
+                self.worker = None
+                self._failed("host-report-failed", "TimeoutError")
+
+    def save(self) -> None:
+        with self.lock:
+            super().save()
+
+    def describe(self) -> dict[str, Any] | None:
+        with self.lock:
+            return super().describe()
+
+
+class Reporters:
+    """Several endpoints behind :class:`Reporter`'s interface (0.131.0):
+    each has its own queue, headers file and send state. The first keeps
+    the files a single report has, so what waited there is not lost."""
+
+    def __init__(
+        self,
+        reports: list[Mapping[str, Any]],
+        host: str,
+        directory: str,
+        *,
+        opener: Opener | None = None,
+    ) -> None:
+        self.all: list[_Endpoint] = []
+        for index, report in enumerate(reports):
+            name = hashlib.sha256(str(report["endpoint"]).encode()).hexdigest()[:12]
+            queue, state = (
+                (QUEUE_FILE, REPORT_STATE_FILE)
+                if index == 0
+                else (f"otlp-queue-{name}.json", f"otlp-state-{name}.json")
+            )
+            self.all.append(
+                _Endpoint(report, host, os.path.join(directory, queue),
+                          opener=opener, state_file=state)
+            )  # fmt: skip
+        self.spans = self.all[0].spans
+        for one in self.all:
+            one.spans = self.spans
+
+    def event(
+        self, name: str, body: str, trace: str, error: bool = False, **attrs: Any
+    ) -> None:
+        for one in self.all:
+            one.event(name, body, trace, error, **attrs)
+
+    def marker(
+        self, body: str, trace: str, error: bool, attrs: Mapping[str, Any]
+    ) -> None:
+        for one in self.all:
+            one.marker(body, trace, error, attrs)
+
+    def flush(self) -> None:
+        for one in self.all:
+            one.flush()
+
+    def retry(self) -> None:
+        for one in self.all:
+            one.retry()
+
+    def wait(self) -> None:
+        until = time.monotonic() + REPORT_WAIT
+        for one in self.all:
+            one.wait(until)
+
+    def save(self) -> None:
+        for one in self.all:
+            one.save()
+
+    def describe(self) -> dict[str, Any] | None:
+        """The first endpoint's state, as with one, and every endpoint's."""
+        every = [one.describe() for one in self.all]
+        return {**(every[0] or {}), "endpoints": every}
 
 
 def _write_json(path: str, value: Any, mode: int) -> None:
@@ -659,10 +822,21 @@ class Agent:
         self.env: dict[str, str] = {}
         self.status: dict[str, Any] = {}
         self.state: dict[str, Any] = {}
-        self.reporter = Reporter(
-            config.get("report"), str(config["host"]),
-            os.path.join(self.dir, QUEUE_FILE), opener=self.opener,
+        reports = config.get("reports")
+        self.reporter: Reporter | Reporters = (
+            Reporters(reports, str(config["host"]), self.dir, opener=self.opener)
+            if reports
+            else Reporter(
+                config.get("report"), str(config["host"]),
+                os.path.join(self.dir, QUEUE_FILE), opener=self.opener,
+            )
         )  # fmt: skip
+        #: 0.131.0: the owner's public key that must also sign a release.
+        self.second_key: str | None = config.get("second_key")
+        #: The pointer the second key signed and its closure, once checked.
+        self.second: tuple[bytes, dict[str, Any]] | None = None
+        #: The pointer last read: its ref, sha256 and content.
+        self.looked: tuple[str, str, Any] | None = None
 
     # ---------------------------------------------------------- helpers
 
@@ -794,23 +968,107 @@ class Agent:
         if version is not None and isinstance(current.get("tag"), str):
             running = tag_version(str(follow["pattern"]), str(current["tag"]))
             if running is not None and version < running:
-                return None, "older"
+                return self._older()
         if current.get("ref") == body["ref"] and str(
             current.get("published_at") or ""
         ) > str(body["published_at"]):
-            return None, "older"
+            return self._older()
+        if self.second_key is not None:
+            # 0.131.0: an old release the owner did sign, put back under a
+            # ref this host has no memory of, is still older than the newest
+            # one it accepted (``published_at`` is covered by the signature).
+            newest = self._newest()
+            if str(body["published_at"]) < newest and (
+                body["store_path"] != self.running()
+            ):
+                return self._older()
         return body, None
 
+    def _older(self) -> tuple[None, str]:
+        self._saw("older")
+        return None, "older"
+
+    def _newest(self) -> str:
+        """``published_at`` of the newest release a poll accepted for this
+        build and ref to follow (0.131.0, with a second key)."""
+        found = self.state.get("newest")
+        if (
+            isinstance(found, dict)
+            and found.get("build") == self.build
+            and found.get("follow") == self.config["follow"]
+        ):
+            return str(found.get("published_at") or "")
+        return ""
+
+    def _accepted(self, pointer: Mapping[str, Any]) -> None:
+        if self.second_key is not None:
+            self.state["newest"] = {
+                "build": self.build, "follow": self.config["follow"],
+                "published_at": max(self._newest(), str(pointer["published_at"])),
+            }  # fmt: skip
+
+    def _saw(self, reason: str | None = None, trace: str | None = None) -> None:
+        """Report the pointer last read, once: accepted, or refused with
+        ``reason`` (0.131.0). Told again only when the verdict changes (the
+        owner signed it since, or its signature went away)."""
+        if self.looked is None:
+            return
+        ref, digest, body = self.looked
+        log = [e for e in self.state.get("pointers") or () if isinstance(e, dict)]
+        same = [e for e in log if e.get("ref") == ref and e.get("sha256") == digest]
+        if same and (reason in _QUIET or same[0].get("reason") == reason):
+            return
+        entry: dict[str, Any] = {
+            "ref": ref, "sha256": digest, "at": now_text(self.clock()),
+            "state": "refused" if reason else "accepted", "reason": reason,
+        }  # fmt: skip
+        # A refused pointer may hold anything: only what looks right is kept.
+        fields = body if isinstance(body, dict) else {}
+        for name, shape in (
+            ("commit", _COMMIT), ("published_at", _PUBLISHED),
+            ("store_path", _STORE_PATH),
+        ):  # fmt: skip
+            value = fields.get(name)
+            entry[name] = (
+                value if isinstance(value, str) and shape.fullmatch(value) else None
+            )
+        log = [entry, *(e for e in log if e not in same)][:POINTERS_KEPT]
+        self.state["pointers"] = log
+        self.status["pointers"] = log[:POINTERS_SHOWN]
+        self.reporter.event(
+            "piceli.host.pointer",
+            f"{ref}: {entry['state']}" + (f" ({reason})" if reason else ""),
+            trace or secrets.token_hex(16),
+            error=bool(reason) and reason not in _QUIET, **{
+                "piceli.ref": ref, "piceli.tag": _tag({"ref": ref}),
+                "piceli.state": entry["state"], "piceli.reason": reason,
+                "piceli.commit": entry["commit"],
+                "piceli.store_path": entry["store_path"],
+                "piceli.published_at": entry["published_at"],
+                "piceli.pointer_sha256": digest,
+            },
+        )  # fmt: skip
+
     def pointer(self, cache: Cache, key: str) -> dict[str, Any] | None:
-        """The ref pointer at ``key``, signature checked and not a replay
-        (``None`` when there is none)."""
+        """The ref pointer at ``key``, signature checked (with a second key,
+        both) and not a replay (``None`` when there is none)."""
         raw = cache.get(key)
         if raw is None:
             return None
         try:
             body = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
+        ref = key[len(f"piceli/{self.build}/") : -len(".json")]
+        self.looked = (ref, "sha256:" + hashlib.sha256(raw).hexdigest(), body)
+        try:
+            return self._trusted(cache, key, body)
+        except Failure as failed:
+            if _refusal(failed.code):
+                self._saw(failed.code)
+            raise
+
+    def _trusted(self, cache: Cache, key: str, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict) or not _v.verify_pointer(body, self.public):
             raise Failure("host-signature-invalid", "the ref pointer's signature")
         expected = key[len(f"piceli/{self.build}/") : -len(".json")]
@@ -822,12 +1080,46 @@ class Agent:
             or not isinstance(body.get("published_at"), str)
         ):
             raise Failure("host-manifest-mismatch", "the pointer names another build")
+        if self.second_key is not None:
+            self._second_signature(cache, body)
         seen = self.state.setdefault("seen", {})
         last = seen.get(body["ref"])
         if isinstance(last, str) and str(body["published_at"]) < last:
             raise Failure("host-pointer-replayed", "an older pointer than one seen")
         seen[body["ref"]] = max(str(body["published_at"]), last or "")
         return body
+
+    def _second_signature(self, cache: Cache, pointer: Mapping[str, Any]) -> None:
+        """Check the owner's signature of ``pointer`` for this host (0.131.0)
+        and keep the closure it covers."""
+        self.second = None
+        host = str(self.config["host"])
+        raw = cache.get(_v.second_signature_key(self.build, host, str(pointer["ref"])))
+        if raw is None:
+            raise Failure(
+                "host-second-signature-missing", "the owner did not sign the release"
+            )
+        try:
+            found = json.loads(raw)
+        except (ValueError, RecursionError):
+            found = None
+        closure = _v.verify_second_signature(
+            found, host, pointer, str(self.second_key)
+        )  # fmt: skip
+        if closure is None:
+            raise Failure(
+                "host-second-signature-invalid",
+                "the second signature is not the owner's of this pointer",
+            )
+        self.second = (_v.canonical(pointer), closure)
+
+    def _signed_closure(self, pointer: Mapping[str, Any]) -> dict[str, Any]:
+        """The closure the second key signed with exactly ``pointer``."""
+        if self.second is None or self.second[0] != _v.canonical(pointer):
+            raise Failure(
+                "host-second-signature-missing", "the owner did not sign the release"
+            )
+        return self.second[1]
 
     # ---------------------------------------------------------- verify
 
@@ -925,6 +1217,35 @@ class Agent:
             str(entry.get("narHash"))
         ) != manifest.get("nar_hash"):
             raise Failure("host-narinfo-mismatch", "the realised path's NarHash")
+
+    def check_closure(self, pointer: Mapping[str, Any]) -> None:
+        """With a second key (0.131.0): every path of the realised closure
+        has the contents the owner signed. The cache's key signs each path
+        on its own, so whoever holds it could swap a dependency of a release
+        the owner did sign; the top path's hash would not show it."""
+        signed = self._signed_closure(pointer)
+        store_path = str(pointer["store_path"])
+        code, text = self._output(
+            [self.tools["nix"], *FEATURES, "path-info", "--json", "--recursive",
+             store_path], 600,
+        )  # fmt: skip
+        entries = _path_entries(text) if code == 0 else {}
+        if store_path not in entries:
+            raise Failure("host-realise-failed", "the closure could not be read")
+        paths = {
+            path: _v.nar_hash(str(entry.get("narHash")))
+            for path, entry in entries.items()
+        }
+        if (
+            len(paths) != signed["paths"]
+            or _v.closure_digest(paths) != (signed["sha256"])
+        ):
+            own = sorted(p for p, entry in entries.items() if entry.get("ultimate"))
+            raise Failure(
+                "host-closure-mismatch",
+                "the closure is not the one the owner signed"
+                + (f"; built on this host: {', '.join(own[:5])}" if own else ""),
+            )
 
     def _configure(self, store_path: str, verb: str) -> None:
         argv = [f"{store_path}/bin/switch-to-configuration", verb]
@@ -1089,6 +1410,9 @@ class Agent:
         for key in ("current", "previous", "hold"):
             self.status[key] = self.state.get(key)
         self.status.pop("in_progress", None)
+        if isinstance(self.reporter, Reporters):
+            self._save()  # the outcome first: a slow endpoint delays nobody
+            self.reporter.wait()
         self._save()
         self.reporter.save()
 
@@ -1119,7 +1443,10 @@ class Agent:
                     tag=_tag(pointer), store_path=running,
                 )  # fmt: skip
                 poll["state"] = "current"
+                self._saw()
+                self._accepted(pointer)
             elif self._bad(pointer):
+                self._saw("host-build-bad")
                 poll.update(state="skipped", reason="host-build-bad",
                             commit=pointer["commit"])  # fmt: skip
             else:
@@ -1129,7 +1456,12 @@ class Agent:
         except Failure as failed:
             poll.update(state="rejected" if _refusal(failed.code) else "error",
                         reason=failed.code)  # fmt: skip
-            if _refusal(failed.code):
+            if failed.code in _SECOND and self.looked is not None:
+                # The cache's key did sign it: name what waits for the owner.
+                body = self.looked[2]
+                poll.update(commit=body.get("commit"), tag=_tag(body),
+                            published_at=body["published_at"])  # fmt: skip
+            elif _refusal(failed.code):
                 self.reporter.event(
                     "piceli.host.rejected", failed.detail or failed.code,
                     secrets.token_hex(16), error=True, **{"piceli.reason": failed.code},
@@ -1205,6 +1537,7 @@ class Agent:
                 {k: pointer.get(k) for k in ("commit", "ref", "published_at")},
                 tag=tag, store_path=running,
             )  # fmt: skip
+            self._saw(trace=trace)
             self._hold("pin", current)
             return {"state": "pinned"}
         attempt = self.deploy(
@@ -1297,16 +1630,28 @@ class Agent:
         try:
             if not local:
                 assert cache is not None
+                if self.second_key is not None:
+                    self._signed_closure(pointer)
                 manifest = self._stage(
                     attempt, "verify", lambda: self.verify(cache, pointer)
                 )
                 attempt["pinned"] = _pinned(manifest.get("pinned"))
-                self._stage(attempt, "realise", lambda: self.realise(manifest))
+                self._saw(trace=trace)
+                if trigger == "poll":
+                    self._accepted(pointer)
+
+                def fetch() -> None:
+                    self.realise(manifest)
+                    if self.second_key is not None:
+                        self.check_closure(pointer)
+
+                self._stage(attempt, "realise", fetch)
             # 0.26.2: the pending attempt is on disk before the activation:
             # if this process dies (its own switch, a hang, a reboot), the
             # next run rolls it back before anything else.
             attempt["phase"] = "activate"
             self.state["pending"] = self.status["pending"] = attempt
+            self.reporter.save()  # 0.131.0: what waits outlives that too
             switched = True
             self._stage(
                 attempt, "activate", lambda: self.activate(str(pointer["store_path"]))
@@ -1337,6 +1682,10 @@ class Agent:
             attempt.update(state="failed", reason=failed.code)
             if _refusal(failed.code):
                 attempt["state"] = "rejected"
+            if not local and (
+                _refusal(failed.code) or failed.code == "host-promotion-missing"
+            ):
+                self._saw(failed.code, trace)
             if switched and current.get("store_path"):
                 attempt["rollback"] = self._rollback(
                     attempt, str(current["store_path"]), profile=booting
@@ -1621,8 +1970,37 @@ def _tag(pointer: Mapping[str, Any]) -> str | None:
     return ref[len("refs/tags/") :] if ref.startswith("refs/tags/") else None
 
 
+def _path_entries(text: str) -> dict[str, dict[str, Any]]:
+    """``nix path-info --json --recursive`` as store path -> its entry, in
+    any of Nix's formats (keyed by path or base name, under ``info``, or a
+    list); empty when an entry is not one."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    if isinstance(value, dict) and isinstance(value.get("info"), dict):
+        value = value["info"]
+    if isinstance(value, list):
+        value = {e.get("path"): e for e in value if isinstance(e, dict)}
+    if not isinstance(value, dict):
+        return {}
+    found = {}
+    for key, entry in value.items():
+        path = str(key) if "/" in str(key) else f"/nix/store/{key}"
+        if not _STORE_PATH.fullmatch(path) or not isinstance(entry, dict):
+            return {}
+        found[path] = entry
+    return found
+
+
+#: What a missing or wrong second signature is refused with (0.131.0).
+_SECOND = ("host-second-signature-missing", "host-second-signature-invalid")
+
+
 def _refusal(code: str) -> bool:
     return code in (
+        *_SECOND,
+        "host-closure-mismatch",
         "host-signature-invalid",
         "host-pointer-replayed",
         "host-manifest-mismatch",
@@ -1754,7 +2132,6 @@ def _unseal(key: bytes, nonce: bytes, data: bytes) -> bytes | None:
 
 
 def _hkdf(ikm: bytes, salt: bytes, info: bytes) -> bytes:
-    import hashlib
     import hmac
 
     prk = hmac.new(salt or bytes(32), ikm, hashlib.sha256).digest()
@@ -1816,7 +2193,6 @@ def _age_open(armored: str, scalars: list[bytes]) -> bytes | None:
     """The payload of an armored age file one of ``scalars`` opens (X25519
     stanzas only; others are skipped); ``None`` when none does."""
     import base64
-    import hashlib
     import hmac
 
     lines = armored.strip().replace("\r\n", "\n").split("\n")
@@ -1888,7 +2264,6 @@ def _age_open(armored: str, scalars: list[bytes]) -> bytes | None:
 def _age_seal(payload: bytes, recipient: bytes) -> str:
     """``payload`` as an armored age file to one X25519 recipient."""
     import base64
-    import hashlib
     import hmac
 
     file_key = secrets.token_bytes(16)

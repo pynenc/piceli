@@ -47,6 +47,7 @@ __all__ = [
     "SigningError",
     "SigningKey",
     "agent_sign",
+    "agent_sign_message",
     "allowed_signers_line",
     "generate_private_key",
     "load_signing_key",
@@ -168,10 +169,14 @@ def _signed_data(namespace: str, message_hash: bytes) -> bytes:
 
 
 def _armor(public_raw: bytes, namespace: str, signature: bytes) -> str:
+    return _armor_blob(_public_blob(public_raw), namespace, signature)
+
+
+def _armor_blob(public_blob: bytes, namespace: str, signature: bytes) -> str:
     blob = (
         _MAGIC
         + struct.pack(">I", _VERSION)
-        + _string(_public_blob(public_raw))
+        + _string(public_blob)
         + _string(namespace.encode())
         + _string(b"")
         + _string(_HASH)
@@ -391,30 +396,20 @@ def _recv(sock: socket.socket, size: int) -> bytes:
     return data
 
 
-def agent_sign(
-    public_key: str,
-    chunks: Iterable[bytes],
-    namespace: str = NAMESPACE,
-    *,
-    agent_socket: Path | None = None,
-    timeout: float = 60.0,
-) -> str:
-    """Sign with the key of ``public_key`` held by an SSH agent.
-
-    ``agent_socket`` defaults to ``$SSH_AUTH_SOCK``. The agent may ask its
-    owner to confirm. The signature is checked against ``public_key``.
-    """
-    _check_namespace(namespace)
-    raw = parse_public_key(public_key)
+def _agent_socket(agent_socket: Path | None) -> Path:
     path = agent_socket or (
         Path(os.environ["SSH_AUTH_SOCK"]) if os.environ.get("SSH_AUTH_SOCK") else None
     )
     if path is None:
         raise SigningError("signing-agent-failed", "no SSH agent (SSH_AUTH_SOCK)")
-    data = _signed_data(namespace, _hash_stream(chunks))
+    return path
+
+
+def _ask_agent(path: Path, blob: bytes, data: bytes, timeout: float) -> bytes:
+    """The signature blob an SSH agent gives for ``data`` with key ``blob``."""
     request = (
         bytes([_AGENTC_SIGN_REQUEST])
-        + _string(_public_blob(raw))
+        + _string(blob)
         + _string(data)
         + struct.pack(">I", 0)
     )
@@ -431,7 +426,55 @@ def agent_sign(
         raise SigningError(
             "signing-agent-failed", "the SSH agent does not hold that key or refused"
         )
-    signature, end = _read_string(answer, 1)
+    return _read_string(answer, 1)[0]
+
+
+def agent_sign_message(
+    public_key: str,
+    message: bytes,
+    namespace: str,
+    *,
+    agent_socket: Path | None = None,
+    timeout: float = 60.0,
+) -> str:
+    """:func:`agent_sign` of a short message, also with a security key
+    (``sk-ssh-ed25519@openssh.com``, 0.131.0: touch it when it blinks).
+    The signature is checked against ``public_key``."""
+    from piceli.dev.nix_verify import ssh_public_key, verify_ssh_signature
+
+    _check_namespace(namespace)
+    try:
+        blob, _, _ = ssh_public_key(public_key)
+    except ValueError:
+        raise SigningError(
+            "sign-key-invalid", "not an ssh-ed25519 public key"
+        ) from None
+    data = _signed_data(namespace, hashlib.sha512(message).digest())
+    signature = _ask_agent(_agent_socket(agent_socket), blob, data, timeout)
+    armored = _armor_blob(blob, namespace, signature)
+    if not verify_ssh_signature(armored, message, public_key, namespace):
+        raise SigningError("signing-agent-failed", "the agent's signature is invalid")
+    return armored
+
+
+def agent_sign(
+    public_key: str,
+    chunks: Iterable[bytes],
+    namespace: str = NAMESPACE,
+    *,
+    agent_socket: Path | None = None,
+    timeout: float = 60.0,
+) -> str:
+    """Sign with the key of ``public_key`` held by an SSH agent.
+
+    ``agent_socket`` defaults to ``$SSH_AUTH_SOCK``. The agent may ask its
+    owner to confirm. The signature is checked against ``public_key``.
+    """
+    _check_namespace(namespace)
+    raw = parse_public_key(public_key)
+    path = _agent_socket(agent_socket)
+    data = _signed_data(namespace, _hash_stream(chunks))
+    signature = _ask_agent(path, _public_blob(raw), data, timeout)
     kind, offset = _read_string(signature, 0)
     value, _ = _read_string(signature, offset)
     if kind != _ED25519 or not _verify_raw(raw, data, value):

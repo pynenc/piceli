@@ -72,7 +72,8 @@ web = NixHost(
 | `follow=` | `Tag(pattern="v*", prereleases=False)` or `Branch(name="main")` |
 | `cache=` | The `NixCache` the builds were published to; an `https://` cache can follow a `Branch` only (tags are listed) |
 | `checks=` | `HostCheck.unit(UNIT)`, `HostCheck.http(URL)` (2xx), `HostCheck.command(ARG, ...)` (exit 0); each tried every 2 s until its `timeout=` (60 s). With `stable=N` it must keep passing for N seconds, so a unit that starts and dies a few seconds later is rolled back (0.44.0) |
-| `report=` | `HostReport(endpoint, headers_file=None, insecure=False)`: OTLP/HTTP logs |
+| `report=` | `HostReport(endpoint, headers_file=None, insecure=False)`: OTLP/HTTP logs; a list of them reports to several places (0.131.0, see [Reports](#nix-host-reports)) |
+| `second_key=` | An owner's public key that must also sign each release (0.131.0, see [A second signature](#nix-host-second-signature)); default none |
 | `build=` | The manifests' name, `--name` of the publish (`NAME` of `.#NAME`, else the host's name) |
 | `read_credentials_file=` | The host's file with the cache's read S3 keys. When the cache's bucket declares `S3Key(access="read")` (0.25.0) or the cache names a pair you made, `NixCache(read_credentials=)` (0.25.3): `/var/lib/piceli-host/cache.env`, which `piceli host secrets` writes. Otherwise a sops-nix secret (`/run/secrets/piceli/cache.env` for an `s3://` cache, none otherwise). A path you give is your own file: `host secrets` leaves it alone |
 | `scope=` | `None` (the whole system) or `Services(PROFILE, units=[...])` (0.45.0): only a Nix profile and its units follow the releases; see [Only some services](#nix-host-services) |
@@ -308,6 +309,96 @@ inputs with this machine's credentials when its composition has the
 `NixRelease` (`--composition`, or the `--publish` module), and `--input
 NAME[=CREDENTIAL]` adds others (see {doc}`dev_builds`). The release's
 stages show the step as `inputs`.
+
+(nix-host-second-signature)=
+
+### A second signature: `second_key=`
+
+By default a host installs whatever the cache's key signed. That key and
+the cache's write keys live on the build host, so whoever takes over the
+build host can install any system, as root, on every host that follows it.
+
+With `second_key=` (0.131.0) a release also needs the signature of a key you
+hold somewhere else:
+
+```python
+web = NixHost(
+    "web-1",
+    ...,
+    second_key="ssh-ed25519 AAAAC3Nza...",  # the public key; never the private one
+)
+```
+
+It is an SSH ed25519 key: one with a passphrase in your SSH agent, a hardware
+security key (`ssh-keygen -t ed25519-sk`), or one in Piceli's secrets
+(`piceli secrets signing-key owner --generate`; that one is a file without a
+passphrase). Do not keep it on the build host.
+
+Publish as before. The host sees the release, refuses it with
+`host-second-signature-missing`, reports that once, and keeps running what
+it runs. Then, from your machine:
+
+```sh
+piceli host countersign hosts.py:web v1.4.0            # exit 3: host, commit, system, digest
+piceli host countersign hosts.py:web v1.4.0 --agent --approve sha256:<digest>
+```
+
+The first command reads the release from the cache, checks it as the host
+would, and shows what you are about to sign. The second asks your SSH agent
+to sign exactly that and puts the signature in the cache. The host installs
+the release at its next poll. Use `--key NAME` for a key in Piceli's
+secrets. For a host that follows a `Branch`, leave the tag out.
+
+Your machine may have no write keys for the cache. Then `--output FILE`
+writes the signature to a file, and a machine that has them publishes it:
+`piceli host countersign hosts.py:web v1.4.0 --signature FILE`. To sign with
+OpenSSH alone, write the bytes to sign with `--statement FILE`, run
+`ssh-keygen -Y sign -f KEY -n piceli-host-release FILE`, and publish
+`FILE.sig` the same way. `--signature` needs no `--approve`: only your key
+can make it.
+
+**What is signed.** The host's name, the whole release pointer (build, tag
+or branch, commit, system path, manifest digest, publication time, the
+cache's signature) and a digest of the contents of every store path the
+system needs. The signature is made for the purpose `piceli-host-release`.
+So it does not work for another host, another release or another kind of
+file. Two hosts that follow the same build need one signature each. A
+release published again needs a new one.
+
+**What it protects against:**
+
+- Someone with the cache's signing key and write keys publishes a release:
+  the host refuses it.
+- They replace a program inside a release you did sign: the host fetches
+  it, sees that the contents differ, and does not switch
+  (`host-closure-mismatch`).
+- They put back an old release that you once signed: the host refuses a
+  release published before the newest one it accepted. Going back on
+  purpose is `piceli host pin` or `piceli host rollback`.
+- A missing, damaged or unreadable signature: the host does not switch.
+
+**What it does not protect against:**
+
+- **A build host that was already taken over when it built the release.** You
+  sign what is in the cache, not the source. Check that the commit is
+  yours; build it a second time elsewhere if you need more.
+- **Someone who has your key, or root on the host.**
+- **An old release on a host with no memory.** A newly installed host, or one
+  whose `/var/lib/piceli-host/state.json` was deleted, does not know what
+  is old. It takes the newest release in the cache that has both signatures.
+- **Someone who hides or blocks releases.** With the write keys they can
+  delete a release, or publish a higher tag that you never sign: the host
+  then waits on that tag and stays on what it runs.
+
+**Turning it on and off.** The key is part of the host's configuration, so
+it arrives with a release, and the agent of that release asks for it from
+then on. Sign that release too, or its own polls report it as unsigned until
+the next one. Changing or removing the key is a release as well, signed with
+the key the host has now. If that release fails its checks, the host goes
+back to the previous system, whose agent knows no second key. If you lose
+the key, switch the host by hand (`nixos-rebuild`) to a configuration with a
+new one. Leave the option off a host that rehearses release candidates: each
+rehearsal would wait for you.
 
 ## Install the agent
 
@@ -653,13 +744,16 @@ failed; 1 when a target failed, rolled back or is unreachable, or its
 checks failed; 2 when nothing is named (`targets-input-required`). The UI
 shows the same document in its Targets view.
 
+(nix-host-reports)=
+
 ## Reports
 
 With `report=`, the agent sends OTLP/HTTP JSON logs to `ENDPOINT/v1/logs`
 (`service.name` `piceli-host-agent`, `host.name` the host's name): the
 events `piceli.host.deploy.start`, `piceli.host.stage`,
 `piceli.host.check`, `piceli.host.deploy.result`, `piceli.host.rollback`,
-`piceli.host.rejected`, `piceli.host.pin` and `piceli.host.unpin`. From
+`piceli.host.rejected`, `piceli.host.pointer`, `piceli.host.pin` and
+`piceli.host.unpin`. From
 0.38.0 each switch also sends a release marker, `piceli.release`
 (`deployment.status` `succeeded`, or `rolled_back` after a failed switch or
 check, an interrupted run or `piceli host rollback`), with the build's tag,
@@ -677,6 +771,39 @@ and the last send error stays until a send succeeds: `host status` shows
 the report `down` while records wait behind it, with `last_error`,
 `last_error_detail` (for example `HTTP 415`), `last_error_at`,
 `last_sent_at` and `sent_total`.
+
+**Several endpoints (0.131.0).** A host that reports only to a service it
+runs itself loses the report of the release that broke that service. Give it
+a second place:
+
+```python
+report = [
+    HostReport("http://127.0.0.1:4318"),
+    HostReport(
+        "https://collector.example.org:4318",
+        headers_file="/run/secrets/piceli/otlp-headers",
+    ),
+]
+```
+
+Every endpoint gets every record, with its own headers file and its own
+queue. They are sent at the same time: one that is down or hangs delays
+neither the deploy nor the others, and gets its records at a later run. After
+a run the agent waits at most 5 seconds for sends in progress. In the status,
+`report.endpoints` lists each endpoint with its `state`, `sent`, `queued`,
+`last_sent_at` and `last_error`; `queued: 0` means it accepted everything.
+The other fields of `report` are the first endpoint's.
+
+**Every new release pointer, once (0.131.0).** When the agent reads a pointer
+it has not seen before, it sends one `piceli.host.pointer` with
+`piceli.state` `accepted` or `refused`, the `piceli.reason`, the tag or
+branch, the commit, the store path and the publication time. An unexpected
+release shows up within one poll, whether or not it was installed. It is
+sent again only when the answer changes, for example once you signed the
+release. The status lists the newest 20 under `pointers`, also without
+`report=`. The agent reads one pointer per poll, the one it would deploy: a
+tag lower than the highest is not read, and a host held by a pin or a
+rollback reads none until `unpin`.
 
 **One trace per release (0.52.0).** The build host writes the release's
 W3C (World Wide Web Consortium) `traceparent` into the ref pointer it
@@ -696,6 +823,8 @@ comes from: {doc}`gitops` (`--traceparent`).
 | `host-not-found`, `host-address-unknown`, `host-unreachable`, `host-ssh-failed`, `host-status-missing` | `piceli host` cannot load the host or read its status |
 | `host-wait-timeout`, `host-deploy-failed`, `host-rolled-back` | Outcomes of `piceli host wait` (exit 1) |
 | `host-signature-invalid`, `host-pointer-replayed`, `host-manifest-mismatch`, `host-narinfo-mismatch`, `host-system-mismatch` | The agent refused a build; nothing was realised |
+| `host-second-signature-missing`, `host-second-signature-invalid`, `host-closure-mismatch` | The agent refused a release that the owner's `second_key` did not sign, or whose contents are not what it signed; the host did not switch |
+| `host-countersign-invalid`, `host-countersign-plan-changed` | `piceli host countersign` |
 | `host-cache-unreachable`, `host-realise-failed`, `host-credentials-missing`, `host-credentials-exposed` | The agent could not read or fetch; it tries again at the next poll |
 | `host-switch-failed`, `host-check-failed`, `host-rollback-failed`, `host-deploy-interrupted`, `host-build-bad`, `host-report-failed` | An activation, check or boot step failed, or a run died with an attempt pending (rolled back), or the report was not delivered |
 | `host-pinned`, `host-pin-not-found`, `host-rollback-unavailable`, `host-busy`, `host-control-unsupported` | `pin`, `unpin`, `rollback`, and `wait` on a held host |

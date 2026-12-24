@@ -956,6 +956,10 @@ CASES: dict[str, tuple[Argv, str]] = {
         lambda p: ["host", "pin", "no_such_module:web", "v1.0.0"],
         "host-not-found",
     ),
+    "host countersign": (
+        lambda p: ["host", "countersign", "no_such_module:web", "v1.0.0"],
+        "host-not-found",
+    ),
     "host unpin": (
         lambda p: ["host", "unpin", "ssh://bad user@host"],
         "host-invalid",

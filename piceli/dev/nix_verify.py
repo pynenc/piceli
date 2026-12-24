@@ -234,6 +234,160 @@ def verify_narinfo(text: str, public: str, store_dir: str = "/nix/store") -> boo
     )
 
 
+# ------------------------------------------------------------------ SSH signatures
+
+_SSH_KEY = b"ssh-ed25519"
+#: A FIDO security key's Ed25519 key (``ssh-keygen -t ed25519-sk``).
+_SSH_SK_KEY = b"sk-ssh-ed25519@openssh.com"
+_SSHSIG_BEGIN = "-----BEGIN SSH SIGNATURE-----"
+_SSHSIG_END = "-----END SSH SIGNATURE-----"
+
+
+def _ssh_pack(value: bytes) -> bytes:
+    return len(value).to_bytes(4, "big") + value
+
+
+def _ssh_field(data: bytes, offset: int) -> tuple[bytes, int]:
+    if offset + 4 > len(data):
+        raise ValueError("truncated")
+    end = offset + 4 + int.from_bytes(data[offset : offset + 4], "big")
+    if end > len(data):
+        raise ValueError("truncated")
+    return data[offset + 4 : end], end
+
+
+def ssh_public_key(line: str) -> tuple[bytes, bytes, bytes | None]:
+    """``(wire blob, raw key, application)`` of an ``ssh-ed25519 AAAA...`` or
+    ``sk-ssh-ed25519@openssh.com AAAA...`` line (``application``: a security
+    key's only). :raises ValueError: any other text."""
+    parts = str(line).split()
+    if len(parts) < 2 or parts[0].encode() not in (_SSH_KEY, _SSH_SK_KEY):
+        raise ValueError("not an ssh-ed25519 public key")
+    blob = base64.b64decode(parts[1], validate=True)
+    kind, offset = _ssh_field(blob, 0)
+    raw, offset = _ssh_field(blob, offset)
+    application = None
+    if kind == _SSH_SK_KEY:
+        application, offset = _ssh_field(blob, offset)
+    if kind != parts[0].encode() or len(raw) != 32 or offset != len(blob):
+        raise ValueError("not an ssh-ed25519 public key")
+    return blob, raw, application
+
+
+def verify_ssh_signature(
+    armored: str, message: bytes, public: str, namespace: str
+) -> bool:
+    """Whether ``armored`` (OpenSSH's ``SSHSIG``, what ``ssh-keygen -Y sign``
+    and an SSH agent give) is ``public``'s signature of ``message`` in
+    ``namespace``. Anything unexpected is ``False``. A security key's
+    signature counts only when the key was touched."""
+    try:
+        blob, raw, application = ssh_public_key(public)
+        text = str(armored).strip()
+        if not text.startswith(_SSHSIG_BEGIN) or not text.endswith(_SSHSIG_END):
+            return False
+        body = "".join(text[len(_SSHSIG_BEGIN) : -len(_SSHSIG_END)].split())
+        data = base64.b64decode(body, validate=True)
+        if data[:10] != b"SSHSIG\0\0\0\1":
+            return False
+        key, offset = _ssh_field(data, 10)
+        space, offset = _ssh_field(data, offset)
+        reserved, offset = _ssh_field(data, offset)
+        algorithm, offset = _ssh_field(data, offset)
+        signature, offset = _ssh_field(data, offset)
+        if (
+            offset != len(data)
+            or key != blob
+            or space != namespace.encode()
+            or reserved
+            or algorithm != b"sha512"
+        ):
+            return False
+        kind, offset = _ssh_field(signature, 0)
+        value, offset = _ssh_field(signature, offset)
+        rest = signature[offset:]
+    except ValueError:
+        return False
+    signed = (
+        b"SSHSIG"
+        + _ssh_pack(space)
+        + _ssh_pack(b"")
+        + _ssh_pack(algorithm)
+        + _ssh_pack(hashlib.sha512(message).digest())
+    )
+    if application is None:
+        return kind == _SSH_KEY and not rest and ed25519_verify(raw, signed, value)
+    # A security key signs its application, flags and counter too; flag 1 is
+    # "a person touched it".
+    if kind != _SSH_SK_KEY or len(rest) != 5 or not rest[0] & 1:
+        return False
+    signed = (
+        hashlib.sha256(application).digest() + rest + hashlib.sha256(signed).digest()
+    )
+    return ed25519_verify(raw, signed, value)
+
+
+# ------------------------------------------------------------------ second signature
+
+#: 0.131.0: an owner's signature of one release for one host, by a key that
+#: is not the cache's (``NixHost(second_key=)``), next to the pointers.
+SECOND_SCHEMA = "piceli.nix-second-signature.v1"
+SECOND_NAMESPACE = "piceli-host-release"
+
+
+def second_signature_key(name: str, host: str, ref: str) -> str:
+    """The cache key of ``host``'s second signature for the pointer ``ref``
+    (``refs/tags/v1.2.3``) of build ``name``."""
+    return f"piceli/{name}/second/{host}/{ref}.json"
+
+
+def closure_digest(paths: Mapping[str, str]) -> str:
+    """``sha256:HEX`` over every store path of a closure and its ``NarHash``."""
+    lines = "".join(f"{path} {paths[path]}\n" for path in sorted(paths))
+    return "sha256:" + hashlib.sha256(lines.encode()).hexdigest()
+
+
+def second_statement(
+    host: str, pointer: Mapping[str, Any], closure: Mapping[str, Any]
+) -> bytes:
+    """What the second key signs: the host, the whole signed pointer (build,
+    ref, commit, store path, manifest digest, ``published_at``, the first
+    signature) and the closure's digest, as canonical JSON."""
+    return canonical(
+        {
+            "schema": SECOND_SCHEMA,
+            "host": host,
+            "pointer": dict(pointer),
+            "closure": {"sha256": closure["sha256"], "paths": closure["paths"]},
+        }
+    )
+
+
+def verify_second_signature(
+    found: Any, host: str, pointer: Mapping[str, Any], public: str
+) -> dict[str, Any] | None:
+    """The signed closure (``sha256``, ``paths``) of the object ``found``
+    when ``public`` signed ``pointer`` for ``host``, else ``None``. The
+    statement is built from the caller's host and pointer, never read from
+    ``found``."""
+    if not isinstance(found, dict) or found.get("schema") != SECOND_SCHEMA:
+        return None
+    closure = found.get("closure")
+    if (
+        not isinstance(closure, dict)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(closure.get("sha256")))
+        or type(closure.get("paths")) is not int
+        or not isinstance(found.get("signature"), str)
+    ):
+        return None
+    if not verify_ssh_signature(
+        found["signature"], second_statement(host, pointer, closure), public,
+        SECOND_NAMESPACE,
+    ):  # fmt: skip
+        return None
+    return {"sha256": closure["sha256"], "paths": closure["paths"]}
+
+
 # ------------------------------------------------------------------ S3
 
 
