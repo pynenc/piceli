@@ -105,8 +105,14 @@ class NamedEnvironmentActions:
             "declared",
             "requested",
         )
-        can_stop = self._named(document, env) and not owner_stopped and not declared
-        can_start = owner_stopped and not declared
+        chart = self._chart(document, env)  # 0.134.0: never scaled by Piceli
+        can_stop = (
+            self._named(document, env)
+            and not owner_stopped
+            and not declared
+            and not chart
+        )
+        can_start = owner_stopped and not declared and not chart
         revision = entry.get("revision") or {}
         summary = {
             "namespace": entry.get("namespace")
@@ -154,6 +160,8 @@ class NamedEnvironmentActions:
                 "allowed": can_stop,
                 "reason": None
                 if can_stop
+                else "gitops-env-stop-unsupported"
+                if chart
                 else "gitops-env-stop-declared"
                 if declared
                 else "ui-operation-unavailable",
@@ -162,6 +170,8 @@ class NamedEnvironmentActions:
                 "allowed": can_start,
                 "reason": None
                 if can_start
+                else "gitops-env-stop-unsupported"
+                if chart
                 else "gitops-env-stop-declared"
                 if declared
                 else "ui-operation-unavailable",
@@ -197,6 +207,11 @@ class NamedEnvironmentActions:
         rule = self._rule(document, env)
         return rule is not None and rule.get("stopped") is True
 
+    def _chart(self, document: Mapping[str, Any], env: str) -> bool:
+        """Whether ``env`` installs a Helm chart (0.134.0)."""
+        rule = self._rule(document, env)
+        return rule is not None and bool(rule.get("chart"))
+
     def stop(self, env: str) -> dict[str, str]:
         """Ask the controller to stop named environment ``env`` (``piceli env stop``)."""
         return self._stop_or_start(env, start=False)
@@ -217,6 +232,8 @@ class NamedEnvironmentActions:
                     raise QueryError("ui-sync-target-unknown", 404)
                 if self._declared_stop(document, env):
                     raise QueryError("gitops-env-stop-declared", 409)
+                if self._chart(document, env):
+                    raise QueryError("gitops-env-stop-unsupported", 409)
                 stopped = entry.get("state") == "stopped" and entry.get("reason") in (
                     "declared",
                     "requested",

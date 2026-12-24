@@ -243,6 +243,7 @@ maintenance
 
 gitops
 compositions
+chart_environments
 components
 multicluster
 cluster_init

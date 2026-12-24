@@ -183,6 +183,7 @@ may change faster than the core.
 | Restore points of retained data | {doc}`restore_points` | preview |
 | GitOps controller, per-branch environments, manifest export | {doc}`gitops`, {doc}`environments` | preview |
 | Compositions and component contracts | {doc}`compositions`, {doc}`components` | preview |
+| Environments that install a client's Helm chart | {doc}`chart_environments` | preview |
 | Several clusters from one controller | {doc}`multicluster` | preview |
 | The controller's OpenTelemetry; deploy events | {doc}`opentelemetry`, {doc}`deploy_events` | experimental |
 | Web UI | {doc}`ui` | experimental |

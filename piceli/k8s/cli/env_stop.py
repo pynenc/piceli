@@ -133,6 +133,12 @@ def _request(
         from piceli.profiles import ProfileError, resolve
 
         declared, environment = _environment(cluster, env)
+        if environment.chart is not None:
+            say(
+                f"piceli: {env} installs a Helm chart; stop and start do not apply "
+                "to it"
+            )
+            reject("gitops-env-stop-unsupported", env=env)
         if start and environment.stopped:
             say(
                 f"piceli: {env} is declared Environment(stopped=True); remove the "

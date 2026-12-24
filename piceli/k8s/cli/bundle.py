@@ -405,35 +405,27 @@ def _helm(
     naming: Naming,
 ) -> None:
     """``bundle --helm``: the chart directory, and the OCI push plan or push."""
-    from piceli.bundle.build import BundleError, build_bundle
-    from piceli.bundle.helm import apply_toggle, build_helm, write_helm
+    from piceli.bundle.build import BundleError
+    from piceli.bundle.chart_build import build_chart
+    from piceli.bundle.helm import write_helm
     from piceli.chart import archive_digest
 
     registry = _registry(push, version) if push is not None else None
 
-    def bundled(rendered: list[dict[str, Any]]) -> Any:
-        return build_bundle(
-            rendered,
+    try:
+        built = build_chart(
+            components,
+            declaration,
             name=name,
             version=version,
             namespace=namespace,
             generators=generators,
             environment=env,
             storage_class=storage_class,
+            app_version=app_version,
             naming=naming,
         )
-
-    try:
-        base = bundled(components)
-        variants = {
-            toggle: bundled(apply_toggle(components, toggle, spec))
-            for toggle, spec in (
-                declaration.patched_values().items() if declaration is not None else ()
-            )
-        }
-        chart = build_helm(
-            base, variants=variants, declaration=declaration, app_version=app_version
-        )
+        base, chart = built.base, built.chart
         files = write_helm(out, chart) if out is not None else []
     except BundleError as error:
         if error.violations:

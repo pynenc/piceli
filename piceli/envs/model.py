@@ -404,6 +404,11 @@ class Environment:
         one platform; otherwise it waits for every platform, as before (see
         ``docs/gitops.md``). 0.125.0: nor does it wait for images that
         neither the app nor its checks name; they build after it.
+    :param chart: 0.134.0: a :class:`~piceli.envs.chart.ChartInstall`: every
+        deploy installs the Helm chart a client gets instead of applying the
+        pipeline's objects. Needs ``pipeline=`` and one cluster; it does not
+        combine with ``stack``, ``replicas``, ``on_nodes``, ``quota``,
+        ``access``, ``restore_points``, ``stopped`` or ``early_apply``.
 
     Example::
 
@@ -448,6 +453,8 @@ class Environment:
     access: Any = field(default=None, compare=False)
     #: 0.114.0: apply once its nodes' platform is built (see ``early_apply``).
     early_apply: bool = False
+    #: 0.134.0: install the client's Helm chart (``ChartInstall``).
+    chart: Any = field(default=None, compare=False)
     #: ``follow={Source: rule}`` normalised: ``((source, rules), ...)``.
     sources: tuple[tuple[Any, tuple[Any, ...]], ...] = field(
         init=False, default=(), compare=False, repr=False
@@ -514,6 +521,10 @@ class Environment:
         if not isinstance(self.early_apply, bool):
             raise EnvError("env-config-invalid", "early_apply is True or False")
         _check_clusters(self, f"environment {self.name!r}")
+        if self.chart is not None:
+            from piceli.envs.chart_rules import check_environment
+
+            check_environment(self, f"environment {self.name!r}")
 
     def _check_composition(self) -> None:
         what = f"environment {self.name!r}"
@@ -556,6 +567,7 @@ class Environment:
         access: Any = None,
         url: str | None = None,
         down_when_merged: bool = False,
+        chart: Any = None,
     ) -> BranchEnvironments:
         """One environment per Git branch of the sources (a composition's branch rule).
 
@@ -581,11 +593,19 @@ class Environment:
         :param down_when_merged: Also tear a branch's environment down once
             its own commits reached the fallback branch (a merge), not only
             when the branch is deleted.
+        :param chart: Refused: a named environment installs a chart
+            (``Environment(..., chart=ChartInstall(...))``).
 
         Every other parameter is the :class:`EnvConfig` one of the same name
         (``on_nodes`` is ``branch_nodes``, ``stack`` is ``branch_stack``).
         A branch environment is removed with its branch.
         """
+        if chart is not None:
+            raise EnvError(
+                "env-config-invalid",
+                f"branch rule {name!r}: chart= is not supported per branch; declare "
+                "a named Environment(..., chart=ChartInstall(...))",
+            )
         return BranchEnvironments(
             name=name,
             branches=branches if isinstance(branches, Branches) else Branches(branches),
@@ -661,6 +681,8 @@ class Environment:
             **({"access": self.access.describe()} if self.access is not None else {}),
             # 0.114.0: only when declared, so existing hashes stay equal.
             **({"early_apply": True} if self.early_apply else {}),
+            # 0.134.0: only when declared, so existing hashes stay equal.
+            **({"chart": self.chart.describe()} if self.chart is not None else {}),
         }
 
 

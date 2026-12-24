@@ -47,6 +47,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from piceli.gitops import GitOpsError
 from piceli.gitops.state import Channel
+from piceli.services.composition_history import chart_view
 from piceli.services.query import QueryError, QueryService
 from piceli.services.registration import Registration
 
@@ -320,6 +321,8 @@ def _environment(name: str, value: Mapping[str, Any]) -> dict[str, Any]:
             if (clusters := _clusters(value.get("clusters"))) is not None
             else {}
         ),
+        # Added in 0.134.0: the Helm release of a chart environment (else absent).
+        **({"chart": chart} if (chart := chart_view(value.get("chart"))) else {}),
     }
 
 

@@ -26,6 +26,7 @@ SECONDS = {
     "test_dev_run_kind.py": 93,
     "test_bundle_helm_kind.py": 91,
     "test_prerollout_kind.py": 85,
+    "test_chart_env_kind.py": 80,  # an estimate, not measured yet
     "test_failed_build_output_kind.py": 60,
     "test_skill_kind.py": 53,
     "test_restore_points_kind.py": 50,

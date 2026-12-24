@@ -857,6 +857,8 @@ class ControllerTelemetry:
             cache = _dict(record.get("cache"))
             tests = _dict(record.get("tests"))
             state = str(record.get("state") or "error")
+            # A cancelled run is neither a success nor an error.
+            ok = None if state == "cancelled" else state == "passed"
             run = {
                 "trace_id": f"{trace_id_of(self.cluster, 'dev', run_id):032x}",
                 "record": "dev",
@@ -892,7 +894,7 @@ class ControllerTelemetry:
             name = f"DEV {record.get('profile') or 'run'} {record.get('requester') or ''}".strip()
             self._span(
                 run, "root", name, created, end, attributes,
-                ok=state == "passed", root=True, parent=None,
+                ok=ok, root=True, parent=None,
                 message=_text(record.get("reason"), 64),
             )  # fmt: skip
             timeline = [
@@ -935,7 +937,7 @@ class ControllerTelemetry:
                 body=f"dev run {run_id} ({record.get('requester')}): {state}",
                 attributes=attributes,
                 context=self._span_context(run, "root"),
-                error=state != "passed",
+                error=ok is False,
             )
             labels = {
                 "piceli.dev.profile": _text(record.get("profile"), 64),

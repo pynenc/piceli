@@ -122,12 +122,25 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`candidate-step-timeout`](#error-candidate-step-timeout) | gitops | yes |
 | [`candidate-step-unrecorded-change`](#error-candidate-step-unrecorded-change) | gitops | no |
 | [`chart-artifact-changed`](#error-chart-artifact-changed) | chart | no |
+| [`chart-check-unknown`](#error-chart-check-unknown) | chart | no |
+| [`chart-cluster-scope`](#error-chart-cluster-scope) | envs | no |
+| [`chart-controller-too-old`](#error-chart-controller-too-old) | chart | no |
 | [`chart-empty`](#error-chart-empty) | chart | no |
+| [`chart-helm-missing`](#error-chart-helm-missing) | envs | no |
+| [`chart-interrupted`](#error-chart-interrupted) | envs | yes |
 | [`chart-invalid`](#error-chart-invalid) | chart | no |
+| [`chart-not-ready`](#error-chart-not-ready) | envs | no |
 | [`chart-out-refused`](#error-chart-out-refused) | chart | no |
+| [`chart-plan-failed`](#error-chart-plan-failed) | envs | no |
 | [`chart-push-failed`](#error-chart-push-failed) | chart | yes |
+| [`chart-release-busy`](#error-chart-release-busy) | envs | yes |
+| [`chart-right-missing`](#error-chart-right-missing) | chart | yes |
+| [`chart-rollback-failed`](#error-chart-rollback-failed) | envs | no |
+| [`chart-secret-missing`](#error-chart-secret-missing) | envs | no |
 | [`chart-secret-value`](#error-chart-secret-value) | chart | no |
 | [`chart-target-invalid`](#error-chart-target-invalid) | chart | no |
+| [`chart-timeout`](#error-chart-timeout) | envs | yes |
+| [`chart-upgrade-failed`](#error-chart-upgrade-failed) | envs | no |
 | [`chart-values-invalid`](#error-chart-values-invalid) | chart | no |
 | [`check-api-unavailable`](#error-check-api-unavailable) | checks | yes |
 | [`check-callable-invalid`](#error-check-callable-invalid) | checks | no |
@@ -369,6 +382,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`gitops-controller-locked`](#error-gitops-controller-locked) | gitops | yes |
 | [`gitops-empty`](#error-gitops-empty) | gitops | no |
 | [`gitops-env-stop-declared`](#error-gitops-env-stop-declared) | gitops | no |
+| [`gitops-env-stop-unsupported`](#error-gitops-env-stop-unsupported) | gitops | no |
 | [`gitops-git-failed`](#error-gitops-git-failed) | gitops | yes |
 | [`gitops-history-unavailable`](#error-gitops-history-unavailable) | gitops | yes |
 | [`gitops-image-unpinned`](#error-gitops-image-unpinned) | gitops | no |
@@ -4935,6 +4949,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Remove `stopped=True` from the environment in the composition and push it; the controller starts it on its next poll.
 - **Retry-safe:** no
 
+(error-gitops-env-stop-unsupported)=
+### `gitops-env-stop-unsupported`
+
+**Chart environment is not stopped.** `piceli env stop ENV` or `piceli env start ENV` named an environment that installs a Helm chart (`Environment(chart=...)`): Helm owns its workloads, and Piceli does not scale them.
+
+- **Fix:** Set the chart's own replicas value in `ChartInstall(values=...)` and push it, or uninstall the release with `helm uninstall RELEASE -n NAMESPACE`.
+- **Retry-safe:** no
+
 (error-gitops-git-failed)=
 ### `gitops-git-failed`
 
@@ -6259,6 +6281,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Run `piceli chart publish` without `--approve`, review the new digest and approve it.
 - **Retry-safe:** no
 
+(error-chart-check-unknown)=
+### `chart-check-unknown`
+
+**Check of an object the chart does not install.** A check of the pipeline names a Service or workload that the environment's chart does not have, or renders only with a value that is off. It would test nothing, so nothing was planned.
+
+- **Fix:** Set the value that renders the object in `ChartInstall(values=...)`, or point the check at an object of the chart; `piceli bundle TARGET --helm --out DIR` shows them.
+- **Retry-safe:** no
+
+(error-chart-controller-too-old)=
+### `chart-controller-too-old`
+
+**Controller too old for a chart environment.** The composition declares `Environment(chart=...)`, and `--image` is a controller of a version that does not know it. Nothing was changed.
+
+- **Fix:** Pass the `--image` of piceli 0.134.0 or later (the release notes list the digests).
+- **Retry-safe:** no
+
 (error-chart-empty)=
 ### `chart-empty`
 
@@ -6289,6 +6327,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Chart push failed.** The registry refused or broke off the push. The detail is withheld because it could contain server messages.
 
 - **Fix:** Check the registry, the path and `--credentials`, then run the same command again; pushes are content-addressed.
+- **Retry-safe:** yes
+
+(error-chart-right-missing)=
+### `chart-right-missing`
+
+**Controller may not install a cluster-wide kind.** The environment's chart may create cluster-wide kinds (`ChartInstall(allow_cluster=...)`), and the API says the controller has no right to them. Helm was not started.
+
+- **Fix:** Run `piceli gitops enable` again with `--chart-cluster-kinds` (or `--cluster-rbac` for ClusterRole and ClusterRoleBinding), review the plan and approve it.
 - **Retry-safe:** yes
 
 (error-chart-secret-value)=
@@ -6539,6 +6585,86 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 
 ## Per-branch environments (`piceli env`, `piceli envs`, `piceli logs`)
+
+(error-chart-cluster-scope)=
+### `chart-cluster-scope`
+
+**Chart makes a cluster-wide object.** The chart makes an object that belongs to no namespace, of a kind the environment does not list. The message names each one. Nothing was changed.
+
+- **Fix:** Add the kind to `ChartInstall(allow_cluster=(...))` and give the controller the right to write it, or set the chart value that leaves the object out.
+- **Retry-safe:** no
+
+(error-chart-helm-missing)=
+### `chart-helm-missing`
+
+**Helm program missing.** An environment with `chart=ChartInstall(...)` runs `helm upgrade --install`, and no `helm` program that starts is on `PATH`. Nothing was changed.
+
+- **Fix:** Install Helm 4 where the deploy runs. In the cluster, use a controller image that contains it (`piceli gitops enable` with this Piceli version or a newer one).
+- **Retry-safe:** no
+
+(error-chart-interrupted)=
+### `chart-interrupted`
+
+**Chart deploy interrupted.** The process was asked to stop (a new controller version, Ctrl-C) while it deployed the chart. Helm was ended first.
+
+- **Fix:** Deploy again: the run continues, or recovers the release first. A first install that was cut off is uninstalled first, and that needs an approval.
+- **Retry-safe:** yes
+
+(error-chart-not-ready)=
+### `chart-not-ready`
+
+**Chart installed but not ready.** Helm applied the chart, and a workload did not become ready within `ChartInstall(timeout=...)`, or its pods cannot start. The causes are in the result's `diagnosis`.
+
+- **Fix:** Fix what the causes show (image, configuration, resources) and deploy again. Declare a workload that is broken on purpose with `expect_ready=False`.
+- **Retry-safe:** no
+
+(error-chart-plan-failed)=
+### `chart-plan-failed`
+
+**Chart cannot be planned.** Helm refused the history, the stored manifest or the server-side dry run of the release: a missing or invalid value, an object that belongs to something else, a missing right. The message is Helm's, without secret values. Nothing was changed.
+
+- **Fix:** Correct what the message names (`values`, `secret_values`, the chart or the rights) and deploy again.
+- **Retry-safe:** no
+
+(error-chart-release-busy)=
+### `chart-release-busy`
+
+**Helm release in use.** The release's last revision is pending and this environment did not write it, so another `helm` may be running. Piceli recovers only revisions it recorded as its own.
+
+- **Fix:** Wait for the other command to finish. When none is running, free the release with the command in the message (`helm rollback` or `helm uninstall`), then deploy again.
+- **Retry-safe:** yes
+
+(error-chart-rollback-failed)=
+### `chart-rollback-failed`
+
+**Helm rollback failed.** Helm could not free a release that a killed run left pending, or could not go back to the revision deployed before. The message is Helm's, without secret values.
+
+- **Fix:** Look at the release (`helm history RELEASE -n NAMESPACE`), correct what the message names and deploy again.
+- **Retry-safe:** no
+
+(error-chart-secret-missing)=
+### `chart-secret-missing`
+
+**Values Secret missing.** `secret_values` names a Secret that does not exist in the environment's namespace, or a key that it does not have or that is not text. Only names are shown. Nothing was changed.
+
+- **Fix:** Create the Secret, or add the key, in the environment's namespace, or correct `SecretValues(...)`.
+- **Retry-safe:** no
+
+(error-chart-timeout)=
+### `chart-timeout`
+
+**Helm took too long.** Helm did not finish within `ChartInstall(timeout=...)` (or a plan within three minutes) and was ended.
+
+- **Fix:** Deploy again; a revision left pending is recovered first. Raise `timeout` when the chart's hooks need longer.
+- **Retry-safe:** yes
+
+(error-chart-upgrade-failed)=
+### `chart-upgrade-failed`
+
+**Helm upgrade failed.** `helm upgrade --install` ended with an error after the plan was approved: a hook failed, or the API server refused an object. The message is Helm's, without secret values. The failed state stays, unless `rollback_on_failure` is set.
+
+- **Fix:** Correct the chart, the values or the cluster as the message says, then deploy again. The new plan needs a new approval.
+- **Retry-safe:** no
 
 (error-env-branch-invalid)=
 ### `env-branch-invalid`

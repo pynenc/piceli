@@ -171,6 +171,39 @@ VOLUME_DELETE_RULE: dict[str, Any] = {
     "verbs": ["delete"],
 }
 
+#: 0.134.0: the cluster-wide kinds ``--cluster-rbac`` covers (they need
+#: ``bind`` and ``escalate``); ``--chart-cluster-kinds`` adds the others.
+CHART_KINDS_BY_CLUSTER_RBAC = ("ClusterRole", "ClusterRoleBinding")
+
+
+def chart_kind_rule(kind: str) -> dict[str, Any]:
+    """The rule for one cluster-wide kind a chart may create (0.134.0,
+    ``gitops enable --chart-cluster-kinds``). One rule per kind, so ``cluster
+    init`` recognises and keeps exactly the ones the owner chose."""
+    from piceli.envs.chart_rules import CLUSTER_KIND_VERBS, CLUSTER_KINDS
+
+    group, resource = CLUSTER_KINDS[kind]
+    return {
+        "apiGroups": [group],
+        "resources": [resource],
+        "verbs": list(CLUSTER_KIND_VERBS),
+    }
+
+
+def live_chart_kinds(role: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """The kinds whose :func:`chart_kind_rule` a live ``piceli-gitops``
+    ClusterRole holds."""
+    from piceli.envs.chart_rules import CLUSTER_KINDS
+
+    rules = (role or {}).get("rules") or ()
+    return tuple(
+        kind
+        for kind in sorted(CLUSTER_KINDS)
+        if kind not in CHART_KINDS_BY_CLUSTER_RBAC
+        and any(_subset(chart_kind_rule(kind), rule) for rule in rules)
+    )
+
+
 #: Pod-template annotation of the controller's Deployment: the hash of its
 #: configuration, so a changed configuration rolls the controller.
 CONFIG_HASH_ANNOTATION = "piceli.io/config-hash"
@@ -203,6 +236,8 @@ class InstallSettings:
         bound to the environment's claims (:data:`VOLUME_DELETE_RULE`).
     :param node: Pin the controller to this node (``kubernetes.io/hostname``,
         a composition's ``Controller(on=)``); default: any node.
+    :param chart_kinds: 0.134.0: the cluster-wide kinds the charts of the
+        composition may create (:func:`chart_kind_rule`).
     """
 
     image: str
@@ -212,6 +247,7 @@ class InstallSettings:
     cluster_rbac: bool = False
     node: str | None = None
     delete_volumes: bool = False
+    chart_kinds: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not _IMAGE.fullmatch(self.image):
@@ -244,6 +280,8 @@ class InstallSettings:
             body["node"] = self.node
         if self.delete_volumes:
             body["delete_volumes"] = True
+        if self.chart_kinds:
+            body["chart_kinds"] = list(self.chart_kinds)
         return body
 
 
@@ -270,6 +308,7 @@ def render_controller(
             storage_class=settings.storage_class,
             cluster_rbac=settings.cluster_rbac,
             delete_volumes=settings.delete_volumes,
+            chart_kinds=settings.chart_kinds,
         )
         + _cluster_secrets_access(config)
         + _render_workload(config, settings)
@@ -330,6 +369,7 @@ def render_foundation(
     storage_class: str | None = None,
     cluster_rbac: bool = False,
     delete_volumes: bool = False,
+    chart_kinds: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """What the controller needs before it runs: namespace, identity, RBAC, state.
 
@@ -375,6 +415,7 @@ def render_foundation(
         cluster_rules.append(dict(CLUSTER_RBAC_RULE))
     if delete_volumes:
         cluster_rules.append(dict(VOLUME_DELETE_RULE))
+    cluster_rules += [chart_kind_rule(kind) for kind in chart_kinds]
     own_rules = [
         {
             "apiGroups": [""],
@@ -571,6 +612,17 @@ def _render_workload(
             }
             for variable in found.variables
         ]
+    # 0.134.0: a chart environment's values read from Secrets are files for
+    # Helm for a moment: in memory, never on the node's disk.
+    chart_env: list[dict[str, Any]] = []
+    if any(item.get("chart") for item in composition.get("environments") or ()):
+        from piceli.envs.chart_rules import TMPDIR, TMPDIR_ENV
+
+        volumes.append(
+            {"name": "chart", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}}
+        )
+        mounts.append({"name": "chart", "mountPath": TMPDIR})
+        chart_env = [{"name": TMPDIR_ENV, "value": TMPDIR}]
     selector = {"app.kubernetes.io/name": NAME}
     config_json = json.dumps(config.to_dict(), sort_keys=True, indent=2)
     config_hash = "sha256:" + hashlib.sha256(config_json.encode()).hexdigest()
@@ -612,6 +664,7 @@ def _render_workload(
                                 # 0.109.0: sops finds the mounted identity.
                                 {"name": SOPS_AGE_ENV, "value": SOPS_AGE_KEY_FILE},
                                 *alarm_env,
+                                *chart_env,
                             ],
                             # A crash's last log lines become the container's
                             # last message: `cluster status` shows them.
