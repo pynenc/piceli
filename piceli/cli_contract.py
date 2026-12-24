@@ -1612,6 +1612,31 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "(host-pin-not-found, host-signature-invalid, host-busy). Reported "
             "to the OTLP collector as piceli.host.pin.",
         ),
+        "host countersign": _C(
+            "Sign a published release of a Nix host with the owner's second key "
+            "(NixHost(second_key=)): review, then --approve DIGEST.",
+            reads=(
+                "MODULE:ATTR (piceli.infra.NixHost), or its name with --infra",
+                "the cache: the pointer, the manifest and every narinfo of the closure",
+                "$PICELI_CREDENTIALS_DIR/NAME.json (--key: signing-key; s3-keys "
+                "of the cache, when stored here)",
+                "the SSH agent (--agent), or --signature FILE",
+            ),
+            writes=(
+                "piceli/BUILD/second/HOST/REF.json in the cache, or --output FILE",
+                "--statement FILE (the bytes to sign)",
+            ),
+            approval_required=True,
+            contract="conforms",
+            exit_codes=(0, 1, 2, 3),
+            notes="0.131.0. The plan (exit 3) names host, tag, commit, store path, "
+            "number of store paths and publication time; its digest is of the "
+            "exact bytes signed. Only the owner approves it. --signature "
+            "publishes a signature made on another machine and needs no "
+            "--approve: only the owner's key can make it, for that release. "
+            "Exit 0 with state current when it is already signed; 1 when the "
+            "host would still refuse the release after signing.",
+        ),
         "host unpin": _C(
             "Drop a Nix host's pin or rollback hold: it follows its declared "
             "ref again from the next poll (started at once).",

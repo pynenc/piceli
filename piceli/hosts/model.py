@@ -248,6 +248,9 @@ class HostCheck:
 class HostReport:
     """Where the host agent reports its deploys: an OTLP/HTTP endpoint (logs).
 
+    A host may have several (0.131.0), ``NixHost(report=[HostReport(...),
+    HostReport(...)])``: each gets every record, on its own.
+
     :param endpoint: ``https://collector:4318`` (``/v1/logs`` is appended)
         or the full ``.../v1/logs`` URL. Plain ``http://`` needs
         ``insecure=True`` unless it is a loopback address.
@@ -284,6 +287,24 @@ class HostReport:
         if not endpoint.endswith("/v1/logs"):
             endpoint += "/v1/logs"
         return {"endpoint": endpoint, "headers_file": self.headers_file}
+
+
+#: The most endpoints one host reports to.
+MAX_REPORTS = 8
+
+
+def _reports(value: Any) -> HostReport | tuple[HostReport, ...] | None:
+    """``NixHost(report=)``: one report, or several as a tuple."""
+    if value is None or isinstance(value, HostReport):
+        return value
+    reports = tuple(value) if isinstance(value, list | tuple) else ()
+    if not reports or not all(isinstance(item, HostReport) for item in reports):
+        raise _invalid("NixHost(report=) is a HostReport or a list of them")
+    if len(reports) > MAX_REPORTS:
+        raise _invalid(f"NixHost(report=) takes at most {MAX_REPORTS} endpoints")
+    if len({item.describe()["endpoint"] for item in reports}) != len(reports):
+        raise _invalid("NixHost(report=): two reports have the same endpoint")
+    return reports[0] if len(reports) == 1 else reports
 
 
 @dataclass(frozen=True)
@@ -381,7 +402,9 @@ class NixHost:
         published to; the host only reads it.
     :param checks: :class:`HostCheck` s that must pass after the switch; a
         failure switches back to the previous system.
-    :param report: Where the agent reports (:class:`HostReport`), or ``None``.
+    :param report: Where the agent reports (:class:`HostReport`), a list of
+        them (0.131.0: each endpoint gets every record, and one that is down
+        neither stops the others nor delays a deploy), or ``None``.
     :param build: The manifest name the builds were published under
         (``--name`` of ``piceli dev nix build``; default: ``NAME`` of
         ``.#NAME``, else the host's name).
@@ -413,6 +436,12 @@ class NixHost:
         switches only to a build whose signed manifest carries the gate's
         verified ``pinned`` (input and environment); a ``NixRelease`` of
         this host takes it as its gate.
+    :param second_key: 0.131.0: the public key (``ssh-ed25519 AAAA...`` or a
+        security key's ``sk-ssh-ed25519@openssh.com AAAA...``) of an owner's
+        key that must also sign each release (``piceli host countersign``),
+        next to the cache's key. The agent refuses a release without it.
+        Keep the private key off the build host. ``None``: the cache's
+        signature is enough.
     """
 
     name: str
@@ -421,7 +450,7 @@ class NixHost:
     follow: Tag | Branch
     cache: Any
     checks: Sequence[HostCheck] = ()
-    report: HostReport | None = None
+    report: HostReport | Sequence[HostReport] | None = None
     build: str | None = None
     read_credentials_file: str | None = None
     poll_seconds: int = POLL_SECONDS
@@ -431,6 +460,7 @@ class NixHost:
     age_key_file: str = AGE_KEY_FILE
     gate: Any = None
     scope: Services | None = None
+    second_key: str | None = None
     attribute: str = field(init=False, default="")
     #: The credential ``piceli host secrets`` writes to
     #: ``read_credentials_file`` (``None``: the host's own file).
@@ -467,8 +497,9 @@ class NixHost:
         if len(set(names)) != len(names):
             raise _check_error("NixHost(checks=): two checks have the same name")
         object.__setattr__(self, "checks", checks)
-        if self.report is not None and not isinstance(self.report, HostReport):
-            raise _invalid("NixHost(report=) is a HostReport")
+        object.__setattr__(self, "report", _reports(self.report))
+        if self.second_key is not None:
+            object.__setattr__(self, "second_key", self._second_key())
         if self.scope is not None and not isinstance(self.scope, Services):
             raise _invalid("NixHost(scope=) is Services(...) or None (the system)")
         build = self.build
@@ -519,6 +550,35 @@ class NixHost:
             if not isinstance(self.gate, Promotion):
                 raise _invalid("NixHost(gate=) is a piceli.infra.Promotion")
 
+    def _second_key(self) -> str:
+        """``second_key`` without its comment, checked."""
+        from piceli.dev import nix_verify
+
+        try:
+            _, raw, _ = nix_verify.ssh_public_key(str(self.second_key))
+        except ValueError:
+            raise _invalid(
+                "NixHost(second_key=) is an ssh-ed25519 public key line "
+                "(ssh-ed25519 AAAA..., or a security key's sk-ssh-ed25519@openssh.com)"
+            ) from None
+        if self.cache.key_set:
+            cache_key = nix_verify.decode(self.cache.trusted_key(), 32)
+            if cache_key is not None and cache_key[1] == raw:
+                raise _invalid(
+                    "NixHost(second_key=) is the cache's own key: a second "
+                    "signature needs another one"
+                )
+        return " ".join(str(self.second_key).split()[:2])
+
+    @property
+    def reports(self) -> tuple[HostReport, ...]:
+        """Every :class:`HostReport` of the host (0.131.0)."""
+        if self.report is None:
+            return ()
+        if isinstance(self.report, HostReport):
+            return (self.report,)
+        return tuple(self.report)
+
     def ssh_target(self, address: str | None = None) -> SshTarget:
         """Where its status is read: the SSH target, or the server's ``Ssh``
         at ``address`` (its ``Ssh(address=)``, else the applied address)."""
@@ -552,6 +612,7 @@ def agent_config(host: NixHost) -> dict[str, Any]:
     """The agent's configuration (no secret: paths of root-only files only).
 
     The rendered module adds ``system`` and ``tools`` (the host's own)."""
+    reports = [report.describe() for report in host.reports]
     return {
         "schema": CONFIG_SCHEMA,
         "host": host.name,
@@ -565,7 +626,7 @@ def agent_config(host: NixHost) -> dict[str, Any]:
         },
         "read_credentials_file": host.read_credentials_file,
         "checks": [check.describe(i) for i, check in enumerate(host.checks)],
-        "report": host.report.describe() if host.report is not None else None,
+        "report": reports[0] if reports else None,
         "poll_seconds": host.poll_seconds,
         "history": host.history,
         "generations": host.generations,
@@ -581,4 +642,8 @@ def agent_config(host: NixHost) -> dict[str, Any]:
             if host.age_key_file != AGE_KEY_FILE
             else {}
         ),
+        # 0.131.0, only when declared: every endpoint of several, and the
+        # owner's key that must also sign a release.
+        **({"reports": reports} if len(reports) > 1 else {}),
+        **({"second_key": host.second_key} if host.second_key else {}),
     }
