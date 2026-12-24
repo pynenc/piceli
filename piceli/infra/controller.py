@@ -490,6 +490,9 @@ class CompositionPorts(Protocol):
     # Optional (0.14.7): a named environment the owner stops and starts
     # (``env_stop(pipeline, name, reason="declared"|"requested")``).
     # def env_start(self, pipeline: Any, name: str) -> None: ...
+    # Optional (0.134.0): install the chart of an ``Environment(chart=)``
+    # (the keywords of :func:`piceli.infra.chart_env.deploy`).
+    # def chart_up(self, pipeline: Any, name: str, **kwargs: Any) -> Any: ...
 
 
 class DefaultCompositionPorts:
@@ -664,6 +667,23 @@ class DefaultCompositionPorts:
 
     def env_up(self, pipeline: Any, name: str, **kwargs: Any) -> Any:
         return self.envs.env_up(pipeline, name, **kwargs)
+
+    def chart_up(self, pipeline: Any, name: str, **kwargs: Any) -> Any:
+        """Install the environment's Helm chart (0.134.0) instead of ``env_up``."""
+        from piceli.gitops.install import connect
+        from piceli.infra import chart_env
+
+        return chart_env.deploy(
+            pipeline,
+            name,
+            kubeconfig=self.kubeconfig,
+            context=self.context,
+            connect=lambda: connect(
+                self.kubeconfig, self.context, transport=self.transport
+            ),
+            say=self.log,
+            **kwargs,
+        )
 
     def env_down(self, pipeline: Any, name: str) -> None:
         self.envs.env_down(pipeline, name)
@@ -1100,6 +1120,8 @@ class CompositionController:
         # The deploy step being recorded in the history (see _record_step).
         self._built: list[str] = []
         self._last_outcome: EnvOutcome | None = None
+        #: 0.134.0: what the current step's chart run leaves for the history.
+        self._chart_run: dict[str, Any] | None = None
         self._step_started: str | None = None
         self._step_env: str | None = None
         #: 0.28.0: when the step's record began waiting for a build host.
@@ -1416,6 +1438,8 @@ class CompositionController:
         """
         if not isinstance(instance.env, Environment):
             return None
+        if instance.env.chart is not None:
+            return None  # 0.134.0: a chart environment is never scaled to zero
         if instance.env.stopped:
             return "declared"
         if instance.group in self.state["stops"]:
@@ -1520,7 +1544,9 @@ class CompositionController:
         assert instance is not None
         ports = self._ports_of(instance)
         start = getattr(ports, "env_start", None)
-        if record.get("namespace") and callable(start):
+        # 0.134.0: a stopped environment that became a chart is only deployed.
+        scaled = getattr(instance.env, "chart", None) is None
+        if record.get("namespace") and callable(start) and scaled:
             start(self._down_pipeline(instance.env, ports), instance.deploys_as)
         stop = record.pop("stop", None) or {}
         record.pop("stopped_at", None)
@@ -2656,6 +2682,11 @@ class CompositionController:
                 "gitops-request-invalid",
                 "stop and start name a named environment of the composition",
             )
+        if instance.env.chart is not None:
+            raise GitOpsError(
+                "gitops-env-stop-unsupported",
+                f"{name} installs a Helm chart: stop and start do not apply to it",
+            )
         if start:
             if instance.env.stopped:
                 raise GitOpsError(
@@ -3642,22 +3673,24 @@ class CompositionController:
         namespace = ports.prepare_env(target, instance.deploys_as)
         if namespace:
             record["namespace"] = namespace
-        outcome = EnvOutcome.from_result(
-            replan_stale(
-                record,
-                lambda approve: ports.env_up(
-                    target,
-                    instance.deploys_as,
-                    commit=str(record.get("commit") or ""),
-                    revision=dict(record.get("revision") or {}),
-                    receipt=None,
-                    digests=refs,
-                    approve=approve,
-                    on_stage=self._stage_event(record),
-                ),
-                policy=bool(env.auto_approve),
-                log=self.log,
+        install = getattr(env, "chart", None)
+
+        def up(approve: str | None) -> Any:
+            if install is not None:  # 0.134.0: the client's Helm chart
+                return self._chart_up(record, instance, install, target, refs, approve)
+            return ports.env_up(
+                target,
+                instance.deploys_as,
+                commit=str(record.get("commit") or ""),
+                revision=dict(record.get("revision") or {}),
+                receipt=None,
+                digests=refs,
+                approve=approve,
+                on_stage=self._stage_event(record),
             )
+
+        outcome = EnvOutcome.from_result(
+            replan_stale(record, up, policy=bool(env.auto_approve), log=self.log)
         )
         self._outcome(record, outcome)
         if self._early and record.get("state") == "deployed":
@@ -3677,6 +3710,37 @@ class CompositionController:
                 f"{', '.join(record['completing']['platforms_left'])} still "
                 "building"
             )
+
+    def _chart_up(
+        self,
+        record: dict[str, Any],
+        instance: _Instance,
+        install: Any,
+        target: Any,
+        refs: Mapping[str, str],
+        approve: str | None,
+    ) -> Any:
+        """One deploy of an ``Environment(chart=)`` (0.134.0), instead of
+        ``env_up``: same approval, stages and result. It has no run journal,
+        so what the history shows of the run is kept here."""
+        revision = dict(record.get("revision") or {})
+        deployed = record.get("deployed_revision")
+        moved = bool(deployed and dict(deployed) != revision)
+
+        def ran(run: dict[str, Any]) -> None:
+            self._chart_run = run
+
+        return self._ports_of(instance).chart_up(
+            target,
+            instance.deploys_as,
+            install=install,
+            images=refs,
+            commit=str(record.get("commit") or ""),
+            approve=approve,
+            on_stage=self._stage_event(record),
+            trigger="new-revision" if moved else "unverified",
+            on_run=ran,
+        )
 
     def _used_images(self) -> set[str] | None:
         """0.125.1: what the apps and checks of all environments name, when one
@@ -4243,6 +4307,10 @@ class CompositionController:
                 entry["health"] = "healthy"
                 entry["updated_at"] = now
             pruned = pruned_fields(outcome)
+            if outcome.chart is not None:  # 0.134.0: the Helm release
+                record["chart"] = dict(outcome.chart)
+            else:
+                record.pop("chart", None)
             self._set(
                 record,
                 **pruned,
@@ -4354,8 +4422,12 @@ class CompositionController:
 
         Its id when the deploy result named it; else the run its environment's
         journal created during the step (one environment deploys at a time).
+        0.134.0: a chart environment has no journal; its run is the step's own.
         """
         from piceli.gitops import history
+
+        if self._chart_run is not None:
+            return self._chart_run
 
         record = self._envs().get(self._step_env or "")
         if record is None or self._step_started is None:
@@ -4754,6 +4826,7 @@ class CompositionController:
         deploy = work == self._deploy
         started = (_iso(self.clock()), record.get("trigger"), record.get("approval"))
         self._built, self._last_outcome = [], None
+        self._chart_run = None
         self._builds = {}
         self._early = []
         # 0.31.0: images a build host delivered for this environment since
@@ -4911,6 +4984,7 @@ class CompositionController:
                 built=[item for item in self._built if item != "mirror"],
                 builds=self._builds,
                 cycle=record["cycle"],
+                chart_run=self._chart_run,
             ),
         )
         if record.get("state") != "approval-required":
@@ -5835,6 +5909,12 @@ class CompositionController:
                         ),
                         # Added in 0.14.7: declared Environment(stopped=True).
                         "stopped": isinstance(item, Environment) and item.stopped,
+                        # Added in 0.134.0, only with chart=: its Helm release.
+                        **(
+                            {"chart": item.chart.release}
+                            if isinstance(item, Environment) and item.chart
+                            else {}
+                        ),
                     }
                     for item in loaded.environments
                 ],

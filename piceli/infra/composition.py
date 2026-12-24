@@ -237,6 +237,11 @@ class Composition:
                         f"{placement.name!r}: that Cluster needs "
                         "registry=Registry.in_cluster(...) (its nodes pull from it)"
                     )
+            if getattr(item, "chart", None) is not None and self.placements_of(item):
+                raise _invalid(
+                    f"environment {item.name!r} installs a chart: only on the "
+                    "cluster that runs the controller"
+                )
             for name in item.settings:
                 if name not in components:
                     raise _invalid(
@@ -502,6 +507,8 @@ def _env_dict(item: EnvItem, home: Cluster | None = None) -> dict[str, Any]:
             **({"stopped": True} if item.stopped else {}),
             # 0.114.0, only when declared: other environments keep their hash.
             **({"early_apply": True} if item.early_apply else {}),
+            # 0.134.0, only when declared: other environments keep their hash.
+            **({"chart": item.chart.describe()} if item.chart is not None else {}),
         }
     return {
         "kind": "branches",
@@ -564,6 +571,12 @@ def _env_from(
     cluster: Cluster | None,
     clusters: Mapping[str, Cluster] | None = None,
 ) -> EnvItem:
+    if item.get("chart"):
+        # 0.134.0: a chart wraps a Pipeline, which plain data does not hold.
+        raise _invalid(
+            f"environment {item.get('name')!r} installs a chart: it is imported "
+            "from the composition's repository, not read from plain data"
+        )
     follow = {
         sources[key]: [_follow_from(rule) for rule in rules]
         for key, rules in item["follow"].items()

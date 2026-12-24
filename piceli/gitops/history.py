@@ -382,6 +382,7 @@ def event(
     built: Iterable[str],
     builds: Mapping[str, Mapping[str, Any]] | None = None,
     cycle: Mapping[str, Any] | None = None,
+    chart_run: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The controller's event of one deploy step of ``record`` (its env record
     after the step). ``outcome`` is the step's
@@ -389,6 +390,9 @@ def event(
     ``builds`` (0.16.0): each image or component the step built or mirrored,
     with its ``started_at``, ``finished_at`` and ``state``. ``cycle``
     (0.28.0): the step's cycle record (:mod:`piceli.cycle.record`, bounded).
+    ``chart_run`` (0.134.0): the run of a chart environment
+    (:func:`piceli.infra.chart_env.deploy`), which has no run journal: its
+    ``chart``, ``plan`` and ``checks`` are kept in the event.
     """
     components = _dict(record.get("components"))
     built_set = set(built)
@@ -434,6 +438,8 @@ def event(
     }
     if cycle:
         found["cycle"] = dict(cycle)
+    if chart_run:
+        found.update(_chart_run(chart_run, applied=found["action"] == "deployed"))
     waited = _dict(approval).get("requested_at") if approval else None
     if isinstance(waited, str) and _dict(approval).get("at"):
         # 0.16.0: from the plan waiting for approval to the owner's approval.
@@ -469,6 +475,30 @@ def event(
         # 0.41.0: why it was not retried (``same-failure``).
         found["stopped"] = _text(record.get("stopped"), 32)
     return found
+
+
+def _chart_run(run: Mapping[str, Any], *, applied: bool) -> dict[str, Any]:
+    """``chart`` and ``run`` (plan, checks, deleted) of a chart step's event."""
+    from piceli.gitops.ports import chart_fields
+
+    chart = chart_fields(run.get("chart"))
+    kept = _from_summary({"plan": run.get("plan"), "checks": run.get("checks")})
+    found = {key: kept[key] for key in ("plan", "checks") if kept[key]}
+    if applied and kept["plan"]:
+        # The changes are bounded, so they may be fewer than the total.
+        found["deleted"] = [
+            {"kind": item["kind"], "name": item["name"]}
+            for item in kept["plan"]["changes"]
+            if item["operation"] == "delete"
+        ]
+    if found.get("plan"):
+        total = _dict(run.get("plan")).get("changes_total")
+        if type(total) is int:
+            found["plan"]["changes_total"] = total
+    return {
+        **({"chart": chart} if chart is not None else {}),
+        **({"run": found} if found else {}),
+    }
 
 
 #: Failed attempts listed per run, and the characters of each log tail.
@@ -846,6 +876,10 @@ def _entry(
 ) -> dict[str, Any]:
     event_ = _dict(event_)
     run = _dict(run)
+    journal = bool(run)
+    if event_.get("chart"):  # 0.134.0: a chart step keeps its run itself
+        run = _dict(event_.get("run"))
+        journal = False
     components = _dict(event_.get("components"))
     run_images = _dict(run.get("images"))
     sources: dict[str, Any] = {}
@@ -941,8 +975,10 @@ def _entry(
         "approval_wait": event_.get("approval_wait"),
         # Added in 0.28.0: the step's cycle (piceli.cycle), when recorded.
         **({"cycle": event_["cycle"]} if event_.get("cycle") else {}),
+        # Added in 0.134.0: the Helm release a chart environment installed.
+        **({"chart": dict(event_["chart"])} if event_.get("chart") else {}),
         "recorded_by": "controller+run"
-        if event_ and run
+        if event_ and journal
         else "controller"
         if event_
         else "run",
