@@ -84,6 +84,9 @@ MAX_OUTPUT = 16 * 1024 * 1024
 #: Seconds between two looks at the workloads, and between two diagnoses.
 POLL_SECONDS = 1.0
 DIAGNOSE_SECONDS = 2.0
+#: How long the workloads must stay ready. A container without a readiness probe
+#: counts as ready from its start, also when it crashes a moment later.
+STEADY_SECONDS = 3.0
 CRASH_RESTARTS = 3
 #: How long a run waits for the Helm process of a run that was killed.
 ORPHAN_SECONDS = 15.0
@@ -1306,6 +1309,7 @@ class _Run:
         left = list(plan.waited)
         started = said = time.monotonic()
         looked = 0.0
+        steady: float | None = None  # when all of them were ready
         while True:
             seen: dict[str, dict[str, Any] | None] = {}
             for manifest in list(left):
@@ -1318,9 +1322,19 @@ class _Run:
                     if error.status in {401, 403}:
                         raise self._unreachable(error) from None
                     # An API server that does not answer now may in a moment.
-            if not left:
-                return
             now = time.monotonic()
+            if not left:
+                if not plan.waited or (
+                    steady is not None and now - steady >= STEADY_SECONDS
+                ):
+                    return
+                # All of them again: one that crashed is not ready any more.
+                steady = now if steady is None else steady
+                left = list(plan.waited)
+                if self.stop.wait(min(POLL_SECONDS, STEADY_SECONDS)):
+                    raise _interrupted()
+                continue
+            steady = None
             expired = now >= self.deadline
             if expired or now - looked >= DIAGNOSE_SECONDS:
                 looked = now

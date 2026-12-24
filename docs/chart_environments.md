@@ -67,6 +67,10 @@ apart.
 
 ## Checks
 
+The release is ready when its workloads are ready and stay so for three seconds.
+A container without a readiness probe counts as ready from its start, even if it
+crashes a moment later; give yours a probe.
+
 The pipeline's checks run in the release's namespace once it is ready. A chart
 names its Services and workloads as the app does, so a check of
 `service/web` works on both. Two things differ:
