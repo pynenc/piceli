@@ -1962,9 +1962,9 @@ def _cidr(value: str) -> Any:
 class NetworkPeer(_Model):
     """Who a rule talks to: pods, namespaces, or an IP range.
 
-    Build one with :meth:`pods`, :meth:`namespace` or :meth:`cidr`. Pod and
-    namespace selectors must have labels: an empty selector would match
-    everything. A peer with both pod and namespace labels matches the pods
+    Build one with :meth:`pods`, :meth:`namespace`, :meth:`every_namespace`
+    or :meth:`cidr`. Pod and namespace selectors must have labels: an empty
+    selector would match everything. A peer with both pod and namespace labels matches the pods
     with those labels *in* the matching namespaces.
     """
 
@@ -1974,6 +1974,8 @@ class NetworkPeer(_Model):
     cidr_except: tuple[str, ...] = ()
     #: 0.31.0: namespaces by name, ``kubernetes.io/metadata.name In [...]``.
     namespace_names: tuple[Name, ...] | None = None
+    #: 0.131.0: every namespace, ``namespaceSelector: {}``.
+    any_namespace: bool = False
 
     @model_validator(mode="after")
     def _shape(self) -> NetworkPeer:
@@ -1982,6 +1984,14 @@ class NetworkPeer(_Model):
                 raise ValueError("namespaces() needs at least one namespace name")
             if self.namespace_labels is not None or self.cidr_block is not None:
                 raise ValueError("namespaces() takes names, not labels or a CIDR")
+        if self.any_namespace and (
+            self.namespace_names is not None
+            or self.namespace_labels is not None
+            or self.cidr_block is not None
+        ):
+            raise ValueError(
+                "every_namespace() takes no namespace names, labels or CIDR"
+            )
         selectors = [
             ("pod_labels", self.pod_labels),
             ("namespace_labels", self.namespace_labels),
@@ -2011,6 +2021,7 @@ class NetworkPeer(_Model):
             self.pod_labels is None
             and self.namespace_labels is None
             and self.namespace_names is None
+            and not self.any_namespace
         ):
             raise ValueError("a peer needs pod labels, namespace labels or a CIDR")
         return self
@@ -2062,6 +2073,16 @@ class NetworkPeer(_Model):
         )
 
     @classmethod
+    def every_namespace(cls, *, pods: Mapping[str, str] | None = None) -> NetworkPeer:
+        """The pods of every namespace of the cluster, the policy's own
+        included (0.131.0): ``namespaceSelector: {}``. With ``pods``, only
+        those with these labels. Addresses outside the cluster need
+        :meth:`cidr`."""
+        return cls(
+            any_namespace=True, pod_labels=dict(pods) if pods is not None else None
+        )
+
+    @classmethod
     def cidr(cls, block: str, *, except_: Sequence[str] = ()) -> NetworkPeer:
         """An IP range, minus the ``except_`` sub-ranges."""
         return cls(cidr_block=block, cidr_except=tuple(except_))
@@ -2073,8 +2094,11 @@ class NetworkPeer(_Model):
                     cidr=self.cidr_block, **{"except": list(self.cidr_except) or None}
                 )
             }
-        if self.namespace_names is not None:
-            namespaces: dict[str, Any] | None = {
+        namespaces: dict[str, Any] | None
+        if self.any_namespace:
+            namespaces = {}
+        elif self.namespace_names is not None:
+            namespaces = {
                 "matchExpressions": [
                     {"key": "kubernetes.io/metadata.name", "operator": "In",
                      "values": list(self.namespace_names)}

@@ -469,8 +469,9 @@ the app (every port) or typed rules. `NetworkRule(peers=[…], ports=[…])` tak
 peers built with `NetworkPeer.pods(labels)`, `NetworkPeer.workload(w)`,
 `NetworkPeer.namespace("prod")` (by name) or
 `NetworkPeer.namespace(labels={…}, pods={…})` (by label, optionally only some
-pods of those namespaces), and `NetworkPeer.cidr("10.0.0.0/8",
-except_=["10.1.0.0/16"])`. Ports are numbers (TCP) or
+pods of those namespaces), `NetworkPeer.every_namespace()` (every pod of the
+cluster, `namespaceSelector: {}`; `pods={…}` narrows it; 0.131.0), and
+`NetworkPeer.cidr("10.0.0.0/8", except_=["10.1.0.0/16"])`. Ports are numbers (TCP) or
 `NetworkPort(port=6000, end_port=6010, protocol="UDP")`. `ingress=[…]` takes
 the same rules, so ingress can select namespaces too.
 
