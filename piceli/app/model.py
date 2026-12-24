@@ -1294,6 +1294,11 @@ class Workload(_Model):
         and removes: no digest, for programs that reload their configuration
         themselves. Jobs and CronJobs never carry a digest: every run starts
         new pods.
+    :param expect_ready: ``False`` declares that the workload is not expected
+        to become ready (a fault kept on purpose, for example to test an
+        alert): a release applies it, does not wait for it and does not fail
+        when its pods cannot start. The plan and the result name it, with
+        whether it was ready. It never changes the object. Not for a CronJob.
 
     Selector rule: the selector is ``{"app.kubernetes.io/name": <name>}`` unless
     ``selector`` is given. It never depends on the app name, the component or
@@ -1323,6 +1328,7 @@ class Workload(_Model):
     topology_spread: tuple[TopologySpread, ...] = ()
     component: Name | None = None
     roll_on_change: bool = True
+    expect_ready: bool = True
 
     @model_validator(mode="after")
     def _pod(self) -> Workload:

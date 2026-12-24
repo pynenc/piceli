@@ -19,6 +19,7 @@ from typing import Any
 
 from piceli.app.app import App
 from piceli.k8s.ops.content_digest import content_digests, strip_roll_markers
+from piceli.k8s.ops.expect_ready import take_expect_ready
 from piceli.k8s.ops.plan import DeploymentComposition
 from piceli.k8s.ops.secret_versions import SecretVersionRef
 
@@ -163,8 +164,9 @@ def render_app_target(
 
 def as_released(composition: DeploymentComposition) -> DeploymentComposition:
     """As a release applies it: content digests on every workload (raw
-    compositions included) and no opt-out marker."""
-    return strip_roll_markers(content_digests(composition))
+    compositions included) and without the markers that only instruct the
+    release (``piceli.io/roll-on-change``, ``piceli.io/expect-ready``)."""
+    return take_expect_ready(strip_roll_markers(content_digests(composition)))
 
 
 def _render_app_target(
@@ -211,6 +213,7 @@ def rendered(
                         }
                         for binding in resource.secret_bindings
                     ],
+                    **({} if resource.expect_ready else {"expected_not_ready": True}),
                 }
                 for resource in component.resources
             ],

@@ -308,6 +308,15 @@ class CronJob(_Run):
     successful_jobs_history: NonNegativeInt | None = None
     failed_jobs_history: NonNegativeInt | None = None
 
+    @model_validator(mode="after")
+    def _never_waited_for(self) -> CronJob:
+        if not self.expect_ready:
+            raise ValueError(
+                f"{self.label} {self.name!r}: a release never waits for a CronJob "
+                "or its Jobs, so expect_ready=False has no meaning; remove it"
+            )
+        return self
+
     def manifest(
         self,
         namespace: str,

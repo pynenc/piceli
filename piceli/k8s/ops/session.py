@@ -12,7 +12,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
@@ -63,6 +63,8 @@ def _composition_material(composition: DeploymentComposition) -> list[dict[str, 
                         }
                         for binding in resource.secret_bindings
                     ],
+                    # Only when declared, so other archives stay the same.
+                    **({} if resource.expect_ready else {"expect_ready": False}),
                 }
                 for resource in component.resources
             ],
@@ -98,12 +100,12 @@ def composition_from_archive(
             raise ValueError("deployment session composition is invalid")
         resources = []
         for raw_resource in raw_component["resources"]:
-            if not isinstance(raw_resource, dict) or set(raw_resource) != {
-                "resource",
-                "manifest",
-                "dependencies",
-                "private_bindings",
-            }:
+            if (
+                not isinstance(raw_resource, dict)
+                or set(raw_resource) - {"expect_ready"}
+                != {"resource", "manifest", "dependencies", "private_bindings"}
+                or raw_resource.get("expect_ready", False) is not False
+            ):
                 raise ValueError("deployment session resource is invalid")
             dependencies = tuple(
                 ResourceRef(**item) for item in raw_resource["dependencies"]
@@ -122,6 +124,8 @@ def composition_from_archive(
                 resource = resource.with_secret(
                     binding["pointer"], SecretVersionRef(**binding["reference"])
                 )
+            if "expect_ready" in raw_resource:
+                resource = replace(resource, expect_ready=False)
             resources.append(resource)
         components.append(
             DeploymentComponent(

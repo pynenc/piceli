@@ -537,15 +537,23 @@ class ExecutionJournal:
         ).fetchone()
         if row is None:
             raise ValueError("unknown execution")
+        actions = self.actions(execution)
         result = {
             "execution_id": execution,
             "state": row["state"],
             "cancelled": bool(row["cancelled"]),
             "actions": [
-                {"ordinal": item["ordinal"], "state": item["state"]}
-                for item in self.actions(execution)
+                {"ordinal": item["ordinal"], "state": item["state"]} for item in actions
             ],
         }
+        # Workloads declared expected not ready, as the execution last saw them.
+        expected = [
+            item["payload"]["expected_not_ready"]
+            for item in actions
+            if isinstance(item["payload"].get("expected_not_ready"), dict)
+        ]
+        if expected:
+            result["expected_not_ready"] = expected
         failure = self.connection.execute(
             "SELECT state FROM events WHERE execution=? AND state LIKE 'error:%' "
             "ORDER BY sequence DESC LIMIT 1",

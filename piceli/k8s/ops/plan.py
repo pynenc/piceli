@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -386,6 +387,15 @@ class ResourceIntent:
     _manifest_json: str = field(repr=False)
     dependencies: tuple[ResourceRef, ...] = ()
     secret_bindings: tuple[SecretBinding, ...] = field(default=(), repr=False)
+    #: ``False``: applied, but not waited for (see
+    #: :mod:`piceli.k8s.ops.expect_ready`). Never part of the object.
+    expect_ready: bool = True
+
+    def with_manifest(self, manifest: Mapping[str, Any]) -> ResourceIntent:
+        """The same intent (dependencies, private values) with ``manifest``."""
+        return dataclasses.replace(
+            self, _manifest_json=_canonical_json(_normalized_manifest(manifest))
+        )
 
     def with_secret(
         self, json_pointer: str, reference: SecretVersionRef
@@ -401,11 +411,10 @@ class ResourceIntent:
                 raise ValueError("private bindings cannot overlap")
         manifest = self.manifest
         replace_pointer(manifest, json_pointer, PRIVATE_VALUE)
-        return ResourceIntent(
-            self.ref,
-            _canonical_json(manifest),
-            self.dependencies,
-            self.secret_bindings + (binding,),
+        return dataclasses.replace(
+            self,
+            _manifest_json=_canonical_json(manifest),
+            secret_bindings=self.secret_bindings + (binding,),
         )
 
     @classmethod
@@ -1011,6 +1020,9 @@ class PlanAction:
             value["removes"] = list(self.removals)
         if self.updates_secret:
             value["updates_secret"] = True
+        if not self.resource.expect_ready:
+            # Only when declared, so every other plan keeps its hash.
+            value["expected_not_ready"] = True
         if self.operation is PlanOperation.REPLACE:
             value["replace"] = {
                 "deletes_uid": self.precondition.uid,
@@ -2237,11 +2249,8 @@ def autoscaled_replicas(
                 mode = "initial"
             report.append(AutoscaledReplicas(ref, tuple(sorted(autoscalers)), mode))
             if manifest != intent.manifest:
-                intent = ResourceIntent(
-                    ref,
-                    _canonical_json(manifest),
-                    intent.dependencies,
-                    intent.secret_bindings,
+                intent = dataclasses.replace(
+                    intent, _manifest_json=_canonical_json(manifest)
                 )
             resources.append(intent)
         components.append(

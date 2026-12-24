@@ -898,6 +898,13 @@ def env_up(
             _start_stopped(envs, namespace, previous) if previous.get("stopped") else []
         )
         record.update({"deploy": result.get("state"), "stopped": []})
+        record.pop("expected_not_ready", None)
+        if result.get("expected_not_ready"):
+            # `piceli env list` reads the live workloads, which do not say it.
+            record["expected_not_ready"] = [
+                f"{item['kind']}/{item['name']}"
+                for item in result["expected_not_ready"]
+            ]
         record.pop("stopped_at", None)
         envs.write_record(namespace, record)
         seeded = None
@@ -1241,6 +1248,7 @@ def _health(
     record: Mapping[str, Any], workloads: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
     rows: list[dict[str, Any]] = []
+    expected = set(record.get("expected_not_ready") or ())
     for item in workloads:
         spec = item.get("spec") or {}
         status = item.get("status") or {}
@@ -1254,13 +1262,17 @@ def _health(
                 "ready": ready,
             }
         )
+        if rows[-1]["workload"] in expected:
+            rows[-1]["expected_not_ready"] = True
     rows.sort(key=lambda row: row["workload"])
     if record.get("state") == "stopped":
         return "stopped", rows
     if not rows:
         return "unknown", rows
+    # The environment is as healthy as the workloads that should be ready.
+    counted = [row for row in rows if not row.get("expected_not_ready")] or rows
     healthy = all(
-        row["replicas"] > 0 and row["ready"] >= row["replicas"] for row in rows
+        row["replicas"] > 0 and row["ready"] >= row["replicas"] for row in counted
     )
     return ("healthy" if healthy else "degraded"), rows
 

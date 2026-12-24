@@ -252,6 +252,11 @@ an output image is a component:
   (`piceli-gitops-history`) has `deleted` and `kept_orphaned`. See
   {doc}`gitops` (removed objects are deleted).
 
+- `envs.<env>.expected_not_ready` (0.131.0): the workloads the app declares
+  with `expect_ready=False`, with `ready` and `at` as the last deploy saw them
+  ({ref}`expect-ready`). `health` is that of the other workloads. A pending
+  plan and the deployment history have the list too.
+
 ### Several clusters and replicas per environment
 
 A composition may declare several clusters: environments then name where

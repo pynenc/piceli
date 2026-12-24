@@ -87,6 +87,8 @@ class AccessTarget:
     transport: str = "https"
     shortcuts: tuple[UiShortcut, ...] = ()
     workloads: tuple[tuple[str, str], ...] = ()
+    #: The workloads the app declares with ``expect_ready=False``.
+    expected_not_ready: tuple[tuple[str, str], ...] = ()
     spec: Any = None
     checks: Callable[[], Any] | None = None
     app: Any = None
@@ -118,6 +120,32 @@ def _workloads_of(composition: Any) -> tuple[tuple[str, str], ...]:
         for component in composition.components
         for resource in component.resources
         if resource.ref.kind in WORKLOAD_KINDS
+    )
+
+
+def _expected_not_ready(composition: Any) -> tuple[tuple[str, str], ...]:
+    """The workloads declared ``expect_ready=False``; a wrong marker is left for
+    the release to refuse."""
+    from piceli.k8s.ops.expect_ready import take_expect_ready
+
+    try:
+        composition = take_expect_ready(composition)
+    except ValueError:
+        return ()
+    return tuple(
+        (resource.ref.kind, resource.ref.name)
+        for component in composition.components
+        for resource in component.resources
+        if resource.ref.kind in WORKLOAD_KINDS and not resource.expect_ready
+    )
+
+
+def _app_expected(app: Any) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (kind, item.name)
+        for item in app.objects
+        if (kind := getattr(type(item), "kind", "")) in WORKLOAD_KINDS
+        and not getattr(item, "expect_ready", True)
     )
 
 
@@ -185,9 +213,11 @@ def _from_spec(path: Path) -> AccessTarget:
     if app is not None:
         shortcuts = app.shortcuts(namespace)
         workloads = _app_workloads(app, namespace)
+        expected = _app_expected(app)
         name = app.name
     else:
         shortcuts, workloads, name = (), _workloads_of(composition), model.release.name
+        expected = _expected_not_ready(composition)
     try:
         kubeconfig, context = spec.target_credentials()
     except ProviderFactoryError as error:
@@ -203,6 +233,7 @@ def _from_spec(path: Path) -> AccessTarget:
         source="release-spec",
         shortcuts=tuple(shortcuts),
         workloads=workloads,
+        expected_not_ready=expected,
         spec=spec,
         app=app,
         exec_policy=policy,
@@ -312,6 +343,7 @@ def access_target_of(value: Any, entry: str) -> AccessTarget:
         source="pipeline",
         shortcuts=app.shortcuts(str(namespace)),
         workloads=_app_workloads(app, str(namespace)),
+        expected_not_ready=_app_expected(app),
         spec=spec,
         checks=checks if callable(checks) else None,
         app=app,
@@ -941,6 +973,13 @@ def _overall(workloads: Sequence[Mapping[str, Any]], errors: Sequence[str]) -> s
         return "unknown"
     if not workloads:
         return "unknown"
+    # A workload declared expected not ready does not count while the others
+    # do; one that is missing does: it should be there.
+    workloads = [
+        item
+        for item in workloads
+        if not item.get("expected_not_ready") or item["health"] == "missing"
+    ] or workloads
     if all(item["ready"] for item in workloads):
         return "up"
     if all(item["health"] in {"missing", "unavailable"} for item in workloads):
@@ -1021,6 +1060,8 @@ def collect_status(
         item = workload_status(kind, name, live, pods)
         if pods_error:
             item["error"] = pods_error
+        if (kind, name) in target.expected_not_ready:
+            item["expected_not_ready"] = True
         summary.workloads.append(item)
     if forward is None:
         check = holder_check(target, names)

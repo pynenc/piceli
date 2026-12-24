@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from piceli.k8s.ops.expect_ready import expected_not_ready
 from piceli.pipeline.backend import Backend, RegistryRoute, public
 from piceli.pipeline.checks import (
     CheckContext,
@@ -243,6 +244,17 @@ def _changed(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _last_seen(runner: ReleaseRunner, entry: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``expected_not_ready`` of the execution of history ``entry``, as an
+    additive field (empty when the release declares none)."""
+    try:
+        execution = runner.run(str(entry["execution_id"]))["execution"]
+    except (KeyError, ValueError):
+        return {}
+    found = execution.get("expected_not_ready")
+    return {"expected_not_ready": found} if found else {}
+
+
 def _drift(result: PlanResult) -> list[dict[str, Any]]:
     return _drifted(result.drift)
 
@@ -351,6 +363,21 @@ def pruned_objects(
     if not deleted and not kept:
         return None
     return {"deleted": deleted, "kept_orphaned": kept}
+
+
+def declared_not_ready(
+    plan: Mapping[str, Any], apply: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """The workloads a run's release expects not to be ready.
+
+    From the apply stage's output (``ready`` and ``at``: as the last execution
+    saw each), else from the plan stage's (``kind`` and ``name`` only: not
+    applied, so not looked at). Empty when none is declared.
+    """
+    execution = apply.get("execution")
+    seen = execution if isinstance(execution, Mapping) else apply
+    found = seen.get("expected_not_ready") or plan.get("expected_not_ready") or ()
+    return [dict(item) for item in found if isinstance(item, Mapping)]
 
 
 def unchanged(runner: ReleaseRunner, result: PlanResult) -> bool:
@@ -1399,6 +1426,8 @@ class PipelineRunner:
             }
             if preview.get("secret_adoptions"):
                 hashed_preview["secret_adoptions"] = preview["secret_adoptions"]
+            if preview.get("expected_not_ready"):
+                hashed_preview["expected_not_ready"] = preview["expected_not_ready"]
             return (
                 {
                     "state": "pending",
@@ -1413,6 +1442,7 @@ class PipelineRunner:
         kept = result.to_dict()["kept_orphaned"]
         adopted = result.secret_adoptions
         replaced = _replaced_pods(result)
+        broken = expected_not_ready(result.to_dict()["actions"])
         stage = {
             "state": "planned",
             "release": result.release,
@@ -1421,6 +1451,7 @@ class PipelineRunner:
             "changes": _changes(result),
             "drift": drift,
             **({"replaces_pods": replaced} if replaced else {}),
+            **({"expected_not_ready": broken} if broken else {}),
             "images": work.release_images,
             **({"kept_orphaned": kept} if kept else {}),
             **({"secret_adoptions": adopted} if adopted else {}),
@@ -1436,6 +1467,9 @@ class PipelineRunner:
             # Only when secret values are read back from the cluster, so other
             # plans keep their hash.
             hashed["secret_adoptions"] = adopted
+        if broken:
+            # Only when declared, so other plans keep their hash.
+            hashed["expected_not_ready"] = broken
         if kept:
             # Only when a prune keeps something, so other plans keep their hash.
             hashed["kept_orphaned"] = [
@@ -1481,11 +1515,13 @@ class PipelineRunner:
             failure.details = {**failure.details, "stage": "plan", "preview": marker}
             raise failure from None
         changes = _changed(result["actions"])
+        broken = expected_not_ready(result["actions"])
         preview = {
             **marker,
             "state": "previewed",
             "summary": result["summary"],
             "changes": changes,
+            **({"expected_not_ready": broken} if broken else {}),
             **(
                 {"kept_orphaned": result["kept_orphaned"]}
                 if result.get("kept_orphaned")
@@ -1510,6 +1546,7 @@ class PipelineRunner:
                     for item in result["actions"]
                 ],
                 "authorized": result["authorized"],
+                **({"expected_not_ready": broken} if broken else {}),
             }
         )
         return preview
@@ -1939,6 +1976,9 @@ class PipelineRunner:
         point = run.output("backup").get("restore_point")
         if isinstance(point, str):
             body["restore_point"] = point
+        broken = declared_not_ready(plan, apply)
+        if broken:
+            body["expected_not_ready"] = broken
         pruned = pruned_objects(plan, run.stage("apply").get("state"))
         if pruned is not None:
             body["pruned"] = pruned
@@ -2522,6 +2562,7 @@ class PipelineRunner:
                 + " (no record in the state; values kept, not rotated)"
             )
         kept = result.to_dict()["kept_orphaned"]
+        broken = expected_not_ready(result.to_dict()["actions"])
         return "done", {
             **({"secret_adoptions": adopted} if adopted else {}),
             "release": result.release,
@@ -2532,6 +2573,7 @@ class PipelineRunner:
             "diff": _diff_fields(result),
             "images": work.release_images,
             "source": result.source,
+            **({"expected_not_ready": broken} if broken else {}),
             **({"kept_orphaned": kept} if kept else {}),
         }
 
@@ -2584,7 +2626,11 @@ class PipelineRunner:
         self._bind(runner, f"[apply] {release}: ")
         if self._unchanged(work, reapply):
             self.say(f"[apply] {release}: unchanged, already deployed and ready")
-            return "skipped", {"release": release, "why": "unchanged"}
+            return "skipped", {
+                "release": release,
+                "why": "unchanged",
+                **_last_seen(runner, runner.history.entries()[-1]),
+            }
         outcome: dict[str, Any] | None = None
         if resuming:
             entry = next(
@@ -2596,7 +2642,10 @@ class PipelineRunner:
                 None,
             )
             if entry is not None and entry["state"] == "ready":
-                return "done", {"release": release, "execution": {"state": "ready"}}
+                return "done", {
+                    "release": release,
+                    "execution": {"state": "ready", **_last_seen(runner, entry)},
+                }
             if (
                 entry is not None
                 and entry["mode"] == "create"
