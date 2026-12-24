@@ -200,6 +200,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`context-empty`](#error-context-empty) | build-spec | no |
 | [`context-missing`](#error-context-missing) | build-spec | no |
 | [`context-symlink`](#error-context-symlink) | build-spec | no |
+| [`copy-append-changed`](#error-copy-append-changed) | publish | no |
+| [`copy-append-invalid`](#error-copy-append-invalid) | publish | no |
+| [`copy-append-too-large`](#error-copy-append-too-large) | publish | no |
 | [`copy-failed`](#error-copy-failed) | publish | yes |
 | [`copy-invalid`](#error-copy-invalid) | publish | no |
 | [`copy-not-approved`](#error-copy-not-approved) | publish | yes |
@@ -234,6 +237,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`derived-image-local-unsupported`](#error-derived-image-local-unsupported) | host-build | no |
 | [`dev-artifacts-too-large`](#error-dev-artifacts-too-large) | dev | yes |
 | [`dev-cache-clear-failed`](#error-dev-cache-clear-failed) | dev | yes |
+| [`dev-cache-no-room`](#error-dev-cache-no-room) | dev | yes |
 | [`dev-cache-over-cap`](#error-dev-cache-over-cap) | dev | yes |
 | [`dev-command-failed`](#error-dev-command-failed) | dev | yes |
 | [`dev-hold-invalid`](#error-dev-hold-invalid) | dev | no |
@@ -387,6 +391,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`gitops-target-required`](#error-gitops-target-required) | gitops | no |
 | [`gitops-token-expiring`](#error-gitops-token-expiring) | gitops | no |
 | [`gitops-traceparent-invalid`](#error-gitops-traceparent-invalid) | gitops | no |
+| [`gitops-wait-approval-required`](#error-gitops-wait-approval-required) | gitops | yes |
 | [`gitops-wait-timeout`](#error-gitops-wait-timeout) | gitops | yes |
 | [`grant-expired`](#error-grant-expired) | build-spec | yes |
 | [`grant-mismatch`](#error-grant-mismatch) | artifacts-input | yes |
@@ -398,7 +403,10 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`host-cache-unreachable`](#error-host-cache-unreachable) | hosts | yes |
 | [`host-check-failed`](#error-host-check-failed) | hosts | no |
 | [`host-check-invalid`](#error-host-check-invalid) | hosts | no |
+| [`host-closure-mismatch`](#error-host-closure-mismatch) | hosts | no |
 | [`host-control-unsupported`](#error-host-control-unsupported) | hosts | no |
+| [`host-countersign-invalid`](#error-host-countersign-invalid) | hosts | yes |
+| [`host-countersign-plan-changed`](#error-host-countersign-plan-changed) | hosts | yes |
 | [`host-credentials-exposed`](#error-host-credentials-exposed) | hosts | yes |
 | [`host-credentials-missing`](#error-host-credentials-missing) | hosts | yes |
 | [`host-deploy-failed`](#error-host-deploy-failed) | hosts | no |
@@ -419,6 +427,8 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`host-rollback-failed`](#error-host-rollback-failed) | hosts | no |
 | [`host-rollback-unavailable`](#error-host-rollback-unavailable) | hosts | no |
 | [`host-rolled-back`](#error-host-rolled-back) | hosts | no |
+| [`host-second-signature-invalid`](#error-host-second-signature-invalid) | hosts | no |
+| [`host-second-signature-missing`](#error-host-second-signature-missing) | hosts | yes |
 | [`host-secret-activation-failed`](#error-host-secret-activation-failed) | hosts | yes |
 | [`host-secret-exists`](#error-host-secret-exists) | hosts | no |
 | [`host-secret-plan-changed`](#error-host-secret-plan-changed) | hosts | no |
@@ -462,10 +472,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`infra-credential-exists`](#error-infra-credential-exists) | infra | no |
 | [`infra-credential-incomplete`](#error-infra-credential-incomplete) | infra | no |
 | [`infra-credential-invalid`](#error-infra-credential-invalid) | infra | no |
+| [`infra-credential-locked`](#error-infra-credential-locked) | infra | yes |
 | [`infra-credential-missing`](#error-infra-credential-missing) | infra | no |
 | [`infra-credential-part-invalid`](#error-infra-credential-part-invalid) | infra | no |
+| [`infra-credential-protect-refused`](#error-infra-credential-protect-refused) | infra | no |
+| [`infra-credential-protected-missing`](#error-infra-credential-protected-missing) | infra | no |
 | [`infra-credential-refused`](#error-infra-credential-refused) | infra | no |
 | [`infra-credential-unsafe`](#error-infra-credential-unsafe) | infra | no |
+| [`infra-dns-adopt-mismatch`](#error-infra-dns-adopt-mismatch) | infra | no |
 | [`infra-dns-api-disabled`](#error-infra-dns-api-disabled) | infra | no |
 | [`infra-dns-check-failed`](#error-infra-dns-check-failed) | infra | yes |
 | [`infra-dns-record-conflict`](#error-infra-dns-record-conflict) | infra | no |
@@ -771,6 +785,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`secret-unknown-reference`](#error-secret-unknown-reference) | secrets | no |
 | [`secret-update-required`](#error-secret-update-required) | apply | no |
 | [`secrets-age-missing`](#error-secrets-age-missing) | infra | no |
+| [`secrets-backup-destination-missing`](#error-secrets-backup-destination-missing) | infra | no |
 | [`secrets-backup-empty`](#error-secrets-backup-empty) | infra | no |
 | [`secrets-backup-exists`](#error-secrets-backup-exists) | infra | no |
 | [`secrets-backup-failed`](#error-secrets-backup-failed) | infra | no |
@@ -794,6 +809,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`sign-failed`](#error-sign-failed) | publish | yes |
 | [`sign-file-invalid`](#error-sign-file-invalid) | publish | no |
 | [`sign-key-invalid`](#error-sign-key-invalid) | publish | no |
+| [`sign-principal-invalid`](#error-sign-principal-invalid) | publish | no |
 | [`signed-approval-required`](#error-signed-approval-required) | mcp | no |
 | [`signing-agent-failed`](#error-signing-agent-failed) | publish | yes |
 | [`smoke-env-secret`](#error-smoke-env-secret) | build-spec | no |
@@ -5085,10 +5101,18 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Pass the `traceparent` of the trace that starts the release (for example `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`), or leave the option out and the controller starts a new trace.
 - **Retry-safe:** no
 
+(error-gitops-wait-approval-required)=
+### `gitops-wait-approval-required`
+
+**The publish waits for an approval.** `piceli promote HOST --from ENV --wait` pushed the tag (or found it there), and the controller's publish of it waits for `piceli gitops approve`: nothing goes on until someone approves, so the wait ended at once instead of running out its `--timeout`. The promotion itself is done. The command exits 4.
+
+- **Fix:** Show the publish plan's digest to the owner; after the yes run the `approve_command` in the output (under `wait`), then run the same `piceli promote ... --wait` command again to follow the release. With `--keep-waiting` the wait goes on while someone approves elsewhere; `NixRelease(auto_approve=True)` needs no approval.
+- **Retry-safe:** yes
+
 (error-gitops-wait-timeout)=
 ### `gitops-wait-timeout`
 
-**Wait ran out of time.** `piceli gitops enable --wait` or `piceli promote HOST --from ENV --wait` saw neither every target running the expected revision with its checks passed nor a failure before `--timeout`: a build may be slow, waiting for a build host or an approval, or the controller has not polled yet. The command exits 2.
+**Wait ran out of time.** `piceli gitops enable --wait` or `piceli promote HOST --from ENV --wait` saw neither every target running the expected revision with its checks passed nor a failure before `--timeout`: a build may be slow, waiting for a build host or an approval (`gitops enable`, or `promote` with `--keep-waiting`), or the controller has not polled yet. The command exits 2.
 
 - **Fix:** Read the last progress lines; check `piceli gitops status` (and `piceli host status` for a host); wait longer with a larger `--timeout`.
 - **Retry-safe:** yes
@@ -5243,7 +5267,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-base-layer-unsupported)=
 ### `base-layer-unsupported`
 
-**Base image layer type unsupported.** The base image uses layers a host build cannot append to (only `tar` and `tar+gzip` layers, no foreign `urls`).
+**Base image layer type unsupported.** The base image uses layers a host build or `piceli artifacts copy --append` cannot append to (only `tar` and `tar+gzip` layers, no foreign `urls`).
 
 - **Fix:** Pin a base image published with gzip layers.
 - **Retry-safe:** no
@@ -5307,9 +5331,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-derived-base-invalid)=
 ### `derived-base-invalid`
 
-**Base of a derived image is invalid.** The base manifest, index or config of a derived image does not match its digest, or its layers differ from its config.
+**Base of a derived image is invalid.** The base manifest, index or config of a derived image does not match its digest, its layers differ from its config, or (`piceli artifacts copy --append`) its index lists something that is not a platform's image.
 
-- **Fix:** Rebuild the base image with `piceli gitops sync ENV --component BASE`.
+- **Fix:** Rebuild the base image with `piceli gitops sync ENV --component BASE`; for a copy, name a valid image in `--from`.
 - **Retry-safe:** no
 
 (error-derived-base-unavailable)=
@@ -5774,6 +5798,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Check `kubectl -n piceli-dev get pods` on the builder node and run it again.
 - **Retry-safe:** yes
 
+(error-dev-cache-no-room)=
+### `dev-cache-no-room`
+
+**No disk room for the run's build.** 0.131.0: the run was refused before its command started, so nothing was built and its cache lineage is as it was. The last run of this command says how much the build adds to its lineage; with that, the cache's disk would have less than 15% free even with every idle lineage evicted and every running run ended, or this lineage alone would be larger than the cache's budget. No idle lineage was evicted for it. (A build that only has to wait for the runs beside it starts, and may pause.) Before 0.131.0 such a run was stopped in the middle of its build (`dev-cache-over-cap`), which still happens when a build grows more than expected.
+
+- **Fix:** The message has the numbers. Free the disk (other data on it, unused images), or raise `DevBuilds(cache_size=)`, `cache_budget` or `cache_free_share` when the budget is what limits. When this build is much smaller now, `piceli dev cache clear --lineage NAME` also forgets the expected size.
+- **Retry-safe:** yes
+
 (error-dev-cache-over-cap)=
 ### `dev-cache-over-cap`
 
@@ -6196,6 +6228,30 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 ## Publishing multi-platform images to a hosted registry (`piceli artifacts publish`)
 
+(error-copy-append-changed)=
+### `copy-append-changed`
+
+**File to add changed since the plan.** A file named by `--append` no longer has the content or mode the approved plan names, or it did not reach the copy Job whole. That image was not copied.
+
+- **Fix:** Run `piceli artifacts copy` without `--approve`, review the new plan and approve it.
+- **Retry-safe:** no
+
+(error-copy-append-invalid)=
+### `copy-append-invalid`
+
+**File to add to the image is not usable.** An `--append` (or `append` table of a `--set` file) was refused: the path in the image must be absolute and normal (no `..`, `//`, final `/` or `.wh.` name), at most 255 characters, not used twice and not under a folder that is a link or special in most images (`/bin`, `/lib`, `/tmp`, `/root`, `/run`, `/proc` and the like); the local file must be a readable regular file; one copy adds at most 64 files. The line on stderr says which.
+
+- **Fix:** Fix the option, for example `--append /opt/shop/release=dist/release`, then plan and approve again. With `--set`, put the files in the set file.
+- **Retry-safe:** no
+
+(error-copy-append-too-large)=
+### `copy-append-too-large`
+
+**Files to add are too large.** The files `--append` adds to one image are over 64 MiB, or, with `--in-cluster`, those of the whole set are over 512 KiB (they reach the Job in a ConfigMap, which holds 1 MiB).
+
+- **Fix:** Add only small files such as a release number. For larger ones drop `--in-cluster` (up to 64 MiB), or build them into the image.
+- **Retry-safe:** no
+
 (error-copy-failed)=
 ### `copy-failed`
 
@@ -6215,7 +6271,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-copy-not-approved)=
 ### `copy-not-approved`
 
-**Copy plan not approved.** `--approve` is not the digest of this exact copy plan (source digest, target, tag, referrers and `--move-tag`).
+**Copy plan not approved.** `--approve` is not the digest of this exact copy plan (source digest, target, tag, referrers, `--move-tag` and the sha256 of each `--append` file: one that changed since the plan needs a new approval).
 
 - **Fix:** Run `piceli artifacts copy` without `--approve`, review the plan and pass its `plan_digest` to `--approve`.
 - **Retry-safe:** yes
@@ -6330,6 +6386,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Invalid signing key.** `--sign-key` is not an absolute path to a regular file of at most 64 KiB readable only by its owner (mode 0600), or the key changed since the plan was printed.
 
 - **Fix:** `chmod 600 cosign.key` (from `cosign generate-key-pair`), then plan and approve again.
+- **Retry-safe:** no
+
+(error-sign-principal-invalid)=
+### `sign-principal-invalid`
+
+**Invalid signing principal.** The principal of a signing key is the first field of its `allowed_signers` line and what `ssh-keygen -Y verify -I` takes: one word of letters, digits and `@._+-`, without spaces.
+
+- **Fix:** Pass one word, for example `--principal release@example.org`; free text goes in `--comment`.
 - **Retry-safe:** no
 
 (error-signing-agent-failed)=
@@ -7236,6 +7300,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Store the credential again with `piceli secrets provider|state-key NAME --prompt`.
 - **Retry-safe:** no
 
+(error-infra-credential-locked)=
+### `infra-credential-locked`
+
+**Credential in a locked Keychain.** `piceli secrets protect` moved this credential's value into the macOS Keychain, and it cannot be read or written here: the login Keychain is locked, the session may not use it (SSH, a job without a login session), nobody answered macOS' dialog, or this machine is not a Mac. No other copy is used.
+
+- **Fix:** Run the command in a logged-in session of that Mac (over SSH, `security unlock-keychain` first). For a build host or an unattended job, keep the credential plain: run `piceli secrets unprotect NAME` where it reads.
+- **Retry-safe:** yes
+
 (error-infra-credential-missing)=
 ### `infra-credential-missing`
 
@@ -7252,6 +7324,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Run `piceli secrets provider NAME --prompt` (or `piceli secrets s3 NAME --prompt`) again and give each part on its own line, as its prompt names it.
 - **Retry-safe:** no
 
+(error-infra-credential-protect-refused)=
+### `infra-credential-protect-refused`
+
+**Credential cannot be protected.** The value cannot move into the macOS Keychain: this machine has none, the value is longer than about 2800 bytes, an old Piceli stored it as one value instead of by part, or it changed while the command ran. Nothing was changed.
+
+- **Fix:** Follow the message: store it again by part, or leave it as the `0600` file it is.
+- **Retry-safe:** no
+
+(error-infra-credential-protected-missing)=
+### `infra-credential-protected-missing`
+
+**Keychain item is gone.** The credential's file says its value is in the macOS Keychain, and this machine's Keychain has no such item: it was deleted, or the file was copied from another machine.
+
+- **Fix:** Restore the credential from a backup (`piceli secrets restore PATH`), or delete it (`piceli secrets delete NAME`) and store it again.
+- **Retry-safe:** no
+
 (error-infra-credential-refused)=
 ### `infra-credential-refused`
 
@@ -7266,6 +7354,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Credential readable by others.** A credential file is readable or writable by other users.
 
 - **Fix:** Run `chmod 600` on the file named in the message (and `chmod 700` on its directory), then run the command again.
+- **Retry-safe:** no
+
+(error-infra-dns-adopt-mismatch)=
+### `infra-dns-adopt-mismatch`
+
+**The DNS record to adopt is not there as declared.** A `DnsRecord(adopt=)` names an existing record by its current content, and the zone holds no such record of that name and type (nor one with the declared value), or it changed while it was being planned. The output's `records` lists what the name holds that Piceli did not create. Nothing was applied.
+
+- **Fix:** Compare `records` with `adopt={current: declared}`: declare the record's current content, or remove the entry (the record is then created), and plan again. Once an adoption is applied, `adopt=` can be removed.
 - **Retry-safe:** no
 
 (error-infra-dns-api-disabled)=
@@ -7287,9 +7383,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-infra-dns-record-conflict)=
 ### `infra-dns-record-conflict`
 
-**DNS records Piceli did not create are in the way.** The zone holds records Piceli did not create (not in its ledger) where the plan creates one: a CNAME or ALIAS at the same name (a registrar's parking record at the apex), any record at a name where Piceli creates a CNAME, or a record of the same name and type (for TXT, the same content). The apply would fail or answer beside them, and Piceli never touches records it did not create. The output's `conflicts` lists each (type, name, content). Nothing was applied.
+**DNS records Piceli did not create are in the way.** The zone holds records Piceli did not create (not in its ledger) where the plan creates one: a CNAME or ALIAS at the same name (a registrar's parking record at the apex), any record at a name where Piceli creates a CNAME, or a record of the same name and type (for TXT and CAA, the same content). The apply would fail or answer beside them, and Piceli never touches records it did not create unless their adoption is declared. The output's `conflicts` lists each (type, name, content). Nothing was applied.
 
-- **Fix:** Remove or change those records at the registrar (Porkbun: Domain Management → DNS), or declare another name, then plan again and approve the new hash.
+- **Fix:** Remove or change those records at the registrar (Porkbun: Domain Management → DNS), take over a record of the same type with `DnsRecord(adopt=)`, or declare another name; then plan again and approve the new hash.
 - **Retry-safe:** no
 
 (error-infra-foreign-resource)=
@@ -7580,6 +7676,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Install age (`nix profile install nixpkgs#age`, `brew install age`, `apt install age`) or set `PICELI_AGE` to its path.
 - **Retry-safe:** no
 
+(error-secrets-backup-destination-missing)=
+### `secrets-backup-destination-missing`
+
+**Backup file not given.** `piceli secrets backup` needs `--to FILE`, the encrypted file to write; it has no default, because the right place is outside this machine.
+
+- **Fix:** Run the command in the message: `piceli secrets backup --to FILE --recipient age1... --recipient age1...` the first time, `piceli secrets backup --to FILE --force` later (the recipients are remembered).
+- **Retry-safe:** no
+
 (error-secrets-backup-empty)=
 ### `secrets-backup-empty`
 
@@ -7791,6 +7895,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Fix the check.
 - **Retry-safe:** no
 
+(error-host-closure-mismatch)=
+### `host-closure-mismatch`
+
+**Closure is not the one signed.** The release's second signature covers the contents of every store path it needs, and at least one on the host differs: it was replaced in the cache after the owner signed, or the host already had another build of the same path. The host did not switch.
+
+- **Fix:** `piceli host status --json` names paths built on the host itself: fetch those again with `nix store repair PATH`, then publish and sign the release again. If there are none, treat the cache's keys as stolen: rotate them.
+- **Retry-safe:** no
+
 (error-host-control-unsupported)=
 ### `host-control-unsupported`
 
@@ -7798,6 +7910,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Render the module again with `piceli host module`, switch the host once, and log in as root (or allow `sudo -n`).
 - **Retry-safe:** no
+
+(error-host-countersign-invalid)=
+### `host-countersign-invalid`
+
+**Nothing to countersign with.** `piceli host countersign` got a host without `second_key=`, no tag, options that do not go together, a file it cannot read or write, or a cache it cannot write to.
+
+- **Fix:** Declare `NixHost(second_key="ssh-ed25519 AAAA...")`, name the tag, and pass one of `--agent`, `--key NAME` or `--signature FILE`.
+- **Retry-safe:** yes
+
+(error-host-countersign-plan-changed)=
+### `host-countersign-plan-changed`
+
+**The release changed since it was reviewed.** The digest given to `piceli host countersign --approve` is not the release's as the cache holds it now: it was published again, or a store path of it changed. Nothing was signed.
+
+- **Fix:** Run the command without `--approve`, review the release again and approve the new digest.
+- **Retry-safe:** yes
 
 (error-host-credentials-exposed)=
 ### `host-credentials-exposed`
@@ -7942,6 +8070,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Read the failed check in `piceli host status --json`, fix it, publish a new build (or publish the same commit again to retry it).
 - **Retry-safe:** no
+
+(error-host-second-signature-invalid)=
+### `host-second-signature-invalid`
+
+**Second signature refused.** The signature stored for the release is not `NixHost(second_key=)`'s of this pointer and host: another key made it, it was made for another host or release, or the release was published again after it was signed.
+
+- **Fix:** Review the release and sign it again: `piceli host countersign HOST TAG`, with the key whose public key the host declares.
+- **Retry-safe:** no
+
+(error-host-second-signature-missing)=
+### `host-second-signature-missing`
+
+**Release waits for its second signature.** The host declares `NixHost(second_key=)` and the release has only the cache's signature: the owner's key did not sign it for this host. Nothing was fetched; the host keeps the system it runs.
+
+- **Fix:** If you expect this release, review and sign it: `piceli host countersign HOST TAG`. If nobody published it, someone else has the cache's keys: rotate them.
+- **Retry-safe:** yes
 
 (error-host-secret-activation-failed)=
 ### `host-secret-activation-failed`

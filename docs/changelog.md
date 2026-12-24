@@ -4,6 +4,93 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.131.0
+
+**Before you update**
+
+- `piceli promote --from ENV --wait` now ends at once when the publish waits for an approval,
+  with exit code 4 and the exact `piceli gitops approve` command. It waited until its timeout
+  before (exit code 2). Add `--keep-waiting` if someone approves elsewhere while it waits.
+- `piceli secrets signing-key --comment` is now only the public key's comment. If a script makes
+  a key with `--comment` and verifies with `-I` that comment, pass the word with `--principal`.
+  Keys you already have keep the principal they always printed.
+- A Piceli before 0.131.0 cannot read a release that uses `expect_ready=False`, nor a credential
+  you protected with `piceli secrets protect`. Update every machine and the GitOps controller
+  before you use either.
+- Nix hosts keep their present agent until you render the module again (`piceli host module`) and
+  switch once. Before you turn on `second_key`, sign the release that turns it on as well.
+
+**Apps**
+
+- **A cluster token for one container only.** Mount `ServiceAccountTokenVolume()` at
+  `/var/run/secrets/kubernetes.io/serviceaccount` in the container that calls the Kubernetes API
+  and set `automount_token=False` on the workload: the other containers of the pod get no token
+  ({doc}`typed_apps`). `piceli import` writes it for a Deployment that mounts the same volume.
+- **A workload that is expected not to be ready.** `app.deployment(..., expect_ready=False)` (also
+  `stateful_set`, `daemon_set` and `job`; `piceli.io/expect-ready: "false"` in plain manifests):
+  the deploy applies it, does not wait for it and does not fail because of it. The plan, the
+  result, `piceli status` and the GitOps history list it under `expected_not_ready`, never as
+  healthy. Adding only the mark replaces no pods.
+- **A network peer for every namespace:** `NetworkPeer.every_namespace()`, with `pods={...}` for
+  some pods only. In a client bundle it needs a `safety_exception`.
+- **Fixed:** a pre-rollout check refused a mounted `kube-root-ca.crt` when the namespace did not
+  exist yet. Kubernetes creates it with the namespace.
+
+**Images**
+
+- **Add files to an image while copying it.** `piceli artifacts copy --append
+  /opt/shop/release=dist/release` (repeatable; an `append` table in a `--set` file) adds local
+  files as one layer, for every platform, without a build ({doc}`publishing_images`). The plan
+  names each file's sha256, so a changed file needs a new approval.
+- The new image has its own digest. The SBOM (software bill of materials) and provenance of the
+  source go with it, marked with the digest they describe. Signatures do not: sign the new digest
+  if your clients verify. A copy without `--append` is the same as before.
+- Limits: 64 files and 64 MiB per image, 512 KiB for a whole set with `--in-cluster` (whose Job
+  image needs 0.131.0). Paths under `/bin`, `/lib`, `/tmp`, `/root` and similar are refused.
+
+**Development runs**
+
+- **A build that can never fit does not start.** The cache remembers how much each command added.
+  Before a run, idle caches are evicted until the build fits with 15% of the disk free; when it
+  could not fit even alone, the run ends at once with `dev-cache-no-room` and the numbers, instead
+  of being stopped halfway ({doc}`dev_builds`). A large build beside a running one still starts and may
+  pause until that one ends. In a cluster only: other build hosts have no disk floor.
+- **A copied cache starts its own programs.** When a cache begins as a copy of another, your own
+  crates compile once more, so a test no longer looks for a program in the other folder. Downloaded
+  crates stay built. A cache that an older Piceli copied gets this once, at its next run.
+- The log says which cache another one was copied from and when, and `piceli dev status` says what a
+  running one may grow to.
+
+**Hosts, DNS and secrets**
+
+- **A Nix host can demand a second signature on every release.** With
+  `NixHost(second_key="ssh-ed25519 AAAA...")` it installs only what your own key signed too, next to
+  the cache's key. So the keys on a build host are no longer enough to install a system. After the
+  publish, from any machine: `piceli host countersign HOST TAG` shows the release, and
+  `--approve DIGEST --agent` signs it with your SSH agent (`--key NAME`: a stored key). Off by default.
+- That signature covers the host, the release and the contents of every store path. A program swapped
+  in the cache after you signed is refused, and so is an old signed release put back.
+  `--statement`, `--output` and `--signature` sign on a machine without the cache's write keys.
+  {ref}`What it does not protect against <nix-host-second-signature>`.
+- **A Nix host can report to several places:** `NixHost(report=[HostReport(...), HostReport(...)])`.
+  Each endpoint has its own headers file and queue, so one that is down delays neither the deploy nor
+  the others, and gets its records later. `piceli host status` names an endpoint that is down.
+- **A Nix host reports every new release pointer it reads, once:** the event `piceli.host.pointer`,
+  `accepted` or `rejected` with the reason. The status lists the newest 20 under `pointers`.
+- **Take over existing DNS records** at Porkbun: `DnsRecord(adopt=True)`, or
+  `adopt={"current content": "declared value"}` for one you name ({doc}`infrastructure`). The plan
+  shows each with its current and new value. Records you do not declare are never touched.
+- **CAA records**, which say who may issue certificates for a domain:
+  `DnsRecord(..., "CAA", value='0 issue "letsencrypt.org"')`.
+- **`piceli secrets signing-key --principal WORD`** sets who a key signs as in `allowed_signers`; the
+  default is the key's name. A principal with a space is refused.
+- **Keep a credential in the macOS Keychain**, one at a time and only if you ask: `piceli secrets
+  protect NAME`, and `unprotect` to undo it. The new copy is read back before the plain one goes.
+  Where the Keychain is locked (over SSH, a job without a session) commands stop with
+  `infra-credential-locked`, so leave what a build host reads as a plain file.
+- `piceli secrets backup` without `--to` prints the full command, and `piceli gitops wait` prints the
+  exact approve command.
+
 ## Version 0.130.0
 
 - **`piceli import live` writes a file you can deploy.** Before, it wrote a function for

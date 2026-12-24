@@ -63,27 +63,30 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.130
+## What's new in 0.131
 
-- **From a running app to a pipeline in one command.** `piceli import live` now writes a
+- **A cluster token only where it is needed.** `ServiceAccountTokenVolume()` gives it to one
+  container of a pod; the others get none
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/typed_apps.html)).
+- **Add files to an image while copying it.** `piceli artifacts copy --append PATH=FILE` puts a
+  release number in an image you already tested, without a build
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/publishing_images.html)).
+- **Take over DNS records you already have**, after a plan that shows each one's current and new
+  value ([how](https://docs.pynenc.org/projects/piceli/en/latest/infrastructure.html)).
+- **Two signatures for a NixOS host.** With `second_key` a host installs a release only when your
+  own key signed it too, so a taken-over build host cannot install a system
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/nix_hosts.html)).
+- **From a running app to a pipeline in one command** (0.130). `piceli import live` now writes a
   file that `piceli deploy` takes as it is: target, secrets, images by digest, and the list
   of objects to take over
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/migrate_from_kubectl.html)).
 - **Rust image builds download each crate once** (0.129). A build host keeps cargo's downloads in
   its cache ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
-- **No file goes missing quietly** (0.129). `piceli dev run` names every artifact over the size
-  limit and fails, and `--artifact-max` raises the limit.
 - **What you tested is what you ship** (0.128). A development run and an image build of the same
   source now make the same Rust program, byte for byte
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/host_builds.html)).
 - **A smaller Piceli** (0.127). `piceli operator`, its old local dashboard and
   `piceli heavy` are gone ([what to use instead](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
-- **A deploy waits only for the images it uses** (0.125). With `early_apply=True`, an image that
-  only a release needs builds after the deploy
-  ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
-- **No image part is built twice at once** (0.124). When a development run on a build host is
-  making what an image build needs, the build waits for it and takes its output
-  ([how](https://docs.pynenc.org/projects/piceli/en/stable/host_builds.html)).
 - **Let an AI agent deploy, and approve the exact change yourself** (0.123).
   `piceli mcp` is a server through which an agent plans and applies Kubernetes manifests.
   It cannot approve its own plan: you read the request and sign it with your SSH key.

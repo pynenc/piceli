@@ -171,7 +171,7 @@ def test_a_release_only_the_cache_key_signed_is_refused_and_reported_once(
         assert poll["tag"] == "v1.0.0" and poll["commit"] == commit_of(1)
     assert fake.calls == []  # nothing fetched, nothing switched
     (seen,) = collectors.pointers()
-    assert seen["state"] == "refused" and seen["severity"] == "ERROR"
+    assert seen["state"] == "rejected" and seen["severity"] == "ERROR"
     assert seen["reason"] == "host-second-signature-missing"
     assert collectors.events(FAR) == ["piceli.host.pointer"]
     assert agent().control("pin", "v1.0.0")["reason"] == (
@@ -181,7 +181,7 @@ def test_a_release_only_the_cache_key_signed_is_refused_and_reported_once(
     countersign(declared, "v1.0.0")
     assert agent().run_once()["state"] == "deployed"
     assert agent().run_once()["state"] == "current"
-    assert [p["state"] for p in collectors.pointers()] == ["refused", "accepted"]
+    assert [p["state"] for p in collectors.pointers()] == ["rejected", "accepted"]
 
 
 def test_the_first_signature_is_still_required(

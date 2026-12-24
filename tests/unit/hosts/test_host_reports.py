@@ -255,7 +255,7 @@ def test_a_refused_pointer_is_reported_once_with_the_reason(
     for _ in range(3):
         assert agent().run_once()["reason"] == "host-signature-invalid"
     (seen,) = collectors.pointers()
-    assert seen["state"] == "refused" and seen["severity"] == "ERROR"
+    assert seen["state"] == "rejected" and seen["severity"] == "ERROR"
     assert seen["reason"] == "host-signature-invalid" and seen["tag"] == "v1.0.0"
     assert "commit" not in seen  # not a commit: never repeated
     # The earlier event still comes at every poll, as before.
@@ -271,7 +271,7 @@ def test_a_build_refused_after_its_pointer_names_the_reason_once(
     assert agent().run_once()["state"] == "rejected"
     assert agent().run_once()["reason"] == "host-build-bad"
     (seen,) = collectors.pointers()
-    assert (seen["state"], seen["reason"]) == ("refused", "host-system-mismatch")
+    assert (seen["state"], seen["reason"]) == ("rejected", "host-system-mismatch")
 
 
 def test_a_cache_that_does_not_answer_is_no_verdict_and_an_older_tag_is(
@@ -293,5 +293,5 @@ def test_a_cache_that_does_not_answer_is_no_verdict_and_an_older_tag_is(
         assert agent().run_once()["reason"] == "older"
     first, second = collectors.pointers()
     assert first["state"] == "accepted" and first["tag"] == "v1.1.0"
-    assert (second["state"], second["reason"]) == ("refused", "older")
+    assert (second["state"], second["reason"]) == ("rejected", "older")
     assert second["severity"] == "INFO"

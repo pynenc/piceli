@@ -1020,7 +1020,7 @@ class Agent:
             return
         entry: dict[str, Any] = {
             "ref": ref, "sha256": digest, "at": now_text(self.clock()),
-            "state": "refused" if reason else "accepted", "reason": reason,
+            "state": "rejected" if reason else "accepted", "reason": reason,
         }  # fmt: skip
         # A refused pointer may hold anything: only what looks right is kept.
         fields = body if isinstance(body, dict) else {}

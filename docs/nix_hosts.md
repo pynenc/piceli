@@ -796,7 +796,7 @@ The other fields of `report` are the first endpoint's.
 
 **Every new release pointer, once (0.131.0).** When the agent reads a pointer
 it has not seen before, it sends one `piceli.host.pointer` with
-`piceli.state` `accepted` or `refused`, the `piceli.reason`, the tag or
+`piceli.state` `accepted` or `rejected`, the `piceli.reason`, the tag or
 branch, the commit, the store path and the publication time. An unexpected
 release shows up within one poll, whether or not it was installed. It is
 sent again only when the answer changes, for example once you signed the
