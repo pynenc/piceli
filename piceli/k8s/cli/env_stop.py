@@ -68,8 +68,9 @@ def _composition_of(cluster: str) -> tuple[Any, Any]:
     if not sep or not file.endswith(".py"):
         reject("cluster-invalid", "--cluster takes infra.py:CLUSTER")
     try:
-        declared = load_target(cluster, Path.cwd())
+        # First: it makes the modules next to the file win over same-named ones.
         composition = load_composition(file, Path.cwd())
+        declared = load_target(cluster, Path.cwd())
     except (CompositionError, ImportError, AttributeError, OSError, ValueError):
         say(f"piceli: {cluster} is not a composition's Cluster")
         reject("cluster-invalid")
