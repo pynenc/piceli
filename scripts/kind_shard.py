@@ -44,7 +44,7 @@ SECONDS = {
     "test_access_status_kind.py": 15,
     "test_release_diff_kind.py": 14,
     "test_network_policy_kind.py": 14,
-    "test_import_kind.py": 13,
+    "test_import_kind.py": 26,
     "test_chart_helm_kind.py": 10,
     "test_first_install_checks_kind.py": 9,
     "test_release_adopt_kind.py": 9,

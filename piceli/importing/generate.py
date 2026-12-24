@@ -13,7 +13,10 @@ The generator is exact by construction:
 
 Secret values never reach this module: :func:`~piceli.importing.clean.scrub`
 replaces them with ``<private>`` before generation, and each Secret key
-becomes an ``import`` generator input (``ctx.secret(...)``).
+becomes a ``LiveSecret(...)`` generator, which the first deploy reads.
+
+0.130.0: the module is a complete :class:`~piceli.pipeline.Pipeline`: target,
+secrets and, from a live namespace, the ``adopt=`` list.
 """
 
 from __future__ import annotations
@@ -23,7 +26,6 @@ import re
 import textwrap
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import Any
 
 from piceli.app.app import _named_items
@@ -66,19 +68,25 @@ _PICELI = frozenset(
         "ContainerPort",
         "ExistingClaim",
         "FieldRef",
+        "LiveSecret",
         "MemoryVolume",
         "Mount",
+        "Pipeline",
         "Resources",
         "ScratchVolume",
         "SecretKey",
         "SecretVolume",
+        "Secrets",
         "ServicePort",
+        "Target",
     }
 )
+#: Names of the module itself, which no imported object may take.
+_RESERVED = frozenset({"app", "pipeline", "secrets", "target"})
 _PLAN = frozenset({"DeploymentComponent", "ResourceIntent"})
 TYPED_KINDS = ("ConfigMap", "Secret", "Deployment", "Service", "NetworkPolicy")
 _ORDER = {kind: index for index, kind in enumerate(TYPED_KINDS)}
-_SECRET_INPUT = re.compile(r"[^a-z0-9_-]+")
+_SECRET_INPUT = re.compile(r"[^a-z0-9]+")
 _SKIPPED_SECRET_TYPES = {
     "kubernetes.io/service-account-token": "a service account token that Kubernetes manages",
     "helm.sh/release.v1": "a Helm release record",
@@ -110,18 +118,20 @@ _RESOURCES = {
 
 @dataclass(frozen=True)
 class SecretInput:
-    """One ``[secrets.<input>]`` import generator the module needs."""
+    """One key of a live Secret: ``input=LiveSecret(secret, key)`` in the module."""
 
     input: str
     secret: str
     key: str
 
-    def toml(self) -> str:
-        return (
-            f"[secrets.{self.input}]\n"
-            'type = "import"\n'
-            f"secret = {{ name = {_toml(self.secret)}, key = {_toml(self.key)} }}"
-        )
+
+@dataclass(frozen=True)
+class TargetSource:
+    """0.130.0: the cluster a live import read, as the module's target names it."""
+
+    kubeconfig: str
+    context: str
+    transport: str = "https"
 
 
 @dataclass(frozen=True)
@@ -164,6 +174,8 @@ class RunningImage:
     container: str
     image: str
     running: str | None = None
+    #: 0.130.0: what the module declares: ``image``, or its pin by digest.
+    declared: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -171,6 +183,7 @@ class RunningImage:
             "container": self.container,
             "image": self.image,
             "running_digest_ref": self.running,
+            "module_image": self.declared or self.image,
         }
 
 
@@ -186,6 +199,8 @@ class ImportResult:
     secrets: tuple[SecretInput, ...]
     skipped: tuple[Skipped, ...]
     images: tuple[RunningImage, ...]
+    #: 0.130.0: ``Kind/name`` of the module's ``Pipeline(adopt=[...])``.
+    adopt: tuple[str, ...] = ()
 
     @property
     def sha256(self) -> str:
@@ -204,11 +219,33 @@ class ImportResult:
             ],
             "skipped": [item.to_dict() for item in self.skipped],
             "images": [item.to_dict() for item in self.images],
+            "adopt": list(self.adopt),
         }
 
 
-def _toml(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+def _repository(reference: str) -> str:
+    """The full repository name of an image: ``docker.io/library/nginx``."""
+    name = reference.partition("@")[0]
+    head, slash, last = name.rpartition("/")
+    name = head + slash + last.partition(":")[0]
+    first, slash, rest = name.partition("/")
+    if not slash:
+        return f"docker.io/library/{name}"
+    if "." not in first and ":" not in first and first != "localhost":
+        return f"docker.io/{name}"
+    if first in {"docker.io", "index.docker.io"} and "/" not in rest:
+        return f"docker.io/library/{rest}"
+    return name
+
+
+def pin(image: str, running: str | None) -> str:
+    """0.130.0: ``image`` by the digest that runs. The tag stays readable
+    (``nginx:1.27@sha256:…``) when the digest is of the same repository."""
+    if "@sha256:" in image or running is None:
+        return image
+    if _repository(image) == _repository(running):
+        return f"{image}@{running.partition('@')[2]}"
+    return running
 
 
 # --------------------------------------------------------------------- diff
@@ -386,14 +423,19 @@ class _Generator:
         origin: str,
         images: Mapping[tuple[str, str], str],
         skipped: Iterable[Skipped],
+        target: TargetSource | None,
+        managed: Mapping[tuple[str, str], str],
     ) -> None:
+        self.target = target
+        self.managed = dict(managed)
         self.namespace = namespace
         self.app_name = app_name
         self.source = source
         self.origin = origin
         self.running = dict(images)
         self.skipped = list(skipped)
-        self.taken: set[str] = {"app", "ctx", "build"}
+        self.taken: set[str] = set(_RESERVED)
+        self.images_seen: list[RunningImage] = []
         self.secret_inputs: list[SecretInput] = []
         self.claims: dict[str, dict[str, Any]] = {}
         self.targets: dict[tuple[str, str], dict[str, Any]] = {}
@@ -413,6 +455,8 @@ class _Generator:
             if kind == "Pod":
                 continue
             target = strip_defaults(manifest)
+            if kind == "Deployment":
+                self._pin_images(target)
             self.targets[(kind, name)] = target
             (typed if kind in _ORDER else raw).append(target)
         self.typed = sorted(
@@ -426,8 +470,24 @@ class _Generator:
         self.config_keys: dict[str, set[str]] = {}
         self.selectors: dict[str, str] = {}
         self.decls: list[_Decl] = []
-        self.images_seen: list[RunningImage] = []
         self.app_labels = self._app_labels()
+
+    def _pin_images(self, deployment: dict[str, Any]) -> None:
+        """Give each container the digest that runs (a pipeline refuses a tag)."""
+        name = str(deployment["metadata"]["name"])
+        pod = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
+        for item in [
+            *(pod.get("containers") or []),
+            *(pod.get("initContainers") or []),
+        ]:
+            if not isinstance(item, dict) or not isinstance(item.get("image"), str):
+                continue
+            container, image = str(item.get("name")), item["image"]
+            running = self.running.get((name, container))
+            item["image"] = pin(image, running)
+            self.images_seen.append(
+                RunningImage(name, container, image, running, item["image"])
+            )
 
     # ------------------------------------------------------------ naming
 
@@ -503,16 +563,16 @@ class _Generator:
         taken = {entry.input for entry in self.secret_inputs}
         values = []
         for key in keys:
-            base = _SECRET_INPUT.sub("-", f"{name}-{key}".lower()).strip("-_")
-            base = ("s-" + base if not base[:1].isalpha() else base)[:60].rstrip("-_")
+            base = _SECRET_INPUT.sub("_", f"{name}_{key}".lower()).strip("_")
+            base = ("s_" + base if not base[:1].isalpha() else base)[:60].rstrip("_")
             chosen = base
             number = 2
             while chosen in taken:
-                chosen = f"{base[:57]}-{number}"
+                chosen = f"{base[:57]}_{number}"
                 number += 1
             taken.add(chosen)
             self.secret_inputs.append(SecretInput(chosen, name, key))
-            values.append((key, call("ctx.secret", literal(chosen))))
+            values.append((key, call("secrets.ref", literal(chosen))))
         self.secret_keys[name] = set(keys)
         data = dict_of(values)
         secret_type = item.get("type")
@@ -902,8 +962,6 @@ class _Generator:
             # template (that would roll the pods once). Removing it opts in.
             roll_on_change=literal(False) if pod_references(pod) else None,
         )
-        for container in containers:
-            self._record_image(name, container)
         return _Decl("Deployment", name, self.vars[("Deployment", name)], expr)
 
     def _container_call(
@@ -913,16 +971,6 @@ class _Generator:
             "Container",
             name=literal(container["name"]),
             **self._container(container, volumes),
-        )
-
-    def _record_image(self, deployment: str, container: Mapping[str, Any]) -> None:
-        self.images_seen.append(
-            RunningImage(
-                deployment,
-                str(container["name"]),
-                str(container["image"]),
-                self.running.get((deployment, str(container["name"]))),
-            )
         )
 
     def _service(self, item: dict[str, Any]) -> _Decl:
@@ -1111,16 +1159,21 @@ class _Generator:
 
     def _imports(self, everything: bool = False) -> list[str]:
         """The import block: every name the declarations read (or all of them)."""
-        used: set[str] = set(_PICELI | _PLAN) if everything else set()
+        used: set[str] = {"App", "Pipeline", "Target"}
+        if everything:
+            used |= _PICELI | _PLAN
+        if self.secret_inputs:
+            used |= {"LiveSecret", "Secrets"}
         for decl in self.decls:
-            if decl.expr is not None and not everything:
+            if decl.expr is not None:
                 used |= names_in(decl.expr)
-        result = ["from __future__ import annotations", ""]
+        result = []
         for module, names in (
-            ("piceli", sorted({"App"} | (used & _PICELI))),
-            ("piceli.k8s.ops.plan", sorted({"DeploymentComposition"} | (used & _PLAN))),
-            ("piceli.k8s.release_spec", ["ReleaseContext"]),
+            ("piceli", sorted(used & _PICELI, key=str.lower)),
+            ("piceli.k8s.ops.plan", sorted(used & _PLAN, key=str.lower)),
         ):
+            if not names:
+                continue
             line = f"from {module} import " + ", ".join(names)
             if len(line) <= 88:
                 result.append(line)
@@ -1132,17 +1185,99 @@ class _Generator:
                 ]
         return result
 
-    def _context(self) -> Any:
-        from piceli.app.render import placeholder_inputs
-        from piceli.k8s.release_spec import ReleaseContext
-
-        return ReleaseContext(
-            namespace=self.namespace,
-            images=MappingProxyType({}),
-            secrets=MappingProxyType(
-                placeholder_inputs([item.input for item in self.secret_inputs])
+    def _target_statement(self) -> list[str]:
+        source = self.target
+        result = []
+        if source is None:
+            source = TargetSource("cluster.kubeconfig", "my-cluster")
+            result.append("# Put your kubeconfig file and its context here.")
+        return result + statement(
+            call(
+                "Target.kubeconfig",
+                literal(source.kubeconfig),
+                context=literal(source.context),
+                namespace=literal(self.namespace),
+                transport=literal(source.transport)
+                if source.transport != "https"
+                else None,
             ),
+            "target",
+            0,
         )
+
+    def _secrets_statement(self) -> list[str]:
+        if not self.secret_inputs:
+            return []
+        return [
+            "# The first deploy reads these values from the live Secrets.",
+            *statement(
+                call(
+                    "Secrets",
+                    **{
+                        item.input: call(
+                            "LiveSecret", literal(item.secret), literal(item.key)
+                        )
+                        for item in self.secret_inputs
+                    },
+                ),
+                "secrets",
+                0,
+            ),
+        ]
+
+    def _adopt(self) -> list[str]:
+        """What the first deploy takes over: all of a live import that no
+        other tool manages. Files say nothing about what is live."""
+        if self.target is None:
+            return []
+        return [
+            f"{decl.kind}/{decl.name}"
+            for decl in self.decls
+            if decl.expr is not None and (decl.kind, decl.name) not in self.managed
+        ]
+
+    def _pipeline_statement(self) -> list[str]:
+        adopt = self._adopt()
+        result = []
+        if adopt:
+            result += [
+                "# adopt: the first deploy takes these objects over as they are. Delete",
+                "# the list after it.",
+            ]
+        for kind, name in sorted(self.managed):
+            if (kind, name) in self.targets:
+                tool = _plain(self.managed[(kind, name)])
+                result.append(f"# {kind}/{name} is not in adopt: {tool} manages it.")
+        return result + statement(
+            call(
+                "Pipeline",
+                Atom("app"),
+                Atom("target"),
+                secrets=Atom("secrets") if self.secret_inputs else None,
+                adopt=literal(adopt) if adopt else None,
+            ),
+            "pipeline",
+            0,
+        )
+
+    def _image_notes(self, deployment: str) -> list[str]:
+        result = []
+        for item in self.images_seen:
+            if item.deployment != deployment or "@sha256:" in item.image:
+                continue
+            if item.declared != item.image:
+                result += [
+                    f"# {item.container}: was {_plain(item.image)}, now with the digest "
+                    "that runs.",
+                    "# The first deploy replaces these pods once.",
+                ]
+            else:
+                result += [
+                    f"# {item.container}: add the digest of {_plain(item.image)} "
+                    "(NAME@sha256:...).",
+                    "# A deploy refuses an image named only by a tag.",
+                ]
+        return result
 
     def _rendered(self, app: Any) -> dict[tuple[str, str], dict[str, Any]]:
         composition = strip_roll_markers(app.render(self.namespace))
@@ -1154,8 +1289,14 @@ class _Generator:
 
     def _typed_pass(self) -> dict[tuple[str, str], dict[str, Any]]:
         """Execute each declaration; one the typed model rejects becomes raw."""
-        namespace: dict[str, Any] = {"ctx": self._context()}
-        header = "\n".join([*self._imports(everything=True), *self._app_statement(0)])
+        namespace: dict[str, Any] = {"__name__": "_piceli_import_check"}
+        header = "\n".join(
+            [
+                *self._imports(everything=True),
+                *self._secrets_statement(),
+                *self._app_statement(0),
+            ]
+        )
         exec(compile(header, "<piceli-import>", "exec"), namespace)
         for index, decl in enumerate(self.decls):
             if decl.expr is None:
@@ -1194,7 +1335,8 @@ class _Generator:
             decl.notes = notes
 
     def module(self) -> str:
-        body = self._app_statement(1)
+        parts = [self._target_statement(), self._secrets_statement()]
+        parts.append(self._app_statement(0))
         used: set[str] = set()
         for decl in self.decls:
             if decl.expr is not None:
@@ -1202,53 +1344,47 @@ class _Generator:
         for decl in self.decls:
             if decl.expr is None:
                 continue
-            body.append("")
+            body = []
             if not decl.typed:
                 body.append(
-                    f"    # {decl.kind} {decl.name}: kept as a raw manifest ({decl.reason})"
+                    f"# {decl.kind} {decl.name}: kept as a raw manifest ({decl.reason})"
                 )
+            if decl.kind == "Deployment":
+                body += self._image_notes(decl.name)
             target = (
                 decl.var if decl.var and (decl.var in used or decl.overrides) else None
             )
-            body += statement(decl.expr, target, 1)
+            body += statement(decl.expr, target, 0)
             for note in decl.notes:
-                body.append(f"    # not typed: {note}")
+                body.append(f"# not typed: {note}")
             for patch in decl.overrides:
                 assert decl.var is not None
                 body += statement(
-                    call("app.override", Atom(decl.var), literal(patch)), None, 1
+                    call("app.override", Atom(decl.var), literal(patch)), None, 0
                 )
-        body += ["", "    return app.composition(ctx)"]
-        return "\n".join(
-            [
-                self._docstring(),
-                "",
-                *self._imports(),
-                "",
-                "",
-                "def build(ctx: ReleaseContext) -> DeploymentComposition:",
-                *body,
-                "",
-            ]
-        )
+            parts.append(body)
+        parts.append(self._pipeline_statement())
+        result = [self._docstring(), "", *self._imports()]
+        for part in parts:
+            if part:
+                result += ["", *part]
+        return "\n".join([*result, ""])
 
     def _docstring(self) -> str:
         origin = re.sub(r"[^ -~]", "?", self.origin).replace("\\", "/")
         origin = origin.replace('"', "'")
-        paragraphs: list[str | list[str]] = [
-            f"Generated from {origin}. Review it, then release it with `piceli "
-            'release plan --adopt-all-desired` (see "From kubectl scripts to '
+        paragraphs = [
+            f"Generated from {origin}. Review it, then plan the first deploy with "
+            '`piceli deploy FILE:pipeline --plan` (see "From kubectl scripts to '
             'Piceli" in the Piceli documentation). Fields the typed API does not '
             'cover yet are kept with `app.override(...)` under a "not typed" '
             "comment.",
         ]
         if self.secret_inputs:
             paragraphs.append(
-                "Secret values were not copied. Declare these generators in "
-                "release.toml; each imports the live value on the first release:"
+                "Secret values were not copied: `LiveSecret` names the Secret and the "
+                "key, and the first deploy reads the value there."
             )
-            for item in self.secret_inputs:
-                paragraphs.append(item.toml().splitlines())
         mounted = sorted(
             {
                 claim
@@ -1268,19 +1404,6 @@ class _Generator:
                 + ", ".join(unmounted)
                 + "."
             )
-        pinned = [item for item in self.images_seen if item.running]
-        if pinned:
-            paragraphs.append(
-                "Running images. To pin one by digest, add it to [images] and use "
-                "ctx.image(name); that changes the pod template, so it rolls out:"
-            )
-            taken: set[str] = set()
-            paragraphs.append(
-                [
-                    f"{_image_name(item, taken)} = {_toml(str(item.running))}"
-                    for item in pinned
-                ]
-            )
         if self.skipped:
             paragraphs.append(
                 "Skipped: "
@@ -1296,12 +1419,9 @@ class _Generator:
         ]
         for paragraph in paragraphs:
             result.append("")
-            if isinstance(paragraph, list):
-                result += ["    " + line for line in paragraph]
-            else:
-                result += textwrap.wrap(
-                    paragraph, width=79, break_long_words=False, break_on_hyphens=False
-                )
+            result += textwrap.wrap(
+                paragraph, width=79, break_long_words=False, break_on_hyphens=False
+            )
         result.append('"""')
         return "\n".join(result)
 
@@ -1320,17 +1440,12 @@ class _Generator:
         namespace: dict[str, Any] = {"__name__": "_piceli_import_check"}
         try:
             exec(compile(source, "<piceli-import>", "exec"), namespace)
-            composition = strip_roll_markers(namespace["build"](self._context()))
+            final = self._rendered(namespace["pipeline"].app)
         except Exception as error:
             raise ImportFailure(
                 "import-roundtrip-mismatch",
                 f"the generated module does not render ({type(error).__name__}: {error})",
             ) from None
-        final = {
-            (resource.ref.kind, resource.ref.name): resource.manifest
-            for component in composition.components
-            for resource in component.resources
-        }
         objects: list[ImportedObject] = []
         for decl in self.decls:
             if decl.expr is None:
@@ -1368,7 +1483,10 @@ class _Generator:
             objects=tuple(objects),
             secrets=tuple(self.secret_inputs),
             skipped=tuple(sorted(self.skipped, key=lambda s: (s.kind, s.name))),
-            images=tuple(self.images_seen),
+            images=tuple(
+                sorted(self.images_seen, key=lambda i: (i.deployment, i.container))
+            ),
+            adopt=tuple(self._adopt()),
         )
 
 
@@ -1381,6 +1499,8 @@ def generate(
     origin: str,
     running_images: Mapping[tuple[str, str], str] | None = None,
     skipped: Iterable[Skipped] = (),
+    target: TargetSource | None = None,
+    managed: Mapping[tuple[str, str], str] | None = None,
 ) -> ImportResult:
     """Generate the typed module for scrubbed ``manifests`` (see :func:`~piceli.importing.clean.scrub`).
 
@@ -1390,6 +1510,10 @@ def generate(
     :param origin: Where the manifests came from, in words.
     :param running_images: ``{(deployment, container): "repo@sha256:…"}``.
     :param skipped: Objects left out before generation, with a reason.
+    :param target: The cluster of a live import; without it the module has a
+        target to fill in and no ``adopt=`` list.
+    :param managed: Objects another tool manages (``{(kind, name): tool}``);
+        they are never in ``adopt=``.
     :raises ImportFailure: ``import-roundtrip-mismatch`` when the module does
         not reproduce every imported field.
     """
@@ -1407,7 +1531,14 @@ def generate(
         origin=origin,
         images=running_images or {},
         skipped=skipped,
+        target=target,
+        managed=managed or {},
     ).run()
+
+
+def _plain(text: str) -> str:
+    """``text`` on one line of printable ASCII, for a comment."""
+    return re.sub(r"[^ -~]", "?", text)
 
 
 def _claims(deployment: Mapping[str, Any]) -> list[str]:
@@ -1419,22 +1550,6 @@ def _claims(deployment: Mapping[str, Any]) -> list[str]:
         and isinstance(volume.get("persistentVolumeClaim"), dict)
         and "claimName" in volume["persistentVolumeClaim"]
     ]
-
-
-def _image_name(item: RunningImage, taken: set[str]) -> str:
-    base = (
-        item.deployment
-        if item.container == item.deployment
-        else f"{item.deployment}-{item.container}"
-    )
-    base = _SECRET_INPUT.sub("-", base.lower()).strip("-_")
-    base = (base if base[:1].isalpha() else "i-" + base)[:60]
-    name, number = base, 2
-    while name in taken:
-        name = f"{base[:57]}-{number}"
-        number += 1
-    taken.add(name)
-    return name
 
 
 def _canonical(labels: Any) -> str:

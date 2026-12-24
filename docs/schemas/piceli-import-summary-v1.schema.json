@@ -60,9 +60,15 @@
           "deployment": {"type": "string"},
           "container": {"type": "string"},
           "image": {"type": "string"},
-          "running_digest_ref": {"type": ["string", "null"]}
+          "running_digest_ref": {"type": ["string", "null"]},
+          "module_image": {"type": "string", "description": "0.130.0: what the module declares: image, or its pin by digest."}
         }
       }
+    },
+    "adopt": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "0.130.0: Kind/name of the module's Pipeline(adopt=[...]); empty for import yaml."
     }
   }
 }

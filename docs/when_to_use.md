@@ -88,7 +88,7 @@ Continuous delivery is part of Piceli, not something to add next to it:
 
 - **From YAML or a running namespace:** `piceli import yaml` and
   `piceli import live` write a typed module
-  ({src}`test_imported_namespace_is_all_no_op_after_adoption <tests/acceptance/test_import_live.py>`,
+  ({src}`test_the_generated_pipeline_adopts_the_namespace_and_changes_nothing <tests/acceptance/test_import_live.py>`,
   {doc}`migrate_from_kubectl`).
 - **Existing manifests alongside a typed app:** see
   {ref}`faq-existing-yaml`.

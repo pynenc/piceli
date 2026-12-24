@@ -70,7 +70,7 @@ def test_first_plan_lists_blocking_objects_before_any_build(shop) -> None:
     assert final["message"].startswith(
         "existing objects are not managed by this release's owner: Deployment/web"
     )
-    assert 'adopt=["Kind/name"]' in final["message"]
+    assert 'adopt=["Deployment/web"] takes them over' in final["message"]
     jsonschema.validate(final, SCHEMA)
     assert final["preview"] == {
         "approvable": False,

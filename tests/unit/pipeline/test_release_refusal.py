@@ -58,7 +58,7 @@ def test_app_release_refusal_rewrites_suggestions_and_message() -> None:
     message = str(failure)
     assert "--adopt" not in message and "--replace" not in message
     assert "[release]" not in message
-    assert "declare them in the Pipeline" in message
+    assert 'adopt=["Deployment/web"] takes them over as they are' in message
     assert "Job/migrate: immutable fields would change" in message
 
 

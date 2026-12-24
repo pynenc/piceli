@@ -1,4 +1,4 @@
-"""``piceli import live|yaml``: generate a typed app module from existing objects.
+"""``piceli import live|yaml``: generate a typed pipeline module from existing objects.
 
 Contract (see ``docs/migrate_from_kubectl.md``):
 
@@ -99,14 +99,31 @@ def _finish(result: Any, out: Path | None, force: bool, as_json: bool) -> None:
         f"imported {len(objects)} objects from {result.source} namespace "
         f"{result.namespace}: {counts['typed']} typed, {counts['raw']} raw, "
         f"{counts['existing-claim']} existing claims; {untyped} untyped fields "
-        f"kept as overrides; {len(result.secrets)} secret inputs to declare "
-        "(listed in the module docstring)"
+        f"kept as overrides; {len(result.secrets)} secret values that the first "
+        "deploy reads from the cluster"
     )
+    for item in result.images:
+        where = f"Deployment/{item.deployment} container {item.container}"
+        if "@sha256:" in item.image:
+            continue
+        if item.declared != item.image:
+            say(
+                f"pinned {where}: {item.image} to the digest that runs; the first "
+                "deploy replaces its pods once"
+            )
+        else:
+            say(
+                f"to do: {where}: add the digest of {item.image}; a deploy refuses "
+                "an image named only by a tag"
+            )
+    if result.source != "live":
+        say("to do: put your kubeconfig file and its context in target")
     for item in result.skipped:
         say(f"skipped {item.kind}/{item.name}: {item.reason}")
     if out is not None:
         _write(out, result.module, force)
         say(f"wrote {out}")
+        say(f"next: piceli deploy {out}:pipeline --plan")
         emit_json({"state": "imported", "out": str(out), **summary})
     elif as_json:
         emit_json(
@@ -165,6 +182,7 @@ def live(
         selectors=selectors or [],
         app_name=name,
         transport=transport.value,
+        module_dir=None if out is None else out.parent,
     )
     _finish(result, out, force, as_json)
 

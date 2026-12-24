@@ -63,11 +63,15 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.129
+## What's new in 0.130
 
-- **Rust image builds download each crate once.** A build host keeps cargo's downloads in
+- **From a running app to a pipeline in one command.** `piceli import live` now writes a
+  file that `piceli deploy` takes as it is: target, secrets, images by digest, and the list
+  of objects to take over
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/migrate_from_kubectl.html)).
+- **Rust image builds download each crate once** (0.129). A build host keeps cargo's downloads in
   its cache ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
-- **No file goes missing quietly.** `piceli dev run` names every artifact over the size
+- **No file goes missing quietly** (0.129). `piceli dev run` names every artifact over the size
   limit and fails, and `--artifact-max` raises the limit.
 - **What you tested is what you ship** (0.128). A development run and an image build of the same
   source now make the same Rust program, byte for byte
@@ -194,8 +198,8 @@ Next steps:
   every apply; a failed check can re-apply the previous release automatically.
 - **Status and access**: `piceli status` says whether the app is up and how to
   reach it; `piceli access` supervises the port forwards the model declares.
-- **Import**: `piceli import live` and `piceli import yaml` generate a typed
-  module from running objects or existing manifests.
+- **Import**: `piceli import live` writes a pipeline you can deploy from the objects
+  of a running namespace; `piceli import yaml` does it from existing manifests.
 - **Built for agents and CI**: machine output as JSON on stdout, fixed error
   codes explained by `piceli explain`, one command's options, side effects and
   approval rule from `piceli help-json COMMAND`, and a public fake Kubernetes API

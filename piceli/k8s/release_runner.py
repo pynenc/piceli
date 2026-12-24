@@ -441,12 +441,16 @@ RELEASE_AUTHORIZATION = (
 
 
 def blocking_message(
-    blocking: Sequence[Mapping[str, Any]], authorize: str = RELEASE_AUTHORIZATION
+    blocking: Sequence[Mapping[str, Any]],
+    authorize: str = RELEASE_AUTHORIZATION,
+    *,
+    each: bool = True,
 ) -> str:
     """The refusal's sentence for ``blocking`` objects (each with ``suggest``).
 
     ``authorize`` says how the caller unblocks unmanaged objects: the release
-    flags by default; a pipeline names its own declaration instead.
+    flags by default; a pipeline names its own declaration instead. ``each``
+    also names it per object (off when ``authorize`` lists the objects).
     """
     unmanaged = [
         item for item in blocking if item["code"] == "resource-requires-adoption"
@@ -456,7 +460,8 @@ def blocking_message(
         parts.append(
             "existing objects are not managed by this release's owner: "
             + ", ".join(
-                f"{item['kind']}/{item['name']} ({' or '.join(item['suggest'])})"
+                f"{item['kind']}/{item['name']}"
+                + (f" ({' or '.join(item['suggest'])})" if each else "")
                 for item in unmanaged
             )
             + "; "

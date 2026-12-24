@@ -147,7 +147,8 @@ New to Piceli? Start with {doc}`getting_started/index`.
      (release preview with placeholder images: rust-hello=pending-build; nothing was built or delivered)
    ```
 
-   Add `adopt=["Service/web"]` (or `replace=`) to the `Pipeline`, or delete
+   With more than one object, the output ends with one `adopt=[…]` list to paste
+   (0.130.0). Add `adopt=["Service/web"]` (or `replace=`) to the `Pipeline`, or delete
    the object, and plan again.
 
 4. **Approve the combined hash** after reviewing the plan:

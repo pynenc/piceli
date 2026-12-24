@@ -38,6 +38,7 @@ from piceli.pipeline.model import (
 )
 from piceli.pipeline.secrets import (
     AwsSecret,
+    LiveSecret,
     Random,
     Secrets,
     Sops,
@@ -62,6 +63,7 @@ __all__ = [
     "ClusterRegistry",
     "CombinedPlan",
     "ImageHandle",
+    "LiveSecret",
     "NodeImport",
     "NodeLoopbackRegistry",
     "Pipeline",

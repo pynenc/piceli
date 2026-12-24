@@ -57,6 +57,8 @@ class Source:
     namespace: str
     skipped: list[Skipped] = field(default_factory=list)
     running_images: dict[tuple[str, str], str] = field(default_factory=dict)
+    #: 0.130.0: ``{(kind, name): "Helm (release shop)"}``: another tool manages it.
+    managed: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 # ------------------------------------------------------------------ select
@@ -176,6 +178,7 @@ def read_live(
     except (ProviderFactoryError, ValueError) as error:
         raise ImportFailure("import-target-invalid", str(error)) from None
     provider = binding.provider
+    managed: dict[tuple[str, str], str] = {}
 
     def listed(api_version: str, kind: str, clean: bool = True) -> list[dict[str, Any]]:
         api = provider.discover_api_resource(
@@ -196,10 +199,12 @@ def read_live(
                     "import-discovery-failed",
                     f"cannot list {kind}: {page.failure.value}",
                 )
-            items += [
-                scrub(resource.manifest, namespace) if clean else resource.manifest
-                for resource in page.resources
-            ]
+            for resource in page.resources:
+                raw = resource.manifest
+                tool = _tool(raw) if clean else None
+                if tool is not None:
+                    managed[(kind, str(raw["metadata"]["name"]))] = tool
+                items.append(scrub(raw, namespace) if clean else raw)
             continuation = page.continuation
             if continuation is None:
                 return items
@@ -221,7 +226,22 @@ def read_live(
         binding.close()
     source = _filtered(manifests, namespace)
     source.running_images = running_images(source.manifests, pods)
+    source.managed = managed
     return source
+
+
+def _tool(manifest: Mapping[str, Any]) -> str | None:
+    """The other tool that manages a live object, in words."""
+    from piceli.k8s.ops.other_tools import tool_of
+
+    metadata = manifest.get("metadata") or {}
+    managers = {
+        str(entry.get("manager"))
+        for entry in metadata.get("managedFields") or []
+        if isinstance(entry, dict)
+    }
+    tool = tool_of(metadata, managers)
+    return None if tool is None else str(tool)
 
 
 def _filtered(manifests: Iterable[dict[str, Any]], namespace: str) -> Source:
@@ -259,7 +279,11 @@ def running_images(
             labels = (pod.get("metadata") or {}).get("labels") or {}
             if any(labels.get(key) != value for key, value in selector.items()):
                 continue
-            for status in (pod.get("status") or {}).get("containerStatuses") or []:
+            state = pod.get("status") or {}
+            for status in [
+                *(state.get("containerStatuses") or []),
+                *(state.get("initContainerStatuses") or []),
+            ]:
                 image_id = str(status.get("imageID") or "")
                 reference = image_id.split("://", 1)[-1]
                 if "@sha256:" in reference:

@@ -1,12 +1,11 @@
-"""Acceptance: import a kubectl-made namespace, adopt it, and re-plan.
+"""Acceptance: import a kubectl-made namespace, deploy the module, re-plan.
 
-The fake API server (``piceli.testing``) stands in for the cluster. After the
-generated module is adopted with ``--adopt-all-desired`` and applied, a second
-plan changes nothing: ConfigMaps, Deployments and NetworkPolicies are
-``no-op``; the Service plans ``apply`` only because the server allocated its
-cluster IP (a server default the plan still compares), and the Secret plans a
-metadata-only ``apply`` because public plans never compare secret values. The
-objects' content is unchanged throughout.
+The fake API server (``piceli.testing``) stands in for the cluster. The
+generated module (0.130.0: a complete ``Pipeline``) is planned and applied with
+``piceli deploy`` exactly as it was written. When the images are pinned by
+digest, the adoption changes no content; an image named only by a tag gets the
+digest that runs, and the plan says that the pods are replaced once. A second
+plan changes nothing.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ from __future__ import annotations
 import base64
 import copy
 import json
-import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +20,6 @@ from typer.testing import CliRunner
 
 from piceli.importing.clean import scrub, strip_defaults
 from piceli.k8s.cli import app as cli
-from piceli.k8s.cli.release import app as release
 from piceli.k8s.ops.plan import manifest_contains
 from piceli.testing import TARGET, FakeAPI, fake_cluster
 
@@ -31,7 +28,7 @@ DIGEST = "sha256:" + "4" * 64
 PASSWORD = base64.b64encode(b"kept-across-the-import").decode()
 
 
-def _stack() -> list[dict[str, Any]]:
+def _stack(image: str) -> list[dict[str, Any]]:
     meta = lambda name, **extra: {"name": name, "namespace": NS, **extra}  # noqa: E731
     return [
         {
@@ -69,7 +66,7 @@ def _stack() -> list[dict[str, Any]]:
                         "containers": [
                             {
                                 "name": "redis",
-                                "image": "redis:7.2",
+                                "image": image,
                                 "ports": [{"containerPort": 6379}],
                                 "env": [
                                     {
@@ -130,7 +127,7 @@ def _stack() -> list[dict[str, Any]]:
             "apiVersion": "v1",
             "kind": "Pod",
             "metadata": meta("cache-5d9c7-abcde", labels={"app": "cache"}),
-            "spec": {"containers": [{"name": "redis", "image": "redis:7.2"}]},
+            "spec": {"containers": [{"name": "redis", "image": image}]},
             "status": {
                 "containerStatuses": [
                     {
@@ -143,9 +140,9 @@ def _stack() -> list[dict[str, Any]]:
     ]
 
 
-def _seed(api: FakeAPI) -> None:
+def _seed(api: FakeAPI, image: str) -> None:
     api.field_ownership = True
-    for item in _stack():
+    for item in _stack(image):
         content = {k: v for k, v in item.items() if k not in {"apiVersion", "kind"}}
         stored = api.put(item, managers=[("kubectl-create", "Update", content)])
         if item["kind"] == "Pod":  # put() replaces status for known kinds only
@@ -166,112 +163,64 @@ def _content(api: FakeAPI) -> dict[tuple[str, str], Any]:
     return result
 
 
-def _spec(tmp_path: Path) -> Path:
-    spec = tmp_path / "release.toml"
-    spec.write_text(
-        textwrap.dedent(
-            f"""
-            [target]
-            kubeconfig = "kubeconfig"
-            context = "fake"
-            namespace = "{NS}"
-            transport = "loopback-http"
+def _import(cluster: Any, tmp_path: Path) -> dict[str, Any]:
+    cluster.kubeconfig(tmp_path / "kubeconfig")
+    result = CliRunner().invoke(
+        cli,
+        ["import", "live", "--kubeconfig", str(tmp_path / "kubeconfig"),
+         "--context", "fake", "--namespace", NS, "--transport", "loopback-http",
+         "--name", "shop", "--out", str(tmp_path / "app.py")],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert {request["method"] for request in cluster.api.requests} == {"GET"}
+    assert PASSWORD not in (tmp_path / "app.py").read_text()
+    summary: dict[str, Any] = json.loads(result.stdout)
+    return summary
 
-            [release]
-            name = "shop"
-            owner = "shop"
-            field_manager = "shop"
-            composition = "app.py:build"
-            state_dir = "state"
 
-            [execution]
-            max_seconds = 30
-            readiness_seconds = 2
-            poll_seconds = 0.05
-
-            [images]
-            cache = "docker.io/library/redis@{DIGEST}"
-
-            [secrets.cache-auth-password]
-            type = "import"
-            secret = {{ name = "cache-auth", key = "password" }}
-            """
-        )
+def _deploy(tmp_path: Path, *args: str) -> tuple[dict[str, Any], str]:
+    result = CliRunner().invoke(
+        cli, ["deploy", f"{tmp_path / 'app.py'}:pipeline", *args, "--json"]
     )
-    return spec
+    assert result.exit_code == 0, result.output
+    final: dict[str, Any] = json.loads(result.stdout.splitlines()[-1])
+    return final, result.stderr
 
 
-def _release(*args: str) -> tuple[int, dict[str, Any], str]:
-    result = CliRunner().invoke(release, list(args))
-    return result.exit_code, json.loads(result.stdout or "{}"), result.output
+def _operations(final: dict[str, Any]) -> dict[str, str]:
+    return {
+        f"{item['kind']}/{item['name']}": item["operation"]
+        for item in final["stages"]["plan"]["changes"]
+    }
 
 
-def test_imported_namespace_is_all_no_op_after_adoption(tmp_path: Path) -> None:
+ADOPTED = {
+    "ConfigMap/settings": "adopt",
+    "Secret/cache-auth": "adopt",
+    "Deployment/cache": "adopt",
+    "Service/cache": "adopt",
+    "NetworkPolicy/cache-ingress": "adopt",
+}
+
+
+def test_the_generated_pipeline_adopts_the_namespace_and_changes_nothing(
+    tmp_path: Path,
+) -> None:
     with fake_cluster() as cluster:
-        _seed(cluster.api)
+        _seed(cluster.api, f"redis:7.2@{DIGEST}")
         before = _content(cluster.api)
-        cluster.kubeconfig(tmp_path / "kubeconfig")
-        imported = CliRunner().invoke(
-            cli,
-            [
-                "import",
-                "live",
-                "--kubeconfig",
-                str(tmp_path / "kubeconfig"),
-                "--context",
-                "fake",
-                "--namespace",
-                NS,
-                "--transport",
-                "loopback-http",
-                "--name",
-                "shop",
-                "--out",
-                str(tmp_path / "app.py"),
-            ],
-        )
-        assert imported.exit_code == 0, imported.output
-        assert {request["method"] for request in cluster.api.requests} == {"GET"}
-        summary = json.loads(imported.stdout)
-        assert summary["images"][0]["running_digest_ref"] == (
-            f"docker.io/library/redis@{DIGEST}"
-        )
-        module = (tmp_path / "app.py").read_text()
-        assert PASSWORD not in module
-        assert "cache-redis = " in module  # the running digest, ready to pin
+        summary = _import(cluster, tmp_path)
+        assert set(summary["adopt"]) == set(ADOPTED)
 
-        spec = _spec(tmp_path)
-        code, planned, output = _release(
-            "plan", "--spec", str(spec), "--adopt-all-desired"
-        )
-        assert code == 0, output
-        assert planned["summary"] == {"adopt": 5}
-        code, applied, output = _release(
-            "apply", "--spec", str(spec), "--approve", planned["plan_hash"]
-        )
-        assert code == 0, output
-        assert applied["execution"]["state"] == "ready"
+        planned, said = _deploy(tmp_path, "--plan")
+        assert _operations(planned) == ADOPTED
+        assert "replaces its pods" not in said
+        _deploy(tmp_path, "--approve", planned["combined_hash"])
         assert _content(cluster.api) == before  # adoption changed no content
 
-        code, again, output = _release("plan", "--spec", str(spec))
-        assert code == 0, output
-        operations = {
-            (action["kind"], action["name"]): action["operation"]
-            for action in again["actions"]
-        }
-        assert operations == {
-            ("ConfigMap", "settings"): "no-op",
-            ("Deployment", "cache"): "no-op",
-            ("NetworkPolicy", "cache-ingress"): "no-op",
-            ("Service", "cache"): "no-op",  # server dry run absorbs the cluster IP
-            # compared privately: the imported value is unchanged
-            ("Secret", "cache-auth"): "no-op",
-        }
-        code, _, output = _release(
-            "apply", "--spec", str(spec), "--approve", again["plan_hash"]
-        )
-        assert code == 0, output
-        assert _content(cluster.api) == before
+        # With or without the list: nothing is left to adopt.
+        again, _ = _deploy(tmp_path, "--plan")
+        assert _operations(again) == {}
 
         # every rendered field is exactly what the cluster holds
         for (kind, name), value in before.items():
@@ -281,3 +230,46 @@ def test_imported_namespace_is_all_no_op_after_adoption(tmp_path: Path) -> None:
             assert manifest_contains(
                 live, {k: v for k, v in value.items() if k != "metadata"}
             )
+
+
+def test_a_tag_is_pinned_and_the_plan_says_the_pods_are_replaced(
+    tmp_path: Path,
+) -> None:
+    with fake_cluster() as cluster:
+        _seed(cluster.api, "redis:7.2")
+        summary = _import(cluster, tmp_path)
+        assert summary["images"][0]["module_image"] == f"redis:7.2@{DIGEST}"
+        planned, said = _deploy(tmp_path, "--plan")
+        assert _operations(planned) == ADOPTED
+        assert "adopting Deployment/cache replaces its pods once" in said
+        assert "image redis:7.2\n" in said and f"-> redis:7.2@{DIGEST}" in said
+        assert planned["stages"]["plan"]["replaces_pods"] == [
+            {
+                "kind": "Deployment",
+                "name": "cache",
+                "changes": [
+                    {
+                        "path": "/spec/template/spec/containers/0/image",
+                        "before": "redis:7.2",
+                        "after": f"redis:7.2@{DIGEST}",
+                    }
+                ],
+            }
+        ]
+
+
+def test_without_the_list_the_refusal_prints_it_whole(tmp_path: Path) -> None:
+    with fake_cluster() as cluster:
+        _seed(cluster.api, f"redis:7.2@{DIGEST}")
+        _import(cluster, tmp_path)
+        app = tmp_path / "app.py"
+        source = app.read_text()
+        start = source.index("    adopt=[")
+        end = source.index("    ],\n", start) + len("    ],\n")
+        app.write_text(source[:start] + source[end:])
+        result = CliRunner().invoke(cli, ["deploy", f"{app}:pipeline", "--plan"])
+        assert result.exit_code == 2, result.output
+        assert "add this to the Pipeline:\n" in result.stderr
+        shown = result.stderr[result.stderr.index("    adopt=[") :]
+        assert shown[: shown.index("    ],\n") + 7].count('",\n') == len(ADOPTED)
+        assert "Pipeline(adopt=" not in result.stderr  # not one per object

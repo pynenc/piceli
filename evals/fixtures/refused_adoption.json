@@ -21,7 +21,7 @@
       ]
     }
   ],
-  "message": "existing objects are not managed by this release's owner: Deployment/web (Pipeline(adopt=[\"Deployment/web\"]) or Pipeline(replace=[\"Deployment/web\"])), Service/web (Pipeline(adopt=[\"Service/web\"]) or Pipeline(replace=[\"Service/web\"])); declare them in the Pipeline: adopt=[\"Kind/name\"] or replace=[\"Kind/name\"], or delete them",
+  "message": "existing objects are not managed by this release's owner: Deployment/web, Service/web; declare them in the Pipeline: adopt=[\"Deployment/web\", \"Service/web\"] takes them over as they are, replace=[\"Kind/name\"] deletes and makes them again",
   "reason": "resource-requires-adoption",
   "state": "rejected"
 }

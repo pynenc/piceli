@@ -500,7 +500,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
         ),
         # ------------------------------------------------------- import
         "import live": _C(
-            "Generate a typed app module from the objects of a live namespace.",
+            "Write a Pipeline module from the objects of a live namespace.",
             reads=("kubeconfig",),
             writes=("--out file",),
             cluster="reads",
@@ -509,17 +509,20 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
                 "Read-only on the cluster: lists ConfigMaps, Secrets, Services, "
                 "PersistentVolumeClaims, Deployments, NetworkPolicies and Pods. "
                 "Secret values are never written; --out refuses to overwrite "
-                "without --force."
+                "without --force. 0.130.0: the module is ready for piceli deploy "
+                "FILE:pipeline --plan, with adopt= for every object that no "
+                "other tool manages."
             ),
         ),
         "import yaml": _C(
-            "Generate a typed app module from a directory of manifests.",
+            "Write a Pipeline module from a directory of manifests.",
             reads=("manifest directory",),
             writes=("--out file",),
             contract="conforms",
             notes=(
                 "Never contacts a cluster. Secret values are never written; --out "
-                "refuses to overwrite without --force."
+                "refuses to overwrite without --force. 0.130.0: put the kubeconfig "
+                "and context in the module's target."
             ),
         ),
         "explain": _C(

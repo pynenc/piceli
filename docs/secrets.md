@@ -198,6 +198,14 @@ context, and only when a release is created. Later releases carry the value
 over, so the source can be removed after the first release. Changing the
 source (another file, variable or Secret) imports again.
 
+In a `Pipeline`, `LiveSecret` does this for a live Secret (0.130.0):
+
+```python
+from piceli import LiveSecret, Secrets
+
+secrets = Secrets(cache_password=LiveSecret("legacy-cache", "password"))
+```
+
 `--rotate NAME` replaces an imported value: with `rotate = "random"` (the
 default) Piceli generates a new random token; with `rotate = "reimport"` it
 reads the source again (useful when another system rotates the value).
