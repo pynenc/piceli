@@ -183,7 +183,8 @@ def find(document: Any, run: str, env: str | None = None) -> tuple[str, dict[str
 
 def logs(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
     """What the history keeps of a run's output: the failed build's log tail
-    and those of the revision's earlier failed attempts (bounded, redacted)."""
+    and those of the revision's earlier failed attempts (bounded, redacted);
+    0.135.0: of a release run, those of its failed steps and checks."""
     found = []
     for item in entry.get("failed_attempts") or ():
         item = _dict(item)
@@ -196,6 +197,20 @@ def logs(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "reason": item.get("reason"),
                     **({"stage": item["stage"]} if item.get("stage") else {}),
                     "text": item["log_tail"],
+                }
+            )
+    for phase in entry.get("phases") or ():  # 0.135.0: a release run's steps
+        work = _dict(_dict(phase).get("work"))
+        if work.get("log_tail"):
+            check = _dict(_dict(phase).get("check"))
+            found.append(
+                {
+                    "source": "check" if check else "step",
+                    "name": check.get("name") or phase.get("name"),
+                    "at": work.get("finished_at") or work.get("at"),
+                    "reason": work.get("reason"),
+                    **({"host": work["host"]} if work.get("host") else {}),
+                    "text": work["log_tail"],
                 }
             )
     failure = _dict(entry.get("failure"))

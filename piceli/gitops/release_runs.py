@@ -26,6 +26,22 @@ candidate or declaration, a plan that cannot be made) stops the run in
 ``piceli gitops approve``: who may not write there can neither approve a
 publish nor start a run.
 
+**Steps** (0.135.0). A phase may also be a
+:class:`~piceli.gitops.candidate_steps.Step`: a command on a build host, run by
+the runner of the release candidate's steps
+(:mod:`piceli.infra.candidate_step_runner`). ``Publish(check=Step(...))`` runs
+one once the host reported that it runs the release. The hash covers the whole
+declaration of each and the commit it runs at. A step is asked for once: when
+its build host took it and never said how it ended, the run stops, and only a
+person's ``resume`` runs it again.
+
+**Going back** (0.135.0). After a check that failed the run fails and the host
+stays as it is, unless ``Publish(on_failed_check="rollback")``: then the build
+host runs the host agent's own ``rollback`` (``piceli host rollback``), only to
+the system the plan names (:meth:`ReleaseRuns._back_to`). The run fails all the
+same. A host without an earlier published system, or with a second signature
+key, is never taken back: the run stops for a person.
+
 **State** (``state["release_runs"][NAME]``, in the controller's state file
 beside the records of the publishes, written in one piece): ``state`` is
 
@@ -39,6 +55,10 @@ beside the records of the publishes, written in one piece): ``state`` is
 A phase is ``pending``, ``publishing``, ``waiting-host``,
 ``waiting-signature``, ``stopped``, ``failed`` or ``done``, and has a
 ``kind`` (``publish``): a controller stops at a kind it does not know.
+0.135.0: a ``checked-publish`` is also ``checking``, ``going-back`` or
+``rollback-failed``; a ``step`` is ``waiting-build`` or ``running`` between
+``pending`` and its end. ``work`` is what the step or the check did, and
+``went_back`` how going back went.
 
 **The host's report.** The controller reaches no host. The release's build
 host reads the host's own status over SSH (a wanted build of kind
@@ -57,6 +77,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from piceli.gitops import GitOpsError
+from piceli.gitops.candidate_steps import Step
 
 PLAN_SCHEMA = "piceli.gitops-release-plan.v1"
 #: Where the controller's state keeps each Release's current run, the ones
@@ -75,6 +96,21 @@ AWAIT_SECONDS = 120.0
 #: Seconds before the host is read again when it waits for a signature or
 #: could not be read.
 AWAIT_PAUSE = 60.0
+#: 0.135.0: the kind of a wanted build that takes a host back, and how long
+#: that may take in all.
+BACK_KIND = "nix-back"
+BACK_SECONDS = 1800
+#: 0.135.0: the first version whose runs have steps and checks; the kinds of
+#: a phase; what follows a check that failed.
+STEPS_SINCE = "0.135.0"
+PUBLISH, CHECKED, STEP = "publish", "checked-publish", "step"
+ON_FAILED_CHECK = ("stop", "rollback")
+#: 0.135.0: how long a step waits for its build host to take it, how long
+#: past its own timeout its answer may take, and how long its host must be
+#: silent (after its claim lapsed) before its outcome is called unknown.
+QUEUE_SECONDS = 3600
+ANSWER_GRACE_SECONDS = 900
+LOST_SECONDS = 120.0
 #: What a ``nix-awaited`` answer may say.
 OUTCOMES = ("passed", "failed", "timeout", "unsigned")
 RUN_STATES = ("running", "waiting", "failed", "done")
@@ -90,12 +126,20 @@ RUNNING = "gitops-release-running"
 NOT_RESUMABLE = "gitops-release-not-resumable"
 SUPERSEDED = "gitops-release-superseded"
 TIMED_OUT = "gitops-release-timed-out"
+STEP_FAILED = "gitops-release-step-failed"
+STEP_UNKNOWN = "gitops-release-step-unknown"
+CHECK_FAILED = "gitops-release-check-failed"
+NO_WAY_BACK = "gitops-release-rollback-unavailable"
+BACK_FAILED = "gitops-release-rollback-failed"
 #: The gate could not be read this poll: looked at again on the next one,
 #: until the phase's time limit.
 _UNREADABLE = frozenset({"promotion-history-unreachable", "promotion-input-missing"})
 #: A host that failed one publication takes only a newer one: resuming
 #: publishes the same plan again.
 _PUBLISH_AGAIN = frozenset({"host-rolled-back", "host-deploy-failed"})
+#: 0.135.0: a host that ended a phase so does not run its release: that one is
+#: no system to go back to.
+_NOT_KEPT = _PUBLISH_AGAIN | {"host-pinned"}
 TEXT_CHARS = 300
 _LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 _HASH = re.compile(r"sha256:[0-9a-f]{64}")
@@ -146,11 +190,19 @@ class Publish:
         Time spent waiting for a second signature does not count.
     :param signature_limit: How long the run waits for the second signature
         of a host with ``NixHost(second_key=)``; then it fails.
+    :param check: (0.135.0) A :class:`~piceli.infra.Step` run once the host
+        reports that it runs the release; its command says with its exit code
+        whether the release is good. It has no ``records``.
+    :param on_failed_check: (0.135.0) What follows a check that failed:
+        ``stop`` (the run fails, the host stays on the release) or
+        ``rollback`` (the host also goes back to the system before).
     """
 
     release: Any
     time_limit: str = "1h"
     signature_limit: str = "24h"
+    check: Step | None = None
+    on_failed_check: str = "stop"
     #: Set by the composition: the host demands a second signature.
     second_key: bool = field(default=False, repr=False, kw_only=True)
 
@@ -165,41 +217,87 @@ class Publish:
         object.__setattr__(self, "release", name)
         _limit(self.time_limit, "time_limit")
         _limit(self.signature_limit, "signature_limit")
+        if self.check is not None and not isinstance(self.check, Step):
+            raise _invalid("Publish(check=) is a Step(...)")
+        if self.check is not None and self.check.records:
+            raise _invalid(
+                f"Publish(check={self.check.name!r}) only looks: it has no records="
+            )
+        if self.on_failed_check not in ON_FAILED_CHECK:
+            raise _invalid("Publish(on_failed_check=) is 'stop' or 'rollback'")
+        if self.check is None and self.on_failed_check != "stop":
+            raise _invalid("Publish(on_failed_check=) needs a check=")
+
+    @property
+    def key(self) -> str:
+        return str(self.release)
 
     def to_dict(self) -> dict[str, Any]:
+        # Another kind with a check: an older controller refuses it, and never
+        # takes the host for released without the check.
+        checked = {} if self.check is None else {
+            "check": self.check.to_dict(),
+            "on_failed_check": self.on_failed_check,
+        }  # fmt: skip
         return {
-            "kind": "publish",
+            "kind": CHECKED if checked else PUBLISH,
             "release": self.release,
             "time_limit": self.time_limit,
             "signature_limit": self.signature_limit,
             **({"second_key": True} if self.second_key else {}),
+            **checked,
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> Publish:
-        if not isinstance(value, Mapping) or value.get("kind") != "publish":
-            raise _invalid("a release's phase is Publish(...)")
+        kind = value.get("kind") if isinstance(value, Mapping) else None
+        if kind not in (PUBLISH, CHECKED):
+            raise _invalid("a release's phase is Publish(...) or Step(...)")
+        checked: dict[str, Any] = {}
+        if kind == CHECKED:
+            checked = {
+                "check": Step.from_dict(value.get("check") or {}),
+                "on_failed_check": str(value.get("on_failed_check") or "stop"),
+            }
         return cls(
             value.get("release"),
             time_limit=str(value.get("time_limit") or "1h"),
             signature_limit=str(value.get("signature_limit") or "24h"),
             second_key=value.get("second_key") is True,
+            **checked,
         )
+
+
+def _key(phase: Any) -> str:
+    """What names a phase in its Release: its host, or ``step:NAME``.
+    ``phase``: a declared one, or one of a plan."""
+    if isinstance(phase, Mapping):
+        step = phase.get("kind") == STEP
+        return f"step:{phase.get('name')}" if step else str(phase.get("release"))
+    return f"step:{phase.name}" if isinstance(phase, Step) else str(phase.key)
+
+
+def steps_of(phases: Sequence[Any]) -> list[Step]:
+    """The steps and the checks among ``phases``, in order (0.135.0)."""
+    found = [item if isinstance(item, Step) else item.check for item in phases]
+    return [item for item in found if item is not None]
 
 
 @dataclass(frozen=True)
 class Release:
-    """The hosts one release publishes, in order (0.133.0).
+    """The hosts one release publishes, in order (0.133.0), with steps
+    between them (0.135.0).
 
     :param name: Its name for ``piceli gitops release`` (a DNS label).
     :param candidate: The environment of ``Controller(candidate=)``: a run
         publishes what a ready candidate of it prebuilt.
-    :param phases: :class:`Publish` steps, run one after the other.
+    :param phases: :class:`Publish` and (0.135.0) :class:`~piceli.infra.Step`
+        items, run one after the other; at least one ``Publish``.
     """
 
     name: str
     candidate: str
-    phases: Sequence[Publish] = ()
+    phases: Sequence[Publish | Step] = ()
     #: Set by the composition: its module's file, for the commands shown.
     module: str | None = field(default=None, repr=False, kw_only=True)
 
@@ -214,11 +312,19 @@ class Release:
         phases = (
             tuple(self.phases) if isinstance(self.phases, list | tuple) else (None,)
         )
-        if not phases or not all(isinstance(item, Publish) for item in phases):
-            raise _invalid(f"Release {self.name!r}: phases= is a list of Publish(...)")
-        names = [item.release for item in phases]
+        if not all(isinstance(item, Publish | Step) for item in phases) or not any(
+            isinstance(item, Publish) for item in phases
+        ):
+            raise _invalid(
+                f"Release {self.name!r}: phases= is a list of Publish(...) and "
+                "Step(...), with at least one Publish(...)"
+            )
+        names = [item.release for item in phases if isinstance(item, Publish)]
         if len(set(names)) != len(names):
             raise _invalid(f"Release {self.name!r} publishes a host twice")
+        steps = [item.name for item in steps_of(phases)]
+        if len(set(steps)) != len(steps):
+            raise _invalid(f"Release {self.name!r} names a step or a check twice")
         object.__setattr__(self, "phases", phases)
 
     def resolved(self, releases: Sequence[Any], module: str | None) -> Release:
@@ -226,7 +332,10 @@ class Release:
         key), and the module's file name."""
         keyed = {item.name for item in releases if item.host.second_key is not None}
         phases = [
-            replace(item, second_key=item.release in keyed) for item in self.phases
+            replace(item, second_key=item.release in keyed)
+            if isinstance(item, Publish)
+            else item
+            for item in self.phases
         ]
         return replace(self, phases=phases, module=module)
 
@@ -234,20 +343,36 @@ class Release:
         return {
             "name": self.name,
             "candidate": self.candidate,
-            "phases": [item.to_dict() for item in self.phases],
+            "phases": [
+                item.to_dict()
+                if isinstance(item, Publish)
+                else {"kind": STEP, **item.to_dict()}
+                for item in self.phases
+            ],
             **({"module": self.module} if self.module else {}),
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> Release:
+        from piceli.infra.cluster import ClusterError
+
         if not isinstance(value, Mapping):
             raise _invalid("a release is Release(...)")
-        return cls(
-            name=str(value.get("name") or ""),
-            candidate=str(value.get("candidate") or ""),
-            phases=[Publish.from_dict(item) for item in value.get("phases") or ()],
-            module=value.get("module") or None,
-        )
+
+        def phase(item: Any) -> Publish | Step:
+            if isinstance(item, Mapping) and item.get("kind") == STEP:
+                return Step.from_dict(item)
+            return Publish.from_dict(item)
+
+        try:
+            return cls(
+                name=str(value.get("name") or ""),
+                candidate=str(value.get("candidate") or ""),
+                phases=[phase(item) for item in value.get("phases") or ()],
+                module=value.get("module") or None,
+            )
+        except ClusterError as error:  # a Step's own refusal
+            raise _invalid(str(error)) from None
 
 
 def check_declared(releases: Sequence[Release], composition: Any) -> str | None:
@@ -271,7 +396,12 @@ def check_declared(releases: Sequence[Release], composition: Any) -> str | None:
                 f"{release.candidate!r}: declare Controller(candidate="
                 f"Candidate({release.candidate!r}, releases=[...]))"
             )
+        why = _check_steps(steps_of(release.phases), candidate, composition)
+        if why is not None:
+            return f"{where}: {why}"
         for phase in release.phases:
+            if isinstance(phase, Step):
+                continue
             target = targets.get(phase.release)
             if target is None:
                 return f"{where} names {phase.release!r}, which is no NixRelease"
@@ -288,6 +418,33 @@ def check_declared(releases: Sequence[Release], composition: Any) -> str | None:
     return None
 
 
+def _check_steps(steps: Sequence[Step], candidate: Any, composition: Any) -> Any:
+    """Why the composition cannot hold a Release's ``steps``, or ``None``:
+    what holds for the candidate's own steps holds for them."""
+    from types import SimpleNamespace
+
+    from piceli.gitops.candidate_steps import check_declared as declared
+
+    if not steps:
+        return None
+    own = SimpleNamespace(
+        steps=steps, releases=candidate.releases, rehearse=candidate.rehearse
+    )
+    return declared(own, composition)
+
+
+def back_hosts(values: Sequence[Any]) -> frozenset[str]:
+    """The releases a module's ``Release`` s let a run take back after a
+    failed check (0.135.0)."""
+    return frozenset(
+        phase.release
+        for item in values
+        if isinstance(item, Release)
+        for phase in item.phases
+        if isinstance(phase, Publish) and phase.on_failed_check == "rollback"
+    )
+
+
 def report_hosts(values: Sequence[Any]) -> dict[str, Any]:
     """``{release: NixHost}`` of the hosts the ``Release`` s among a
     module's ``values`` publish: the only ones a build host reads for a run."""
@@ -298,6 +455,7 @@ def report_hosts(values: Sequence[Any]) -> dict[str, Any]:
         for item in values
         if isinstance(item, Release)
         for phase in item.phases
+        if isinstance(phase, Publish)
     }
     return {
         item.name: item.host
@@ -337,7 +495,7 @@ def turns(status: Mapping[str, Any]) -> frozenset[str]:
             found |= {
                 str(phase.get("release"))
                 for phase in (run or {}).get("phases") or ()
-                if phase.get("state") != "done"
+                if phase.get("state") != "done" and phase.get("release")
             }
     return frozenset(found)
 
@@ -351,6 +509,8 @@ class RunView:
     :param refs: ``{source key: refs}``; a source not read is left out.
     :param module: The composition's file in its repository, if any.
     :param gap: See :data:`GAP_SECONDS`.
+    :param sources: (0.135.0) ``{key: Source}`` of the composition.
+    :param candidate: (0.135.0) Its ``Controller(candidate=)``.
     """
 
     releases: Sequence[Release]
@@ -358,6 +518,8 @@ class RunView:
     refs: Mapping[str, Any]
     module: str | None = None
     gap: float = GAP_SECONDS
+    sources: Mapping[str, Any] = field(default_factory=dict)
+    candidate: Any = None
 
 
 class _Stop(Exception):
@@ -428,8 +590,11 @@ class ReleaseRuns:
         raise GitOpsError(UNKNOWN, f"the composition declares no Release {name!r}")
 
     # ------------------------------------------------------------ the plan
-    def _latest(self, target: Any, commit: str) -> tuple[str | None, str]:
+    def _latest(
+        self, target: Any, commit: str, run: Mapping[str, Any] | None = None
+    ) -> tuple[str | None, str]:
         """The ``(tag, commit)`` the host follows now, when it is ``commit``.
+        A branch may also be at records the steps of ``run`` put on top of it.
 
         :raises _Later: the source was not read this poll.
         :raises _Stop: it follows another commit."""
@@ -439,6 +604,12 @@ class ReleaseRuns:
             raise _Later
         found = target.head(refs)
         follows = target.branch or target.pattern
+        if found is not None and target.branch is not None:
+            pushed = dict((run or {}).get("pushed") or {})
+            head = str(found[1])
+            while head != commit and head in pushed:
+                head = str(pushed.pop(head))
+            found = (found[0], head)
         if found is None or found[1] != commit:
             now = (
                 f"its newest is {found[0] or target.branch}@{found[1][:12]}"
@@ -452,17 +623,135 @@ class ReleaseRuns:
             )
         return found[0], str(found[1])
 
-    def _entry(self, phase: Publish, index: int, commit: str) -> tuple[Any, Any]:
+    def _step_entry(
+        self, step: Step, commit: str, before: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """What the hash covers of a step or a check (0.135.0): its whole
+        declaration and the commit it runs at. That is the commit the
+        candidate ``commit`` prebuilt from the step's source; for another
+        source or branch, its head now. ``before``: the approved entry, whose
+        commit stays.
+
+        :raises _Stop, _Later: it cannot run."""
+        from piceli.gitops.candidate_steps import declared, step_branch, step_source
+
+        assert self.view is not None
+        setting, targets = self.view.candidate, self.view.targets
+        if setting is None:
+            raise _Stop(NOT_READY, f"step {step.name}: no Controller(candidate=)")
+        ours = {
+            name: targets[name].source.key
+            for name in (*setting.releases, *setting.rehearse)
+            if name in targets
+        }
+        key = step_source(step, list(ours.values()))
+        source = self.view.sources.get(key) if key is not None else None
+        if key is None or source is None:
+            raise _Stop(NOT_READY, f"step {step.name} names no source of its own")
+        main = str(setting.release_branch or "main")
+        branch = step_branch(step, main)
+        entry = declared(step, key, branch, str(source.url), source.records)
+        if before and (before.get("source"), before.get("branch")) == (key, branch):
+            return {**entry, "commit": before["commit"]}
+        built = (self._candidates().get(commit) or {}).get("releases") or {}
+        found = {
+            str(item.get("commit"))
+            for name, item in built.items()
+            if ours.get(name) == key and item.get("commit")
+        }
+        if branch == main and len(found) == 1:
+            return {**entry, "commit": found.pop()}
+        refs = self.view.refs.get(key)
+        if refs is None:
+            raise _Later
+        head = (getattr(refs, "branches", None) or {}).get(branch)
+        if not head:
+            raise _Stop(NOT_READY, f"step {step.name}: {key} has no branch {branch}")
+        return {**entry, "commit": str(head)}
+
+    def _back_to(self, phase: Publish, store_path: str) -> dict[str, Any]:
+        """Where ``phase``'s host goes back to when its check fails (0.135.0):
+        the last system the controller published for it that is not
+        ``store_path`` and that the host is not known to have left. The build
+        host compares it with the host's own previous system before it acts."""
+        from piceli.infra.nix_releases import HISTORY_KEY as EVENTS
+
+        name = phase.release
+        events = [
+            item
+            for item in (self.state.get(EVENTS) or {}).get(name) or ()
+            if item.get("state") == "published"
+        ]
+        record = self.nix.records().get(name) or {}
+        last = record.get("published") or {}
+        if all(item.get("store_path") != last.get("store_path") for item in events):
+            events.append({
+                "store_path": last.get("store_path"),
+                "commit": record.get("published_commit"),
+                "tag": record.get("published_tag"),
+            })  # fmt: skip
+        left = self._left(name)
+        found: dict[str, Any] = {"tag": None, "commit": None, "store_path": None}
+        for item in reversed(events):
+            path = item.get("store_path")
+            if not path or path == store_path:
+                continue
+            if path in left and (_epoch(item.get("finished_at")) or 0) <= left[path]:
+                continue
+            found = {key: item.get(key) for key in found}
+            break
+        why = None
+        if found["store_path"] is None:
+            why = "no-earlier-system"
+        elif phase.second_key:
+            why = "second-signature"
+        return {"possible": why is None, "reason": why, **found}
+
+    def _left(self, name: str) -> dict[str, float]:
+        """``{store path: when}`` of the systems runs published for ``name``
+        that the host did not keep."""
+        found: dict[str, float] = {}
+        for release in {*self.runs(), *(self.state.get(HISTORY_KEY) or {})}:
+            current = self.runs().get(release)
+            for run in [*([current] if current else []), *self._past(release)]:
+                for phase in run.get("phases") or ():
+                    back = (phase.get("went_back") or {}).get("state") == "done"
+                    if phase.get("release") != name or not (
+                        back or phase.get("reason") in _NOT_KEPT
+                    ):
+                        continue
+                    path = str(phase.get("store_path"))
+                    at = _epoch(phase.get("finished_at")) or 0.0
+                    found[path] = max(found.get(path, 0.0), at)
+        return found
+
+    def _entry(
+        self,
+        phase: Publish | Step,
+        index: int,
+        commit: str,
+        run: Mapping[str, Any] | None = None,
+        before: Mapping[str, Any] | None = None,
+    ) -> tuple[Any, Any]:
         """``(what the hash covers, the publish plan)`` of one phase for the
-        candidate ``commit``, from the candidate's own prebuild.
+        candidate ``commit``, from the candidate's own prebuild. ``run``: the
+        run it belongs to, ``before``: its entry as approved there.
 
         :raises _Stop, _Later: it cannot be published as prebuilt."""
         from piceli.gitops.candidate_releases import prebuilt_for
         from piceli.infra.nix_releases import digest, release_plan
 
         assert self.view is not None
-        target = self.view.targets.get(phase.release)
+        before = before or {}
         candidate = self._candidates().get(commit) or {}
+        if isinstance(phase, Step):
+            if candidate.get("state") != "ready":
+                raise _Stop(
+                    NOT_READY,
+                    f"candidate {commit[:7]} is {candidate.get('state') or 'gone'}",
+                )
+            return {"index": index, **self._step_entry(phase, commit, before)}, None
+        target = self.view.targets.get(phase.release)
         built = (candidate.get("releases") or {}).get(phase.release) or {}
         if target is None or target.public_key is None:
             raise _Stop(NOT_READY, f"{phase.release} cannot publish")
@@ -472,11 +761,11 @@ class ReleaseRuns:
                 f"candidate {commit[:7]} is {candidate.get('state') or 'gone'}, "
                 f"its prebuild of {phase.release} {built.get('state') or 'missing'}",
             )
-        tag, head = self._latest(target, str(built.get("commit")))
-        before = built.get("plan") or {}
+        tag, head = self._latest(target, str(built.get("commit")), run)
+        made = built.get("plan") or {}
         plan = release_plan(
-            target, head, tag, before.get("pinned"), before.get("inputs") or (),
-            before.get("git_hosts"), branch=target.branch,
+            target, head, tag, made.get("pinned"), made.get("inputs") or (),
+            made.get("git_hosts"), branch=target.branch,
         )  # fmt: skip
         prebuilt = prebuilt_for(self.state, target, plan)
         if prebuilt is None or prebuilt["candidate"] != commit:
@@ -495,13 +784,34 @@ class ReleaseRuns:
             "nar_hash": prebuilt["nar_hash"],
             "publish_digest": digest(plan),
         }
+        if phase.check is not None:
+            entry |= self._check_entry(phase, commit, prebuilt["store_path"], before)
         return entry, plan
 
+    def _check_entry(
+        self, phase: Publish, commit: str, store_path: str, before: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """The part of a host's entry that says what its check runs and what
+        follows when it fails (0.135.0)."""
+        assert phase.check is not None
+        check = self._step_entry(phase.check, commit, before.get("check"))
+        back = phase.on_failed_check == "rollback"
+        return {
+            "check": check,
+            "on_failed_check": phase.on_failed_check,
+            **({"back": self._back_to(phase, store_path)} if back else {}),
+        }
+
     def _plan(
-        self, release: Release, commit: str, kept: Mapping[int, Any] | None = None
+        self,
+        release: Release,
+        commit: str,
+        kept: Mapping[int, Any] | None = None,
+        run: Mapping[str, Any] | None = None,
     ) -> tuple[dict[str, Any], str, list[Any]]:
-        """``(the run's plan, its hash, the publish plans)``; ``kept``: the
-        finished phases of a run that is resumed, as they were approved.
+        """``(the run's plan, its hash, the publish plans)`` (``None`` for a
+        step's); ``kept``: the finished phases of ``run``, a run that is
+        resumed, as they were approved.
 
         :raises _Stop, _Later:"""
         from piceli.infra.nix_releases import digest
@@ -511,7 +821,8 @@ class ReleaseRuns:
             if kept and index in kept:
                 entry, plan = kept[index]
             else:
-                entry, plan = self._entry(phase, index, commit)
+                before = run["plan"]["phases"][index - 1] if run else None
+                entry, plan = self._entry(phase, index, commit, run, before)
             entries.append(entry)
             publishes.append(plan)
         body = {
@@ -533,8 +844,9 @@ class ReleaseRuns:
         return {"commit": commit, "state": "ready", "reason": None, "detail": None,
                 "hash": found, "plan": plan}  # fmt: skip
 
-    def _check(self, publishes: Sequence[Mapping[str, Any]]) -> None:
-        """Each publish plan as the controller makes it now is the given one.
+    def _check(self, publishes: Sequence[Mapping[str, Any] | None]) -> None:
+        """Each publish plan as the controller makes it now is the given one
+        (``None``: a step's, which has none).
 
         :raises GitOpsError: it is not, or it cannot be made."""
         from piceli.infra.nix_releases import digest
@@ -542,6 +854,8 @@ class ReleaseRuns:
 
         assert self.view is not None
         for plan in publishes:
+            if plan is None:
+                continue
             target = self.view.targets[str(plan["release"])]
             try:
                 now = self.nix.plan(
@@ -599,7 +913,8 @@ class ReleaseRuns:
         release = self._declared(name)
         for other, run in self.runs().items():
             taken = {item.get("release") for item in run.get("phases") or ()}
-            same = sorted(taken & {item.release for item in release.phases})
+            mine = {p.release for p in release.phases if isinstance(p, Publish)}
+            same = sorted(taken & mine)
             if active(run) and (other == name or same):
                 raise GitOpsError(
                     RUNNING,
@@ -650,32 +965,44 @@ class ReleaseRuns:
 
     def _close(self, name: str, run: dict[str, Any], by: str) -> None:
         """A newer run takes the place of ``run``."""
-        self._drop_report(run)
+        self._drop_wanted(run)
+        self._revoke(run)
         if run.get("state") != "done":
             run["superseded_by"] = by
         run.pop("publishes", None)
         past = self.state.setdefault(HISTORY_KEY, {})
         past[name] = [run, *self._past(name)][:MAX_RUNS]
 
-    def _again(self, run: Mapping[str, Any]) -> tuple[dict[str, Any], str, list[Any]]:
+    def _again(
+        self, run: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], str, list[Any], frozenset[int]]:
         """The plan ``run`` would go on with: its finished phases as they
-        were approved, the others as they are now.
+        were approved, the others as they are now; and the finished ones
+        (0.135.0: a finished step that is declared otherwise now is not).
 
         :raises GitOpsError: it cannot go on; start a new run."""
         name = str(run["release"])
         release = self._declared(name)
         planned = run["plan"]["phases"]
-        if [item.release for item in release.phases] != [
-            item.get("release") for item in planned
-        ]:
+        if [_key(item) for item in release.phases] != [_key(p) for p in planned]:
             raise GitOpsError(
                 NOT_RESUMABLE, f"Release {name} declares other phases now"
             )
         kept = {}
-        for phase, entry, publish in zip(
-            run["phases"], planned, run["publishes"], strict=True
+        for phase, entry, publish, declared in zip(
+            run["phases"], planned, run["publishes"], release.phases, strict=True
         ):
             if phase.get("state") != "done":
+                continue
+            if isinstance(declared, Step):
+                try:
+                    now, _ = self._entry(
+                        declared, entry["index"], str(run["candidate"]), run, entry
+                    )
+                except (_Stop, _Later):
+                    now = None  # the plan below says why
+                if now == entry:
+                    kept[entry["index"]] = (entry, None)
                 continue
             record = self.nix.records().get(entry["release"]) or {}
             if record.get("published_commit") != entry["commit"]:
@@ -685,7 +1012,10 @@ class ReleaseRuns:
                 )
             kept[entry["index"]] = (entry, publish)
         try:
-            return self._plan(release, str(run["candidate"]), kept)
+            plan, found, publishes = self._plan(
+                release, str(run["candidate"]), kept, run
+            )
+            return plan, found, publishes, frozenset(kept)
         except _Later:
             raise GitOpsError(NOT_READY, "a source could not be read") from None
         except _Stop as error:
@@ -701,13 +1031,14 @@ class ReleaseRuns:
         if active(run):
             raise GitOpsError(RUNNING, f"run {run['id']} of {name} is still going")
         mine = {item["release"] for item in run["phases"] if item["state"] != "done"}
+        mine.discard(None)
         for other, item in self.runs().items():
             if other != name and active(item):
                 if mine & {phase.get("release") for phase in item["phases"]}:
                     raise GitOpsError(
                         RUNNING, f"run {item['id']} of {other} publishes the same host"
                     )
-        plan, found, publishes = self._again(run)
+        plan, found, publishes, kept = self._again(run)
         approved = body.get("approve")
         if approved is not None and approved != found:
             raise GitOpsError(PLAN_CHANGED, f"the plan of {name} changed again")
@@ -717,8 +1048,7 @@ class ReleaseRuns:
                 f"what is left of run {run['id']} changed since it was approved: "
                 f"review it with piceli gitops release status {name}",
             )
-        left = [item["index"] for item in plan["phases"]
-                if run["phases"][item["index"] - 1]["state"] != "done"]  # fmt: skip
+        left = [p["index"] for p in plan["phases"] if p["index"] not in kept]
         self._check([publishes[index - 1] for index in left])
         if found != run["hash"]:
             run["approval"] = _approval(body, found, _iso(self.clock()))
@@ -779,6 +1109,7 @@ class ReleaseRuns:
             phase = next((p for p in run["phases"] if p["state"] != "done"), None)
             if phase is None:
                 self._set(run, "done")
+                self._revoke(run)
                 record = self._candidates().get(run["candidate"])
                 if isinstance(record, dict):  # what runs on hosts stays
                     record["released"] = True
@@ -790,6 +1121,10 @@ class ReleaseRuns:
                 self._phase(run, phase)
             except _Stop as error:
                 self._end(run, phase, "stopped", error.code, str(error))
+                return
+            except _Later:  # a step that names another source than approved
+                self._end(run, phase, "stopped", PLAN_CHANGED,
+                          f"{_title(phase)}: not the approved plan any more")  # fmt: skip
                 return
             except Exception as error:  # a run never goes on past a fault
                 self._end(run, phase, "stopped", "gitops-step-failed",
@@ -803,38 +1138,62 @@ class ReleaseRuns:
         assert self.view is not None
         now = self.clock()
         spent = min(max(0.0, now - float(phase.get("seen") or now)), self.view.gap)
-        waits = phase["state"] == "waiting-signature"
-        clock = "signature_seconds" if waits else "counted_seconds"
+        clock = {
+            "waiting-signature": "signature_seconds",
+            "going-back": "back_seconds",
+        }.get(phase["state"], "counted_seconds")
+        work = phase.get("work")
+        if clock == "counted_seconds" and isinstance(work, Mapping):
+            clock = (
+                "work_seconds" if work.get("state") == "running" else "queue_seconds"
+            )
         phase[clock] = round(float(phase.get(clock) or 0) + spent, 3)
         phase["seen"] = now
 
     def _end(
         self, run: dict[str, Any], phase: dict[str, Any], state: str, reason: str,
-        detail: str,
+        detail: str, *, then: str | None = None,
     ) -> None:  # fmt: skip
-        """The phase, and with it the run, ``failed`` or ``stopped``."""
+        """The phase, and with it the run, ``failed`` or ``stopped`` (0.135.0:
+        or ``rollback-failed``). ``then``: the next command (``resume``)."""
         name = run["release"]
-        self._drop_report(run)
-        record = self.nix.records().get(phase["release"]) or {}
-        if (record.get("approval") or {}).get("run") == run["id"]:
-            # The run's approval ends with it: ``piceli gitops sync`` of the
-            # same plan asks a person. A resume compares the plan again.
-            record.pop("approved_digest", None)
+        self._drop_wanted(run)
+        self._revoke(run)
         phase.update(state=state, reason=reason, detail=detail[:TEXT_CHARS])
         _finished(phase, self.clock())
+        stopped = state == "stopped"
         self._set(
-            run, "failed" if state == "failed" else "waiting",
-            waiting_for=None if state == "failed" else "approval",
+            run, "waiting" if stopped else "failed",
+            waiting_for="approval" if stopped else None,
             reason=reason, detail=detail[:TEXT_CHARS],
-            next=f"piceli gitops release resume {name}",
+            next=then or f"piceli gitops release resume {name}",
         )  # fmt: skip
-        self.log(f"release {name}: {phase['release']} {state} ({reason}): {detail}")
+        self.log(f"release {name}: {_title(phase)} {state} ({reason}): {detail}")
+
+    def _revoke(self, run: Mapping[str, Any]) -> None:
+        """The run's approval ends with it, whichever way: ``piceli gitops
+        sync`` of the same plan asks a person. A resume compares the plan
+        again."""
+        for phase in run.get("phases") or ():
+            record = self.nix.records().get(str(phase.get("release"))) or {}
+            if (record.get("approval") or {}).get("run") == run.get("id"):
+                record.pop("approved_digest", None)
 
     def _phase(self, run: dict[str, Any], phase: dict[str, Any]) -> None:
-        if phase.get("kind") != "publish":
+        if phase.get("kind") == STEP:
+            self._step(run, phase)
+            return
+        if phase.get("kind") not in (PUBLISH, CHECKED):
             raise _Stop(
                 PLAN_CHANGED, f"phase {phase.get('index')} is of a kind unknown here"
             )
+        if phase["state"] in ("checking", "going-back"):
+            self._replaced(phase)
+            if phase["state"] == "checking":
+                self._checking(run, phase)
+            else:
+                self._going_back(run, phase)
+            return
         if phase["state"] == "pending":
             phase["started_at"] = phase.get("started_at") or _iso(self.clock())
             try:
@@ -866,6 +1225,326 @@ class ReleaseRuns:
                 + (f" ({said})" if said else ""),
             )  # fmt: skip
 
+    # ------------------------------------------------------------ steps, checks
+    def _approved(self, run: Mapping[str, Any], phase: Mapping[str, Any]) -> Any:
+        """The declared phase, once it and the run's plan are still what was
+        approved; besides a step's own entry, which its caller compares.
+
+        :raises _Stop: they are not."""
+        from piceli.infra.nix_releases import digest
+
+        planned = run["plan"]["phases"]
+        # The hash is what was approved: whatever the state file says
+        # besides, what it does not cover is not asked for.
+        if (
+            digest(run["plan"]) != run["hash"]
+            or run["hash"] != run["approval"]["hash"]
+            or _key(planned[phase["index"] - 1]) != _key(phase)
+        ):
+            raise _Stop(PLAN_CHANGED, "the run's plan is not the approved one")
+        try:
+            declared = self._declared(run["release"])
+        except GitOpsError as error:
+            raise _Stop(error.code, str(error)) from None
+        if [_key(item) for item in declared.phases] != [_key(p) for p in planned]:
+            raise _Stop(PLAN_CHANGED, f"Release {run['release']} declares other phases")
+        return declared.phases[phase["index"] - 1]
+
+    def _checked(self, run: Mapping[str, Any], phase: Mapping[str, Any]) -> None:
+        """A host's check, and what follows it, are still the approved ones.
+        Its tag may have moved on: the host is published already.
+
+        :raises _Stop: they are not."""
+        declared = self._approved(run, phase)
+        entry = run["plan"]["phases"][phase["index"] - 1]
+        if declared.check is None:
+            raise _Stop(PLAN_CHANGED, f"{_title(phase)} is declared without its check")
+        found = {
+            **{key: value for key, value in entry.items() if key != "second_key"},
+            **declared.to_dict(),
+            **self._check_entry(
+                declared, str(run["candidate"]), entry["store_path"], entry
+            ),
+        }
+        if found != entry:
+            raise _Stop(PLAN_CHANGED, _differs(_title(phase), entry, found))
+
+    def _step(self, run: dict[str, Any], phase: dict[str, Any]) -> None:
+        """One poll of a step between two hosts."""
+        entry = run["plan"]["phases"][phase["index"] - 1]
+        if phase["state"] == "pending":
+            phase["started_at"] = phase.get("started_at") or _iso(self.clock())
+            found, _ = self._entry(
+                self._approved(run, phase), phase["index"], run["candidate"], run, entry
+            )
+            if found != entry:
+                raise _Stop(PLAN_CHANGED, _differs(_title(phase), entry, found))
+            self._ask_step(run, phase, entry)
+            phase["state"] = "waiting-build"
+            return
+        work = self._work(run, phase, entry)
+        if work["state"] == "failed":
+            self._tell(run, phase, entry, "failed")
+            self._end(
+                run, phase, "failed", STEP_FAILED,
+                f"{_title(phase)} failed on {entry['builder']}: {work.get('detail')}",
+            )  # fmt: skip
+        elif work["state"] == "done":
+            phase["state"] = "done"
+            _finished(phase, self.clock())
+            if work.get("commit") and work.get("parent"):
+                run.setdefault("pushed", {})[work["commit"]] = work["parent"]
+            self._tell(run, phase, entry, "done")
+            self.log(f"release {run['release']}: {_title(phase)} done")
+        else:
+            phase["state"] = (
+                "running" if work["state"] == "running" else "waiting-build"
+            )
+
+    def _checking(self, run: dict[str, Any], phase: dict[str, Any]) -> None:
+        """One poll of a host's check."""
+        entry = run["plan"]["phases"][phase["index"] - 1]
+        check = entry["check"]
+        if phase.get("work") is None:
+            self._checked(run, phase)
+            self._ask_step(run, phase, check)
+            return
+        work = self._work(run, phase, check)
+        what = f"check {check['name']} of {phase['release']}"
+        if work["state"] == "done":
+            phase["state"], phase["reason"] = "done", None
+            _finished(phase, self.clock())
+            self._tell(run, phase, check, "done")
+            self.log(f"release {run['release']}: {what} passed")
+            return
+        if work["state"] != "failed":
+            return
+        self._tell(run, phase, check, "failed")
+        said = f"on {check['builder']}: {work.get('detail')}"
+        if not work.get("ran"):
+            # It says nothing about the host: nothing is undone for it.
+            self._end(
+                run, phase, "failed", STEP_FAILED,
+                f"{what} could not run {said}; {phase['host']} keeps the release",
+            )  # fmt: skip
+            return
+        if phase["on_failed_check"] != "rollback":
+            self._end(
+                run, phase, "failed", CHECK_FAILED,
+                f"{what} failed {said}; {phase['host']} keeps the release",
+            )  # fmt: skip
+            return
+        self._checked(run, phase)
+        back = entry["back"]
+        if not back["possible"]:
+            self._end(
+                run, phase, "stopped", NO_WAY_BACK,
+                f"{phase['host']} keeps the release that failed {check['name']}: "
+                f"{_no_way(back)}; {what} failed {said}",
+                then=self._host_command(run, phase, "rollback")
+                if back["store_path"] else None,
+            )  # fmt: skip
+            return
+        phase["state"] = "going-back"
+        phase["went_back"] = {"state": "running", "to": dict(back), "reason": None,
+                              "started_at": _iso(self.clock())}  # fmt: skip
+        self._revoke(run)  # no sync puts the release there again meanwhile
+        phase.pop("next_read", None)
+        self.log(f"release {run['release']}: {what} failed; going back to {_ref(back)}")
+
+    def _ask_step(
+        self, run: Mapping[str, Any], phase: dict[str, Any], entry: Mapping[str, Any]
+    ) -> None:
+        """Ask the step's build host to run ``entry`` (a step's, a check's)."""
+        from piceli.gitops.candidate_steps import KIND, declared, wanted_step
+        from piceli.infra.nix_releases import digest
+        from piceli.infra.remote_builds import build_id
+
+        step, now = Step.from_dict(entry), self.clock()
+        name = f"{run['release']}/{step.name}"
+        wanted = wanted_step(
+            run["candidate"], self._candidates().get(run["candidate"]) or {}, step,
+            head=entry["commit"], url=entry["url"], now=now,
+            attempt=int(run["resumed"]) + 1, source=entry["source"],
+            environment=self._declared(run["release"]).candidate,
+            branch=entry["branch"], source_records=entry["source_records"],
+        )  # fmt: skip
+        own = declared(
+            step,
+            entry["source"],
+            entry["branch"],
+            entry["url"],
+            entry["source_records"],
+        )
+        wanted |= {
+            "id": build_id(KIND, {"run": run["id"], "resumed": run["resumed"],
+                                  "phase": phase["index"], "step": name}),
+            "step": name,
+            "run": run["release"],
+            "declared": digest(own),
+            "owner": f"release:{run['release']}",
+        }  # fmt: skip
+        self._wanted()[wanted["id"]] = wanted
+        phase["work"] = {"state": "waiting", "build": wanted["id"],
+                         "asked_at": _iso(now)}  # fmt: skip
+        self.log(f"release {run['release']}: step {step.name} asked of {step.builder}")
+
+    def _work(
+        self, run: Mapping[str, Any], phase: dict[str, Any], entry: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """What the asked step did so far: ``waiting``, ``running``, ``done``
+        or ``failed``. It is offered once: a build host that took it and does
+        not say how it ended leaves its outcome unknown.
+
+        :raises _Stop: it is unknown."""
+        from piceli.gitops.candidate_steps import apply_failure
+        from piceli.infra.remote_builds import live_claim
+
+        work: dict[str, Any] = phase["work"]
+        if work["state"] in ("done", "failed"):
+            return work
+        now, what = self.clock(), f"{entry['builder']} took step {entry['name']}"
+        unknown = (
+            f"{what} and did not say how it ended: it may have done its work. "
+            "Look at what it did; resume runs it again"
+        )
+        wanted = self._wanted().get(work["build"])
+        if wanted is None:
+            raise _Stop(STEP_UNKNOWN, unknown)
+        wanted["asked_epoch"] = now
+        if wanted.get("failed"):
+            del self._wanted()[work["build"]]
+            work |= apply_failure({}, wanted, wanted["failed"], now=now)
+            return work
+        claimed = live_claim(wanted, now)
+        if claimed:
+            work.pop("lost", None)
+            work.update(
+                state="running", host=claimed.get("host"), started_at=claimed.get("at")
+            )
+            limit = Step.from_dict(entry).timeout_seconds + ANSWER_GRACE_SECONDS
+            if float(phase.get("work_seconds") or 0) > limit:
+                raise _Stop(STEP_UNKNOWN, unknown)
+        elif wanted.get("claimed"):
+            # Silent: the controller may have been the one that was away, so
+            # the host gets a moment to report.
+            if now - work.setdefault("lost", now) >= LOST_SECONDS:
+                raise _Stop(STEP_UNKNOWN, unknown)
+        elif float(phase.get("queue_seconds") or 0) >= QUEUE_SECONDS:
+            work |= {"state": "failed", "detail": (
+                f"no build host took it in {QUEUE_SECONDS // 60}m: {entry['builder']} "
+                "must run piceli builder serve with this same Release"
+            )}  # fmt: skip
+            self._wanted().pop(work["build"], None)
+        return work
+
+    def stepped(self, body: Mapping[str, Any]) -> bool:
+        """A build host's ``candidate-step-done`` (0.135.0); ``False``: it is
+        no step of a release run.
+
+        :raises GitOpsError: ``gitops-request-invalid``."""
+        from piceli.gitops.candidate_steps import KIND, apply_answer
+
+        entry = self._wanted().get(str(body.get("id")))
+        if (
+            not isinstance(entry, dict)
+            or entry.get("kind") != KIND
+            or not entry.get("run")
+        ):
+            return False
+        found = apply_answer({}, entry, body, now=self.clock())  # raises first
+        del self._wanted()[entry["id"]]
+        run = self.runs().get(str(entry["run"])) or {}
+        for phase in run.get("phases") or ():
+            work = phase.get("work") or {}
+            if work.get("build") == entry["id"] and active(run):
+                parent = body.get("parent")
+                work.pop("lost", None)
+                work |= {
+                    **found,
+                    "finished_at": found["at"],
+                    "ran": body.get("ran") is True,
+                    "parent": parent if _COMMIT.fullmatch(str(parent)) else None,
+                }
+        return True
+
+    def _tell(
+        self, run: Mapping[str, Any], phase: Mapping[str, Any],
+        entry: Mapping[str, Any] | None, state: str,
+    ) -> None:  # fmt: skip
+        """Send how a step, a check or (``entry`` ``None``) going back ended
+        to the telemetry, as a publish sends its own end."""
+        hook = getattr(getattr(self.nix, "telemetry", None), "release_step", None)
+        if not callable(hook):
+            return
+        did = phase["work"] if entry is not None else phase["went_back"]
+        part = "rollback" if entry is None else (
+            "step" if phase.get("kind") == STEP else "check"
+        )  # fmt: skip
+        hook({
+            "id": f"{run['id']}/{run['resumed']}/{phase['index']}/{part}",
+            "release": run["release"],
+            "run": run["id"],
+            "part": part,
+            "name": phase["host"] if entry is None else entry["name"],
+            "commit": phase.get("commit"),
+            "host": did.get("host"),
+            "state": state,
+            "reason": did.get("reason"),
+            "requested_at": did.get("asked_at") or did.get("started_at"),
+            "started_at": did.get("started_at"),
+            "finished_at": _iso(self.clock()),
+        })  # fmt: skip
+
+    # ------------------------------------------------------------ going back
+    def _going_back(self, run: dict[str, Any], phase: dict[str, Any]) -> None:
+        """One poll while the build host takes the host back."""
+        if float(phase.get("back_seconds") or 0) >= BACK_SECONDS:
+            said = (phase.get("report") or {}).get("message") or "no answer"
+            self._not_back(
+                run, phase, TIMED_OUT, f"after {BACK_SECONDS // 60}m: {said}"
+            )
+            return
+        self._host(run, phase)
+
+    def _not_back(
+        self, run: dict[str, Any], phase: dict[str, Any], reason: str, said: str
+    ) -> None:
+        phase["went_back"].update(
+            state="failed", reason=reason, detail=said[:TEXT_CHARS],
+            finished_at=_iso(self.clock()),
+        )  # fmt: skip
+        self._tell(run, phase, None, "failed")
+        self._end(
+            run, phase, "rollback-failed", BACK_FAILED,
+            f"{phase['host']} failed its check {phase['check']['name']} and is NOT "
+            f"known to be back on {_ref(phase['back'])}: {said}",
+            then=self._host_command(run, phase, "status"),
+        )  # fmt: skip
+
+    def _went_back(self, run: dict[str, Any], phase: dict[str, Any]) -> None:
+        phase["went_back"].update(state="done", finished_at=_iso(self.clock()))
+        self._tell(run, phase, None, "done")
+        check = phase["check"]
+        self._end(
+            run, phase, "failed", CHECK_FAILED,
+            f"{phase['host']} is back on {_ref(phase['back'])} and held there until "
+            f"{self._host_command(run, phase, 'unpin')}: check {check['name']} failed "
+            f"on {check['builder']}: {(phase.get('work') or {}).get('detail')}",
+        )  # fmt: skip
+
+    def _replaced(self, phase: Mapping[str, Any]) -> None:
+        """:raises _Stop: another publish of the host went past its approval,
+        so the host may no longer run this one. A newer tag that only waits for
+        its approval changes nothing."""
+        record = self.nix.records().get(phase["release"]) or {}
+        if record.get("plan_digest") != phase["publish_digest"] and record.get(
+            "state"
+        ) in ("waiting-build", "publishing", "published"):
+            raise _Stop(
+                SUPERSEDED, f"another plan of {phase['release']} took its place"
+            )
+
     # ------------------------------------------------------------ publish
     def _begin(self, run: dict[str, Any], phase: dict[str, Any]) -> None:
         """Ask for the phase's publish, or take the one that is there."""
@@ -875,8 +1554,7 @@ class ReleaseRuns:
         assert self.view is not None
         entry = run["plan"]["phases"][phase["index"] - 1]
         approved = run["publishes"][phase["index"] - 1]
-        # The hash is what was approved: whatever the state file says
-        # besides, a publish it does not cover is not asked for.
+        # As :meth:`_approved`, before a publish that is there is taken.
         if (
             digest(run["plan"]) != run["hash"]
             or run["hash"] != run["approval"]["hash"]
@@ -896,17 +1574,9 @@ class ReleaseRuns:
                 )
             phase["state"] = "publishing"  # approved by hand meanwhile
             return
-        try:
-            declared = self._declared(run["release"])
-        except GitOpsError as error:
-            raise _Stop(error.code, str(error)) from None
-        if [item.release for item in declared.phases] != [
-            item["release"] for item in run["plan"]["phases"]
-        ]:
-            raise _Stop(PLAN_CHANGED, f"Release {run['release']} declares other phases")
         # The candidate, the ref the host follows and the declaration again.
         found, _ = self._entry(
-            declared.phases[phase["index"] - 1], phase["index"], run["candidate"]
+            self._approved(run, phase), phase["index"], run["candidate"], run, entry
         )
         if found != entry:
             raise _Stop(PLAN_CHANGED, _differs(phase["release"], entry, found))
@@ -990,7 +1660,8 @@ class ReleaseRuns:
 
     # ------------------------------------------------------------ the host
     def _host(self, run: dict[str, Any], phase: dict[str, Any]) -> None:
-        """Ask the build host to read the host's report; keep asking."""
+        """Ask the build host to read the host's report (0.135.0: or to take
+        the host back, while it goes back); keep asking."""
         from piceli.infra.nix_releases import digest
         from piceli.infra.remote_builds import build_id
 
@@ -1016,26 +1687,34 @@ class ReleaseRuns:
             "schema", "release", "attribute", "name", "commit", "tag", "branch",
             "source", "builder", "cache", "manifest", "pointers", "pinned",
         ) if key in publish}  # fmt: skip
-        plan["await"] = {
-            "host": phase["host"],
-            "store_path": phase["store_path"],
-            "published_at": phase["published_at"],
-            "timeout": AWAIT_SECONDS,
-        }
+        kind = BACK_KIND if phase["state"] == "going-back" else AWAIT_KIND
+        if kind == BACK_KIND:
+            plan["back"] = {
+                "host": phase["host"],
+                "store_path": phase["store_path"],
+                "to": phase["back"]["store_path"],
+            }
+        else:
+            plan["await"] = {
+                "host": phase["host"],
+                "store_path": phase["store_path"],
+                "published_at": phase["published_at"],
+                "timeout": AWAIT_SECONDS,
+            }
         phase["reads"] = int(phase.get("reads") or 0) + 1
         found = build_id(
-            AWAIT_KIND,
+            kind,
             {"run": run["id"], "resumed": run["resumed"], "phase": phase["index"],
              "read": phase["reads"], "digest": digest(plan)},
         )  # fmt: skip
         phase["await"] = found
         wanted[found] = {
             "id": found,
-            "kind": AWAIT_KIND,
+            "kind": kind,
             "release": phase["release"],
             "run": run["release"],
             "builder": target.builder,
-            "label": f"await-{phase['commit'][:12]}-{phase['release']}",
+            "label": f"{kind.removeprefix('nix-')}-{phase['commit'][:12]}-{phase['release']}",
             "plan": plan,
             "digest": digest(plan),
             "commits": {target.source.key: phase["commit"]},
@@ -1048,9 +1727,12 @@ class ReleaseRuns:
             "owner": f"release:{run['release']}",
         }
 
-    def _drop_report(self, run: Mapping[str, Any]) -> None:
+    def _drop_wanted(self, run: Mapping[str, Any]) -> None:
+        """What the run asked of build hosts goes with it."""
         for phase in run.get("phases") or ():
             self._wanted().pop(str(phase.get("await")), None)
+            work = phase.get("work") or {}
+            self._wanted().pop(str(work.get("build")), None)
 
     def reported(self, body: Mapping[str, Any]) -> None:
         """A build host's ``nix-awaited`` answer, only from the holder of
@@ -1058,7 +1740,10 @@ class ReleaseRuns:
 
         :raises GitOpsError: ``gitops-request-invalid``."""
         entry = self._wanted().get(str(body.get("id")))
-        if not isinstance(entry, dict) or entry.get("kind") != AWAIT_KIND:
+        if not isinstance(entry, dict) or entry.get("kind") not in (
+            AWAIT_KIND,
+            BACK_KIND,
+        ):
             raise GitOpsError("gitops-request-invalid", "no such wanted report")
         host = str(body.get("host") or "")
         if (entry.get("claimed") or {}).get("host") != host:
@@ -1094,18 +1779,38 @@ class ReleaseRuns:
             ][:32],
         }
         name = run["release"]
+        if entry["kind"] == BACK_KIND:
+            phase["went_back"]["host"] = host[:64]
+            if outcome == "passed" and (
+                body.get("store_path") == phase["back"]["store_path"]
+            ):
+                self._went_back(run, phase)
+            elif outcome == "failed":
+                said = str((phase["report"] or {}).get("message") or reason)
+                self._not_back(run, phase, reason or "host-rollback-failed", said)
+            else:
+                phase["next_read"] = now + AWAIT_PAUSE
+            return
         if outcome == "passed" and body.get("store_path") != phase["store_path"]:
             phase["next_read"] = now + AWAIT_PAUSE  # it runs another system
         elif outcome == "passed":
-            phase["state"] = "done"
-            phase["reason"] = None
-            _finished(phase, now)
+            if phase.get("kind") == CHECKED:  # 0.135.0: not done yet
+                phase["state"] = "checking"
+            else:
+                phase["state"] = "done"
+                phase["reason"] = None
+                _finished(phase, now)
             self._set(run, "running")
             self.log(f"release {name}: {phase['host']} runs {phase['commit'][:12]}")
         elif outcome == "failed":
             self._end(
                 run, phase, "failed", reason or "host-deploy-failed",
-                f"{phase['host']} did not deploy {phase['commit'][:12]}",
+                f"{phase['host']} did not deploy {phase['commit'][:12]}"
+                + (
+                    "; it is held where it is until "
+                    + self._host_command(run, phase, "unpin")
+                    if reason == "host-pinned" else ""
+                ),
             )  # fmt: skip
         elif outcome == "unsigned":
             phase["next_read"] = now + AWAIT_PAUSE
@@ -1130,12 +1835,19 @@ class ReleaseRuns:
 
     @staticmethod
     def _countersign(run: Mapping[str, Any], phase: Mapping[str, Any]) -> str:
+        ref = [phase["tag"]] if phase.get("tag") else []
+        return ReleaseRuns._host_command(run, phase, "countersign", *ref)
+
+    @staticmethod
+    def _host_command(
+        run: Mapping[str, Any], phase: Mapping[str, Any], action: str, *words: str
+    ) -> str:
+        """``piceli host ACTION`` of the phase's host, for a person to run."""
         import shlex
 
         module = run.get("module") or "MODULE"
-        ref = [phase["tag"]] if phase.get("tag") else []
         return shlex.join(
-            ["piceli", "host", "countersign", phase["host"], *ref, "--infra", module]
+            ["piceli", "host", action, phase["host"], *words, "--infra", module]
         )
 
     # ------------------------------------------------------------ documents
@@ -1143,7 +1855,7 @@ class ReleaseRuns:
         """What ``resume`` needs: the hash of what is left, and whether it
         is another one than the approved."""
         try:
-            plan, found, _ = self._again(run)
+            plan, found, _, _ = self._again(run)
         except GitOpsError as error:
             return {"possible": False, "reason": error.code, "detail": str(error),
                     "hash": None, "approval_required": None, "plan": None}  # fmt: skip
@@ -1174,7 +1886,7 @@ class ReleaseRuns:
             release = declared.get(name)
             found[name] = {
                 "candidate": release.candidate if release else None,
-                "phases": [item.release for item in release.phases] if release else [],
+                "phases": [_key(item) for item in release.phases] if release else [],
                 "plans": self.offers.get(name, []),
                 "run": view,
                 "requested": waiting.get(name),
@@ -1208,7 +1920,9 @@ def _approval(body: Mapping[str, Any], found: str, at: str) -> dict[str, Any]:
 def _fresh(item: Mapping[str, Any]) -> dict[str, Any]:
     return {**item, "state": "pending", "reason": None, "detail": None,
             "started_at": None, "finished_at": None, "seconds": None,
-            "published_at": None, "counted_seconds": 0.0}  # fmt: skip
+            "published_at": None, "counted_seconds": 0.0,
+            # None for a step: a 0.133.0 controller reads it, then stops there
+            "release": item.get("release")}  # fmt: skip
 
 
 def _finished(phase: dict[str, Any], now: float) -> None:
@@ -1223,20 +1937,85 @@ def _differs(name: str, before: Mapping[str, Any], now: Mapping[str, Any]) -> st
     return f"{name}: not the approved plan any more (another {', '.join(fields)})"
 
 
+def _title(phase: Mapping[str, Any]) -> str:
+    """A phase in a sentence: its release, or ``step NAME``."""
+    if phase.get("kind") == STEP:
+        return f"step {phase.get('name')}"
+    return str(phase.get("release"))
+
+
+def _ref(item: Mapping[str, Any]) -> str:
+    """``web-v1.0.0@abc123456789`` of a system to go back to."""
+    return f"{item.get('tag') or ''}@{str(item.get('commit'))[:12]}"
+
+
+def _no_way(back: Mapping[str, Any]) -> str:
+    """Why a run cannot take the host back."""
+    if back.get("reason") == "second-signature":
+        return "it demands a second signature, so a person takes it back"
+    return "the controller published no earlier system for it"
+
+
+def describe_step(entry: Mapping[str, Any]) -> list[str]:
+    """What a step or a check of a plan runs, for ``gitops release plan``."""
+    import shlex
+
+    records = entry.get("records") or ()
+    lines = [
+        f"{entry['name']} on {entry['builder']}: {shlex.join(entry['command'])}",
+        f"at {entry['source']}@{entry['commit'][:12]} (at most {entry['timeout']})",
+    ]
+    if entry.get("secrets"):
+        lines.append(f"with the secrets {', '.join(entry['secrets'])}")
+    if records:
+        lines.append(f"pushes {', '.join(records)} to {entry['branch']}")
+    return lines
+
+
+def describe_back(phase: Mapping[str, Any]) -> str:
+    """What follows a failed check, for ``gitops release plan``."""
+    if phase.get("on_failed_check") != "rollback":
+        return f"if it fails: stop; {phase['host']} keeps the release"
+    back = phase["back"]
+    if not back["possible"]:
+        return f"if it fails: stop for a person; no way back: {_no_way(back)}"
+    return f"if it fails: back to {_ref(back)} (system {back['store_path']})"
+
+
 #: A phase's fields that only the controller uses.
 _INTERNAL = ("await", "seen", "next_read", "reads", "again", "counted_seconds",
-             "signature_seconds")  # fmt: skip
+             "signature_seconds", "back_seconds", "work_seconds",
+             "queue_seconds")  # fmt: skip
 
 
 def entry(run: Mapping[str, Any]) -> dict[str, Any]:
     """A run as the status and the history show it."""
-    hidden = ("plan", "publishes", "requests", "module")
+    hidden = ("plan", "publishes", "requests", "module", "pushed")
     body = {key: value for key, value in run.items() if key not in hidden}
     phases = [
         {key: value for key, value in phase.items() if key not in _INTERNAL}
         for phase in run.get("phases") or ()
     ]
     return {"kind": "release-run", **body, "phases": phases}
+
+
+def _describe_work(phase: Mapping[str, Any], step: bool) -> list[str]:
+    """What a step or a check did, and how going back went, as text."""
+    work, back = phase.get("work") or {}, phase.get("went_back") or {}
+    lines = []
+    if work and not step:
+        check = phase.get("check") or {}
+        lines.append(
+            f"   check {check.get('name')} on {check.get('builder')}: {work.get('state')}"
+        )
+    if work.get("commit"):
+        lines.append(f"   pushed {str(work['commit'])[:12]} to {phase.get('branch')}")
+    if work.get("state") == "failed":
+        tail = [item for item in str(work.get("log_tail") or "").splitlines() if item]
+        lines += [f"     {item}" for item in tail[-10:]]
+    if back:
+        lines.append(f"   back to {_ref(back.get('to') or {})}: {back.get('state')}")
+    return lines
 
 
 def describe(run: Mapping[str, Any]) -> list[str]:
@@ -1250,7 +2029,12 @@ def describe(run: Mapping[str, Any]) -> list[str]:
         f"{run.get('state')}{waits}{why}"
     ]
     for phase in run.get("phases") or ():
-        what = f"publish {phase.get('release')} {phase.get('tag') or ''}".rstrip()
+        step = phase.get("kind") == STEP
+        what = (
+            f"{_title(phase)} on {phase.get('builder')} {phase.get('source')}"
+            if step
+            else f"publish {phase.get('release')} {phase.get('tag') or ''}".rstrip()
+        )
         line = (
             f"{phase.get('index')}. {what}@{str(phase.get('commit'))[:12]}: "
             f"{phase.get('state')}"
@@ -1263,6 +2047,7 @@ def describe(run: Mapping[str, Any]) -> list[str]:
             said = (phase.get("report") or {}).get("message")
             line += f"; {said}" if said else ""
         lines.append(line)
+        lines += _describe_work(phase, step)
     if run.get("detail"):
         lines.append(str(run["detail"]))
     again = run.get("resume") or {}

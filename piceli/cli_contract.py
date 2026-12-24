@@ -1800,7 +1800,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             exit_codes=(0, 2),
             notes="0.133.0. Read-only. Uses the newest release candidate that is "
             "ready, or --commit. --json prints piceli.gitops-release.v1 "
-            "with plan, hash and approve_command.",
+            "with plan, hash and approve_command. 0.135.0: also each step and "
+            "check with its command, and to which system a host goes back.",
         ),
         "gitops release start": _C(
             "Start a run of a Release: the controller publishes its hosts "
@@ -1813,7 +1814,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             contract="conforms",
             exit_codes=(0, 2, 3),
             notes="0.133.0. --approve HASH is the owner's approval of every "
-            "publish of the run: use only the hash the owner approved. "
+            "publish of the run (0.135.0: and of every step, check and going "
+            "back in it): use only the hash the owner approved. "
             "Without it the plan and the command are printed (exit 3). "
             "Writes a request to the ConfigMap piceli-gitops-requests; "
             "prints the run's id and the wait command. The run needs no "
@@ -1854,7 +1856,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             notes="0.133.0. Needs no approval when what is left is what was "
             "approved; otherwise prints the new plan and hash (exit 3), and "
             "--approve HASH is the owner's approval of it. Writes a request "
-            "to the ConfigMap piceli-gitops-requests.",
+            "to the ConfigMap piceli-gitops-requests. 0.135.0: runs again a "
+            "step that failed or whose outcome is unknown.",
         ),
         "gitops candidate list": _C(
             "List the release candidates the GitOps controller holds, newest "

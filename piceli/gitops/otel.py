@@ -1013,6 +1013,59 @@ class ControllerTelemetry:
             if state == "published":  # 0.38.0: the release marker
                 self._nix_marker(name, attempt, event, run)
 
+    def release_step(self, event: Mapping[str, Any]) -> None:
+        """A step, a check or the going back of a release run ended (0.135.0):
+        one trace (``STEP shop client``, ``CHECK shop pages``, ``ROLLBACK shop
+        web-1``) with a span for the queue and one for the work, and an event
+        ``piceli.release.step.finished``."""
+        if not self.enabled:
+            return
+        with self._guard("release step"):
+            attempt = str(event.get("id") or "step")
+            release, name = str(event.get("release")), str(event.get("name"))
+            part, state = str(event.get("part") or "step"), str(event.get("state"))
+            end = _iso_ns(event.get("finished_at")) or self._now()
+            start = _iso_ns(event.get("requested_at")) or end
+            began = _iso_ns(event.get("started_at"))
+            run = {
+                "trace_id": f"{trace_id_of(self.cluster, 'release', attempt):032x}",
+                "record": "release-step",
+                "run": attempt,
+            }
+            attributes = {
+                "piceli.release.name": _text(release, 63),
+                "piceli.release.run": _text(event.get("run"), 80),
+                "piceli.release.step": _text(name, 63),
+                "piceli.release.step.part": _text(part, 16),
+                "piceli.release.step.state": _text(state, 16),
+                "vcs.ref.head.revision": _text(event.get("commit"), 64),
+                "piceli.nix.build_host": _text(event.get("host"), 64),
+                "error.type": _text(event.get("reason"), 64)
+                if state != "done"
+                else None,
+                "k8s.cluster.name": self.cluster,
+            }
+            self._span(
+                run, "root", f"{part.upper()} {release} {name}", start,
+                max(start, end), attributes, ok=state == "done", root=True,
+                parent=None, message=_text(event.get("reason"), 64),
+            )  # fmt: skip
+            if began is not None:
+                began = min(max(start, began), max(start, end))
+                for stage, first, last in (
+                    ("queue", start, began), (part, began, max(began, end)),
+                ):  # fmt: skip
+                    self._span(run, stage, stage, first, last, {}, ok=None)
+            self._event(
+                "piceli.release.step.finished",
+                f"{self.cluster}:release/{attempt}:finished",
+                end,
+                body=f"release {release}: {part} {name}: {state}",
+                attributes=attributes,
+                context=self._span_context(run, "root"),
+                error=state != "done",
+            )
+
     def _nix_marker(
         self,
         name: str,

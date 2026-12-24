@@ -27,6 +27,10 @@ record paths), never what the controller's entry says. It:
    (the one commit cherry-picked onto it); refused again, the step fails
    (``candidate-step-push-rejected``).
 
+0.135.0: a release run's steps and checks (:mod:`piceli.gitops.release_runs`)
+run the same way, as this host's own ``Release`` declares them. A step
+without ``records`` commits and pushes nothing.
+
 Importing this module is side-effect free.
 """
 
@@ -108,15 +112,23 @@ class HostStep:
 
 def host_steps(cluster: Any, values: Sequence[Any]) -> dict[str, HostStep]:
     """``{name: HostStep}`` of the steps the loaded cluster's
-    ``Controller(candidate=Candidate(steps=...))`` declares; ``values``: the
+    ``Controller(candidate=Candidate(steps=...))`` declares and (0.135.0)
+    those of the ``Release`` s among ``values``; ``values``: the
     values of the modules ``builder serve`` loaded (their ``Source`` s,
     ``NixRelease`` s and compositions), to find each step's source."""
     from piceli.gitops.candidate_steps import step_branch, step_source
+    from piceli.gitops.release_runs import Release, steps_of
     from piceli.infra import Source
     from piceli.infra.nix_releases import NixRelease
 
     candidate = getattr(getattr(cluster, "controller", None), "candidate", None)
-    steps = tuple(getattr(candidate, "steps", ()) or ())
+    steps = {step.name: step for step in getattr(candidate, "steps", ()) or ()}
+    if candidate is not None:  # 0.135.0: a Release's own, "<Release>/<step>"
+        for value in values:
+            if isinstance(value, Release) and value.candidate == getattr(
+                candidate, "environment", None
+            ):
+                steps |= {f"{value.name}/{s.name}": s for s in steps_of(value.phases)}
     if not steps:
         return {}
     sources: dict[str, Any] = {}
@@ -138,10 +150,10 @@ def host_steps(cluster: Any, values: Sequence[Any]) -> dict[str, HostStep]:
     release_sources = [releases[name].source.key for name in names if name in releases]
     branch = str(getattr(candidate, "release_branch", None) or "main")
     found: dict[str, HostStep] = {}
-    for step in steps:
+    for name, step in steps.items():
         key = step_source(step, release_sources)
         source = sources.get(key) if key is not None else None
-        found[step.name] = HostStep(
+        found[name] = HostStep(
             step=step,
             branch=step_branch(step, branch),
             source=key,
@@ -157,6 +169,11 @@ def refusal(entry: Mapping[str, Any], own: HostStep | None, host: str) -> str | 
     host, to the same branch, source and URL: a controller cannot make it
     run another command or push elsewhere."""
     name = str(entry.get("step") or "")
+    if own is None and entry.get("run"):
+        return (
+            f"this host's composition declares no Release with the step {name}; "
+            "it runs no command for it"
+        )
     if own is None:
         return (
             f"this host's composition declares no Candidate(steps=[Step({name!r})]); "
@@ -174,7 +191,22 @@ def refusal(entry: Mapping[str, Any], own: HostStep | None, host: str) -> str | 
     url = (entry.get("urls") or {}).get(str(entry.get("source") or ""))
     if own.url is not None and url != own.url:
         return f"step {name}: the entry names another URL of {own.source}"
+    if entry.get("run") and entry.get("declared") != _own_digest(entry, own, url):
+        return (
+            f"step {name} is declared otherwise in this host's composition than in "
+            "the plan that was approved: serve both from the same commit"
+        )
     return None
+
+
+def _own_digest(entry: Mapping[str, Any], own: HostStep, url: Any) -> str:
+    """What this host would run for a release run's ``entry`` (0.135.0)."""
+    from piceli.gitops.candidate_steps import declared
+    from piceli.infra.nix_releases import digest
+
+    records = own.records if own.url is not None else entry.get("source_records")
+    source = str(own.source or entry.get("source"))
+    return digest(declared(own.step, source, own.branch, str(url), records or ()))
 
 
 # ---------------------------------------------------------------- secrets
@@ -438,6 +470,7 @@ def run_step(
     run: Runner = run_command,
     branch: str | None = None,
     source_records: Sequence[str] = (),
+    named: str | None = None,
 ) -> dict[str, Any]:
     """Run ``step`` for the claimed ``entry`` in ``checkout`` (a Git checkout
     of the entry's head with ``origin`` the source); the fields of the
@@ -458,6 +491,12 @@ def run_step(
         (default: ``step.branch``, else the entry's). The entry must name
         the same one.
     :param source_records: The source's ``Source(records=)`` patterns.
+    :param named: The step's name in the entry (0.135.0: ``<Release>/<step>``
+        of a release run; default: the step's own).
+
+    0.135.0: ``ran`` when the command itself ended or was stopped by its
+    timeout (else it never got to a verdict), and ``parent``, the commit
+    under the pushed one.
     """
     from piceli.tempfiles import temporary_directory
 
@@ -485,7 +524,7 @@ def run_step(
     commit = str(entry.get("candidate") or "")
     head = next(iter(sorted((entry.get("commits") or {}).values())), "")
     wanted_branch = branch or step.branch or entry.get("branch")
-    if entry.get("step") != step.name:
+    if entry.get("step") != (named or step.name):
         return finish(reason=FAILED, message="the entry names another step")
     if not _REV.fullmatch(commit) or not _REV.fullmatch(str(head)):
         return finish(reason=FAILED, message="the entry names no candidate or head")
@@ -508,9 +547,9 @@ def run_step(
     if not url:
         return finish(reason=FAILED, message="the entry names no source URL")
     shell = _Git(checkout, git, values)
-    name = f"step {step.name}"
+    name = f"step {named or step.name}"
     try:
-        target = push_url(url, push_credential)
+        target = push_url(url, push_credential) if step.records else ""
         if _head(shell) != head:
             raise StepRefused(FAILED, f"the checkout is not at {head[:COMMIT_LENGTH]}")
         if changed_paths(
@@ -537,7 +576,7 @@ def run_step(
                     check=False,
                 )
             except subprocess.TimeoutExpired as error:
-                answer["log_tail"] = tail(error.output, values)
+                answer["log_tail"], answer["ran"] = tail(error.output, values), True
                 raise StepRefused(
                     TIMEOUT, f"the command ran longer than {step.timeout}"
                 ) from None
@@ -545,9 +584,11 @@ def run_step(
                 raise StepRefused(
                     FAILED, f"the command could not start ({error.strerror or error})"
                 ) from None
-            answer["log_tail"] = tail(result.stdout, values)
+            answer["log_tail"], answer["ran"] = tail(result.stdout, values), True
             if result.returncode != 0:
                 raise StepRefused(FAILED, f"the command exited {result.returncode}")
+            if not step.records:  # 0.135.0: what it changed is thrown away
+                return finish(outcome="passed", files=[])
             if _head(shell) != head:
                 raise StepRefused(
                     FAILED, "the command made a commit; Piceli commits the records"
@@ -570,10 +611,12 @@ def run_step(
                     UNRECORDED, f"changed path(s) outside the records: {shown}"
                 )
             shell.checked("add", "--all", "--", *files)
-            message = f"candidate {commit[:COMMIT_LENGTH]}: {step.name}"
+            what = "release" if named else "candidate"
+            message = f"{what} {commit[:COMMIT_LENGTH]}: {named or step.name}"
             shell.checked("commit", "--quiet", "--no-verify", "-m", message)
             pushed = _push(shell, target, str(wanted_branch), push_credential, scratch)
             say(f"builder: {name}: pushed {pushed[:COMMIT_LENGTH]} to {wanted_branch}")
+            answer["parent"] = shell.checked("rev-parse", "HEAD^").decode().strip()
             return finish(outcome="passed", commit=pushed, files=sorted(files))
     except StepRefused as refused:
         say(f"builder: {name}: {refused.code}: {mask(str(refused), values)}")

@@ -91,8 +91,9 @@ CLAIM_SCHEMA = "piceli.nix-publish-claim.v1"
 KIND = "nix-publish"
 #: 0.99.0: the kinds of wanted build a NixRelease's build host takes (a
 #: publish, a candidate's rehearsal): never an image build.
-#: 0.133.0: and a release run's read of a host's own report.
-NIX_KINDS = ("nix-publish", "nix-rehearse", "nix-await")
+#: 0.133.0: and a release run's read of a host's own report; 0.135.0: and its
+#: request to take a host back to its previous system.
+NIX_KINDS = ("nix-publish", "nix-rehearse", "nix-await", "nix-back")
 #: Where the controller's state keeps the releases and their events.
 STATE_KEY = "nix_releases"
 HISTORY_KEY = "nix_release_history"

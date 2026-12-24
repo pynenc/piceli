@@ -230,6 +230,12 @@ DYNAMIC |= {
     "gitops-release-not-resumable",
     "gitops-release-superseded",
     "gitops-release-timed-out",
+    # 0.135.0: its steps, checks and going back
+    "gitops-release-step-failed",
+    "gitops-release-step-unknown",
+    "gitops-release-check-failed",
+    "gitops-release-rollback-unavailable",
+    "gitops-release-rollback-failed",
 }
 # Registered for the CLI contract itself (piceli/cli_contract.py users).
 CONTRACT = {"unknown-error-code"}

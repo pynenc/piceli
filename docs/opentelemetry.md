@@ -281,6 +281,15 @@ span per stage (`approval`, `queue`, `fetch`, `build`, `publish`); and the
 event `piceli.nix.release.finished` on the root span. A published release also sends
 the release marker `piceli.release` (0.38.0, {doc}`deploy_events`).
 
+Each step, check and going back of a {ref}`release run <release-runs>` that
+ends (0.135.0) is a trace too: `STEP <release> <step>`,
+`CHECK <release> <step>` or `ROLLBACK <release> <host>`, with
+`piceli.release.name`, `piceli.release.run`, `piceli.release.step`,
+`piceli.release.step.part`, `piceli.release.step.state`,
+`vcs.ref.head.revision`, `piceli.nix.build_host` and `error.type`; a child span
+for the queue and one for the work; and the event
+`piceli.release.step.finished`.
+
 ## A controller restart
 
 The open run (its ids, start, stage marks and the events it sent) is kept

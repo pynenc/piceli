@@ -2327,7 +2327,8 @@ class CompositionController:
                     self.release_runs.request(key, body)
                 elif kind == "candidate-step-done":  # 0.99.0
                     self._refuse_undeclared(body)
-                    self._candidate_step_done(body)
+                    if not self.release_runs.stepped(body):  # 0.135.0: a run's
+                        self._candidate_step_done(body)
                 elif kind == "build-failed":
                     from piceli.infra import remote_builds
 
@@ -5069,6 +5070,8 @@ class CompositionController:
                     refs=self.refs,
                     module=self.repo.settings.entry if self.repo is not None else None,
                     gap=max(3 * float(self.config.poll_seconds), GAP_SECONDS),
+                    sources={item.key: item for item in self.composition.sources},
+                    candidate=self._candidate_setting(),
                 )
             )
         except Exception as error:  # never fail a poll on it

@@ -18,6 +18,7 @@ from piceli.dev import nix
 from piceli.gitops import GitOpsError
 from piceli.gitops.alarms import changes, observe
 from piceli.gitops.candidates import STATE_KEY as CANDIDATES
+from piceli.gitops.candidates import Candidate
 from piceli.gitops.release_runs import (
     AWAIT_KIND,
     Publish,
@@ -48,7 +49,7 @@ APP, HEAD, NEWER = "c" * 40, "1" * 40, "2" * 40
 SECRET = nix.generate_key("cache-1")
 PUBLIC = nix.public_key(SECRET)
 NAR = "sha256:" + nix.nix32(b"\x01" * 32)
-HOSTS = Source("https://git.example.org/hosts.git", name="hosts")
+HOSTS = Source("https://git.example.org/hosts.git", name="hosts", records=["config/**"])
 PINNED = {"input": "app", "commit": APP, "environment": "staging",
           "verified_run": "run-1", "verified_at": "2033-05-18T03:00:00Z"}  # fmt: skip
 
@@ -86,6 +87,8 @@ class Rig:
         self.gate_error: PromotionError | None = None
         self.pinned = dict(PINNED)
         self.readable = True
+        self.branches: dict[str, str] = {"main": HEAD}
+        self.setting = Candidate("staging", releases=("worker-1", "web-1"))
         #: every publish a build host was asked for: ``(release, build id)``
         self.asked: list[tuple[str, str]] = []
         self._load({})
@@ -124,10 +127,13 @@ class Rig:
 
     def poll(self, seconds: float = 10) -> None:
         self.now += seconds
-        refs = SimpleNamespace(tags=dict(self.tags), branches={})
+        refs = SimpleNamespace(tags=dict(self.tags), branches=dict(self.branches))
         found = {"hosts": refs} if self.readable else {}
         self.nix.poll(list(self.targets.values()), found, gate=self.gate)
-        self.runs.poll(RunView(self.releases, self.targets, found, "infra.py"))
+        self.runs.poll(RunView(
+            self.releases, self.targets, found, "infra.py",
+            sources={"hosts": HOSTS}, candidate=self.setting,
+        ))  # fmt: skip
         for key, entry in self.state.get(WANTED, {}).items():
             if entry["kind"] == KIND and (entry["release"], key) not in self.asked:
                 self.asked.append((entry["release"], key))
@@ -528,7 +534,7 @@ def test_a_fault_of_the_controller_stops_the_run(
 def test_a_phase_of_an_unknown_kind_stops_the_run() -> None:
     rig = Rig()
     rig.send()
-    rig.state["release_runs"]["shop"]["phases"][0]["kind"] = "step"
+    rig.state["release_runs"]["shop"]["phases"][0]["kind"] = "later"
     rig.poll()
     assert rig.run["reason"] == "gitops-release-plan-changed"
 
@@ -866,10 +872,10 @@ def test_a_declaration_round_trips_and_refuses_what_comes_later() -> None:
     assert body["phases"][0] == {"kind": "publish", "release": "worker-1",
                                  "time_limit": "30m", "signature_limit": "24h"}  # fmt: skip
     assert Release.from_dict(body) == release
-    body["phases"][0]["kind"] = "step"
+    body["phases"][0]["kind"] = "later"
     with pytest.raises(CompositionError, match="Publish"):
         Release.from_dict(body)
-    for extra in ("check", "on_failure", "steps"):
+    for extra in ("on_failure", "steps"):
         with pytest.raises(TypeError):
             Publish("web-1", **{extra: "x"})  # type: ignore[arg-type]
 
@@ -893,8 +899,6 @@ def test_invalid_declarations_are_refused(make: Any, words: str) -> None:
 
 
 def test_the_composition_holds_only_releases_a_candidate_prebuilds() -> None:
-    from piceli.gitops.candidates import Candidate
-
     def why(*releases: Release, names: tuple[str, ...] = ("worker-1", "web-1"),
             auto: bool = False, env: str = "staging") -> str | None:  # fmt: skip
         controller = SimpleNamespace(candidate=Candidate(env, releases=names))

@@ -2151,8 +2151,8 @@ After every poll the controller sends an alarm when:
 | `cache-over-budget` (0.35.0) | a build cache is still over its budget after eviction, or its disk is nearly full (below) | `piceli dev cache clear` or `piceli gitops cache clear` |
 | `build-host-blocked` (0.75.0) | a build host claims no image build until `release-host`: its container engine failed 3 builds in a row (`build-host-engine-failed`), or it could not fetch a source (`build-host-source-failed`); see {ref}`engine backoff <build-host-engine-backoff>` | `check ... on HOST, then piceli gitops release-host HOST` |
 | `builds-fallback` (0.75.0) | `fallback_after` (3) image builds in a row of an environment went to the in-cluster fallback, or at least two did over `fallback_for` (`6h`): no build host built them (`build-host-fallback-only`). 0.115.0: it says the cost (`builds take ~45 min in the cluster instead of ~15 on a host`, from the last build of each kind) and names each blocked build host, until when, with `piceli gitops release-host HOST` | `piceli gitops hosts; piceli builder status` |
-| `release-failed` (0.133.0) | a release run failed: a publish, a host, or a phase's time limit (see {ref}`release runs <release-runs>`) | `piceli gitops release resume NAME` |
-| `release-waiting` (0.133.0) | a release run waits for a person: for a second signature, or because it stopped at a plan that is not the approved one | the `piceli host countersign` line, or `piceli gitops release resume NAME` |
+| `release-failed` (0.133.0) | a release run failed: a publish, a host, a phase's time limit, or (0.135.0) a step, a check or going back (see {ref}`release runs <release-runs>`) | `piceli gitops release resume NAME` |
+| `release-waiting` (0.133.0) | a release run waits for a person: for a second signature, or because it stopped: at a plan that is not the approved one, or (0.135.0) a step nobody knows the end of, or a host with no way back | the `piceli host countersign` line, or `piceli gitops release resume NAME` |
 
 Each message is short and names the environment or host, the reason code
 and the next command:
