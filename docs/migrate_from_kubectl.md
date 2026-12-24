@@ -213,7 +213,7 @@ This is the complete `app.py` afterwards:
 """The shop, imported from the live namespace and deployed with Piceli."""
 
 from piceli import App, Checks, ExistingClaim, Pipeline, Secrets, Target
-from piceli.k8s.release_secret_spec import ImportSecretSpec, LiveSecretKey
+from piceli.k8s.release_spec import ImportSecretSpec
 
 target = Target.kubeconfig(
     "my-cluster.kubeconfig",  # an explicit file, next to this one
@@ -224,7 +224,7 @@ target = Target.kubeconfig(
 # Read the value from the live Secret on the first deploy. It is not in this file.
 secrets = Secrets(
     web_token=ImportSecretSpec(
-        type="import", secret=LiveSecretKey(name="web-token", key="token")
+        type="import", secret={"name": "web-token", "key": "token"}
     ),
 )
 
