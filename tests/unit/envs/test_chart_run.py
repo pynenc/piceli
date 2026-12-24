@@ -48,6 +48,7 @@ def shop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Shop:
     monkeypatch.setenv("TMPDIR", str(temporary))
     monkeypatch.setattr(tempfile, "tempdir", None)
     monkeypatch.setattr(chart_run, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(chart_run, "STEADY_SECONDS", 0.03)
     made = Shop(tmp_path)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     return made
@@ -359,6 +360,24 @@ def test_a_crashing_workload_fails_at_once_with_its_cause(shop: Shop) -> None:
     assert "no database" in error.details["outcome"]["log_tail"]
     assert shop.revisions == [(1, "deployed")]  # the failed state is left to read
     assert shop.record["deployed"]["state"] == "failed"
+
+
+def test_a_workload_that_is_ready_once_and_then_crashes_fails(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a readiness probe a container is ready from its start."""
+    looks: list[bool] = []
+
+    def ready(manifest: Any) -> bool:
+        looks.append(not looks)
+        if looks[-1]:
+            shop.set(broken={"Deployment/web": "crash"})
+        return looks[-1]
+
+    monkeypatch.setattr(shop.reader, "ready", ready)
+    error = refused("chart-not-ready", shop.deploy)
+    assert error.details["diagnosis"]["code"] == "apply-crashloop"
+    assert looks[:2] == [True, False]
 
 
 def test_a_slow_workload_ends_at_the_timeout(shop: Shop) -> None:
