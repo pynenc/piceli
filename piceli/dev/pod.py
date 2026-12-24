@@ -30,8 +30,8 @@ shared cache is ``/cache`` (the ``piceli-dev-cache`` claim).
    instead (``SIGSTOP``) and resumes once room appears, and the others
    continue; only a run alone in the cache is stopped.
    0.131.0: before the command, idle lineages go until what the build is
-   expected to add fits on the disk, or the run is refused
-   (``dev-cache-no-room``, :class:`Admission`).
+   expected to add fits on the disk; a run that would not fit even alone is
+   refused (``dev-cache-no-room``, :class:`Admission`).
 5. Evict to the budget again (0.38.1; 0.53.0: its report lists the
    lineages), print one ``PICELI-DEV-RESULT {json}`` line, copy requested artifacts to ``/work/out/artifacts.tar.gz``
    and wait for the client to take them.
@@ -1825,6 +1825,19 @@ def _busy(path: Path) -> bool:
     return descriptor is None
 
 
+def running_beside(cache: Path, own: Path) -> list[tuple[str, Path]]:
+    """0.131.0: ``(run, lineage)`` of every other run that holds a lineage."""
+    found = []
+    for path in sorted((cache / "lineages").glob("*/*")):
+        if path == own or not path.name.isdigit():
+            continue
+        meta = _read_meta(path)
+        # Without the mark it is an eviction that holds the lock for a moment.
+        if meta.get("taken_at") and _busy(path):
+            found.append((str(meta.get("run") or "?"), path))
+    return found
+
+
 def running_growth(cache: Path, own: Path, *, measure: bool) -> tuple[int, int]:
     """0.131.0: the bytes other running runs are still expected to write, and
     how many of them. ``measure`` reads their lineages' sizes now (``du``);
@@ -1885,7 +1898,12 @@ class Admission:
     running runs are still expected to write, must leave the cache's disk its
     floor (``min_free_ratio``) free. Idle lineages are evicted for it, least
     recently used first, never the run's own nor the one it copies; none goes
-    when all of them would not be enough. Without room the run is refused.
+    when all of them would not be enough.
+
+    When it fits only once the runs beside it end (their lineages can go
+    then), it starts all the same and shares the disk: :class:`CacheWatch`
+    pauses the youngest run while the disk is low. A run that would not fit
+    even then is refused, as the watch would stop it in the end.
     A run expected to grow by ``slack`` at most is always admitted: the stop
     during a run (:class:`CacheWatch`) would not end it either.
     """
@@ -1916,6 +1934,7 @@ class Admission:
         #: The lineage to copy, when there is room for the copy.
         self.seed_from = lineage.seed_from
         self.running: tuple[int, int] = (0, 0)
+        self.idle = 0  # what the idle lineages hold, at the last eviction
         #: The evictions made for the run (:func:`evict`'s reports).
         self.evictions: list[dict[str, Any]] = []
         self.report: dict[str, Any] = {}
@@ -1943,12 +1962,12 @@ class Admission:
         free, total = filesystem(self.cache)
         return free - int(total * self.ratio)
 
-    def _fits(self, grow: int, end: int) -> bool:
+    def _fits(self, kind: str, grow: int, end: int) -> bool:
+        """Whether there is room now, idle lineages evicted if that helps."""
         if grow <= self.slack:
             return True
-        self._over_budget = end > self.alone_cap and not any(
-            path != self.lineage.path and path.name.isdigit() and _busy(path)
-            for path in (self.cache / "lineages").glob("*/*")
+        self._over_budget = end > self.alone_cap and not running_beside(
+            self.cache, self.lineage.path
         )
         if self._over_budget:
             return False
@@ -1959,13 +1978,16 @@ class Admission:
             self.running = running_growth(self.cache, self.lineage.path, measure=True)
             if self._free() >= grow + self.running[0]:
                 return True
-        source = self.lineage.seed_from
+        source = self.lineage.seed_from if kind == "seeded" else None
         report = evict(
             self.cache,
             self.limit,
             min_free_ratio=self.ratio,
             reserve=grow + self.running[0],
             spare=() if source is None else (f"{source.parent.name}/{source.name}",),
+        )
+        self.idle = max(
+            0, report["used_bytes"] - report["held_bytes"] - report["other_bytes"]
         )
         if report["evicted"]:
             self.evictions.append(report)
@@ -1975,6 +1997,18 @@ class Admission:
                 "run starts"
             )
         return self._free() >= grow + self.running[0]
+
+    def _fits_later(self, grow: int) -> list[str]:
+        """The runs beside this one, when it fits once they end: with every
+        idle lineage and theirs gone. ``[]``: it never fits."""
+        beside = running_beside(self.cache, self.lineage.path)
+        if self._over_budget or not beside:
+            return []
+        room = self._free() + self.idle
+        held = sum(int(_read_meta(path).get("bytes") or 0) for _run, path in beside)
+        if room + held < grow:  # their last measured size can be too small
+            held = sum(du(path) for _run, path in beside)
+        return [run for run, _path in beside] if room + held >= grow else []
 
     def decide(self) -> None:
         """Make room, or refuse the run; records what it is expected to grow
@@ -1989,15 +2023,20 @@ class Admission:
         small = plans[0][4] <= self.slack  # admitted anyway: waits for nobody
         # One run at a time, so each counts the ones before it.
         with contextlib.nullcontext() if small else _Locked(self.cache):
-            for kind, start, copied, least, likely in plans:
-                grow = next(
-                    (
-                        size
-                        for size in dict.fromkeys((likely, least))
-                        if self._fits(size, start + size - copied)
-                    ),
-                    None,
-                )
+            shared: list[str] = []
+            for (kind, start, copied, least, likely), later in [
+                *((plan, False) for plan in plans),
+                *((plan, True) for plan in plans),
+            ]:
+                grow = None
+                for size in dict.fromkeys((likely, least)):
+                    if later:
+                        shared = self._fits_later(size)
+                    if shared or (
+                        not later and self._fits(kind, size, start + size - copied)
+                    ):
+                        grow = size
+                        break
                 free, _total = filesystem(self.cache)
                 self.report = {
                     "kind": kind,
@@ -2005,6 +2044,7 @@ class Admission:
                     "running_growth_bytes": self.running[0],
                     "fs_free_bytes": free,
                     "floor_bytes": int(total * self.ratio),
+                    **({"shares_with": shared} if shared else {}),
                 }
                 if grow is not None:
                     break
@@ -2027,6 +2067,13 @@ class Admission:
                 f"{total * self.ratio / gib:.1f} GiB"
                 + ("" if grow == likely else ": it may be stopped while it builds")
             )
+        if shared:
+            limit = float(self.spec.get("cache_pause_seconds") or PAUSE_LIMIT_SECONDS)
+            self.emit(
+                f"[piceli-dev] cache room: shares the disk with {', '.join(shared)}; "
+                "this run may pause until they end (it stops when it stays paused "
+                f"for {limit / 60:.0f} min without room)"
+            )
 
     def _refusal(self, grow: int, start: int) -> str:
         gib = 2**30
@@ -2038,18 +2085,14 @@ class Admission:
                 f"{self.alone_cap / gib:.1f} GiB the cache's budget leaves one lineage"
             )
         free, total = filesystem(self.cache)
-        others, runs = self.running
+        beside = len(running_beside(self.cache, self.lineage.path))
         return (
             f"run refused before it started: {size}, and the cache's disk has "
             f"{free / gib:.1f} GiB free, of which {total * self.ratio / gib:.1f} GiB "
             f"({self.ratio:.0%}) must stay free"
-            + (
-                f" and {runs} running run(s) are expected to take {others / gib:.1f} "
-                "GiB (run again when they end)"
-                if runs
-                else ""
-            )
-            + "; evicting every idle lineage would not make enough room"
+            + "; evicting every idle lineage"
+            + (f", and those of the {beside} running run(s) too," if beside else "")
+            + " would not make enough room"
         )
 
 

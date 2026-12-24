@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -132,25 +133,143 @@ def test_what_running_runs_will_still_write_is_counted(
     cache = tmp_path / "cache"
     spec = _floor()
     _known(cache, spec, "new", 4 * MB)
-    # Admitted for 6 MB, 0.1 written so far: 4 more do not fit beside it.
-    running = _idle(cache, "other/0", 100_000, 1.0, taken_at=5.0, expects=6 * MB)
+    # Admitted for 6 MB, 0.1 written so far: 4 more fit once it ended.
+    running = _idle(
+        cache, "other/0", 100_000, 1.0, taken_at=5.0, expects=6 * MB, run="r7"
+    )
+    idle = _idle(cache, "other/1", 100_000, 1.0)
     held = pod._try_lock(running)
     assert held is not None
     try:
-        refused, _ = _run(tmp_path, DATA, spec, "w1")
+        shares, lines = _run(tmp_path, DATA, spec, "w1")
+        assert shares["state"] == "passed", shares
+        admission = shares["cache"]["admission"]
+        assert admission["shares_with"] == ["r7"]
+        assert admission["running_growth_bytes"] > 5 * MB
+        assert idle.exists()  # evicting it would not have made it fit
+        (said,) = [line for line in lines if "shares the disk with r7" in line]
+        assert "may pause until they end" in said and "10 min" in said
+        shutil.rmtree(cache / "lineages/app-rust")
+        # Not even with that run gone: it would be stopped in the end.
+        _known(cache, spec, "new", 9 * MB)
+        refused, _ = _run(tmp_path, DATA, {**spec, "run": "r3"}, "w3")
         assert refused["reason"] == "dev-cache-no-room"
-        assert "1 running run(s)" in refused["message"]
-        assert refused["admission"]["running_growth_bytes"] > 5 * MB
+        assert "those of the 1 running run(s) too" in refused["message"]
+        assert "shares_with" not in refused["admission"] and idle.exists()
+        _known(cache, spec, "new", 4 * MB)
         # It ended up smaller, or wrote it already: measured, not assumed.
         disk[0] = 14 * MB
         (running / "target" / "more").write_bytes(b"1" * (6 * MB))
         fits, _ = _run(tmp_path, DATA, {**spec, "run": "r2"}, "w2")
         assert fits["state"] == "passed", fits
         assert fits["cache"]["admission"]["running_growth_bytes"] == 0
+        assert "shares_with" not in fits["cache"]["admission"]
     finally:
         os.close(held)
     # A run that was killed holds nothing back.
     assert pod.running_growth(cache, cache, measure=False) == (0, 0)
+
+
+def test_a_run_that_shares_the_disk_pauses_and_finishes(
+    tmp_path: Path, disk: list[int]
+) -> None:
+    """Two real runs whose builds do not fit together: the older goes on, the
+    younger pauses, resumes once the older ended, and both pass."""
+    cache = tmp_path / "cache"
+    ended, resumed = tmp_path / "ended", tmp_path / "resumed"
+    fast = {"cache_watch_seconds": 0.05, "cache_measure_seconds": 0.05}
+
+    def build(size: int, until: Path, **extra: Any) -> dict[str, Any]:
+        write = f'head -c {size} /dev/zero > "$CARGO_TARGET_DIR/blob"'
+        wait = f'while [ ! -e "{until}" ]; do sleep 0.05; done'
+        return _floor(["sh", "-c", f"{write}; {wait}"], **fast, **extra)
+
+    older = build(5 * MB, ended, run="r1", lineage_key="shop-rust")
+    younger = build(4_500_000, resumed, run="r2")
+    _known(cache, older, "new", 5 * MB)
+    _known(cache, younger, "new", 4_500_000)
+    results: dict[str, dict[str, Any]] = {}
+    said: dict[str, list[str]] = {"r1": [], "r2": []}
+
+    def run(spec: dict[str, Any]) -> threading.Thread:
+        name = spec["run"]
+        (tmp_path / name / "upload").mkdir(parents=True)
+        (tmp_path / name / "upload" / "tree.tar.gz").write_bytes(DATA)
+        (tmp_path / name / "upload" / "ready").touch()
+
+        def main() -> None:
+            emit = said[name].append
+            results[name] = pod.main(spec, tmp_path / name, cache, emit=emit)
+
+        thread = threading.Thread(target=main, daemon=True)
+        thread.start()
+        return thread
+
+    def heard(name: str, text: str) -> None:
+        deadline = time.monotonic() + 20
+        while not any(text in line for line in list(said[name])):
+            assert time.monotonic() < deadline, said
+            time.sleep(0.02)
+
+    try:
+        first = run(older)
+        heard("r1", "running sh")
+        second = run(younger)
+        heard("r2", "shares the disk with r1")
+        heard("r2", "run paused (filesystem-low)")
+        assert first.is_alive()
+        ended.touch()
+        heard("r2", "run resumed")
+    finally:
+        ended.touch()
+        resumed.touch()
+    first.join(20)
+    second.join(20)
+    assert results["r1"]["state"] == "passed", said["r1"]
+    assert results["r2"]["state"] == "passed", said["r2"]
+    assert not any("run paused" in line for line in said["r1"])
+    assert results["r2"]["cache"]["paused"][0]["reason"] == "filesystem-low"
+
+
+def test_of_two_low_runs_only_the_youngest_pauses(
+    tmp_path: Path, disk: list[int]
+) -> None:
+    """Age decides, so two runs never wait for each other."""
+    now = [0.0]
+    metas: dict[str, dict[str, Any]] = {
+        name: {"name": name, "busy": True} for name in ("shop/0", "shop/1")
+    }
+    watches = {}
+    for name, taken_at in (("shop/0", 1.0), ("shop/1", 2.0)):
+        path = _idle(tmp_path / "cache", name, 4_500_000, 1.0)
+        metas[name]["taken_at"] = taken_at
+        watches[name] = pod.CacheWatch(
+            path,
+            10**9,
+            0,
+            min_free_ratio=0.15,
+            slack=MB,
+            clock=lambda: now[0],
+            make_room=lambda _bytes: 10**9,
+            lineages=lambda: list(metas.values()),
+            taken_at=taken_at,
+        )
+    old, young = watches["shop/0"], watches["shop/1"]
+
+    def tick() -> None:
+        now[0] += pod.MEASURE_SECONDS + 1
+        for name in ("shop/1", "shop/0"):
+            assert watches[name]() is False
+            metas[name]["paused"] = watches[name].paused
+
+    tick()
+    tick()
+    assert young.paused is not None and old.paused is None
+    # The older one gone with the disk still low by other data: it goes on
+    # alone, and only then can it be stopped.
+    metas["shop/0"]["busy"] = False
+    now[0] += pod.WATCH_SECONDS + 1
+    assert young() is True and young.stopped == "filesystem-low"
 
 
 def test_a_running_run_says_what_it_may_reach(tmp_path: Path, disk: list[int]) -> None:
@@ -223,26 +342,29 @@ def test_a_lineage_larger_than_the_budget_is_refused_when_alone(
     assert "the cache's budget leaves one lineage" in result["message"]
 
 
-def test_a_copy_without_room_is_not_made(
+def test_a_copy_without_room_waits_for_the_run_it_copies(
     tmp_path: Path, disk: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pod, "_reflinks", lambda _folder: False)
     cache = tmp_path / "cache"
     spec = _floor()
     key = pod.command_key(spec)
-    for commands, reason in (({}, None), ({key: 1.0}, "dev-cache-no-room")):
+    for name, commands in (("w1", {}), ("w2", {key: 1.0})):
         shutil.rmtree(cache, ignore_errors=True)
-        sibling = _idle(cache, "app-rust/0", 5 * MB, 1.0, commands=commands)
+        sibling = _idle(
+            cache, "app-rust/0", 5 * MB, 1.0, commands=commands, taken_at=5.0, run="r7"
+        )
         busy = pod._try_lock(sibling)
         assert busy is not None
         try:
-            name = "w1" if reason is None else "w2"
             result, _ = _run(tmp_path, DATA, spec, name)
         finally:
             os.close(busy)
-        assert result["reason"] == reason, result
-        # Built by other commands only: a cold build may be far smaller.
-        if reason is None:
+        assert result["state"] == "passed", result
+        if commands:  # it will need that much, and has it once r7 ended
+            assert result["cache"]["warm"] == "seeded"
+            assert result["cache"]["admission"]["shares_with"] == ["r7"]
+        else:  # built by other commands only: a cold build may be far smaller
             assert result["cache"]["warm"] is False
             assert "seed" not in result["cache"]
 

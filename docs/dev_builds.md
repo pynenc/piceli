@@ -680,22 +680,26 @@ declared size is **never enforced**, and a full cache is a node under
    cache remembers how much its command added to its lineage, for 30 days, also
    after that lineage is evicted. The next run of that command is expected to
    add as much (a new lineage that starts as a copy: the copy too). That, and
-   what the running runs are still expected to write, must leave 15% of the
+   what the running runs are still expected to write, should leave 15% of the
    disk free. If it does not:
    - idle lineages are evicted first, least recently used first, never the
      run's own: `[piceli-dev] cache room: evicted 1 idle lineage(s), 42.8 GiB,
      before this run starts`;
-   - when even all of them would not be enough, none is evicted and the run ends
-     at once with `dev-cache-no-room` and the numbers. So does a build expected
-     to be larger than the whole budget when no other run is building.
+   - when it fits only once the runs beside it end, it starts, and none is
+     evicted for it. The log names them: `[piceli-dev] cache room: shares the
+     disk with 20270108t091500-0d06; this run may pause until they end`. The
+     pause is the one below, with its limit of 10 minutes;
+   - when it would not fit even then, none is evicted and the run ends at once
+     with `dev-cache-no-room` and the numbers. So does a build expected to be
+     larger than the whole budget when no other run is building.
 
    A run expected to add 1 GiB or less always starts. So does one whose size is
    not known: the first run of a command, or one whose only known size also
    counts what other commands built (the log then says it may be stopped while
    it builds). For those the stop below stays the guard. The result has the
    numbers in `cache.admission` (`expected_growth_bytes`,
-   `running_growth_bytes`, `fs_free_bytes`, `floor_bytes`). `piceli dev cache
-   clear` also forgets the expected sizes.
+   `running_growth_bytes`, `fs_free_bytes`, `floor_bytes`, and `shares_with`,
+   the runs beside it). `piceli dev cache clear` also forgets the expected sizes.
 2. **During a run** (0.38.1). The run's lineage has a **cap**: the budget
    less what the rest of the cache held when the run took it. Every 15
    seconds the wrapper reads the cache's disk (cheap); only when the disk
@@ -1265,7 +1269,7 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-registry-src-damaged` | A crate's extracted source in the cargo home was damaged again after a fresh extraction, or could not be removed (0.77.0) | Check the build host's disk and memory; `piceli dev cache clear --registry-src` |
 | `dev-run-timed-out` | Over the profile's `timeout` (process group killed) | Split the command or find what hangs |
 | `dev-cache-over-cap` | The run's lineage grew past its cap (the budget less the rest of the cache), or grew while the cache's disk was under 15% free, and no other run held a lineage (0.53.0: while others do, the run pauses or continues instead); the run was stopped and the lineage evicted | Run again (cold); if it repeats, raise `cache_size` or `cache_budget`, or give the build host its own `BuildHost(cache_max="300Gi")` (0.48.0) |
-| `dev-cache-no-room` | 0.131.0: refused before the command started: the build is expected to leave the cache's disk under 15% free, or to be larger than the cache's budget, even with every idle lineage evicted | Run again when the running runs it names end; else free the disk, or raise the budget it names |
+| `dev-cache-no-room` | 0.131.0: refused before the command started: the build is expected to leave the cache's disk under 15% free, or to be larger than the cache's budget, even with every idle lineage evicted and every running run ended | Free the disk, or raise the budget it names |
 | `dev-run-out-of-memory` | Killed at the memory limit | Lower `CARGO_BUILD_JOBS` or ask for a bigger profile |
 | `dev-run-failed` | The pod ended without a result or could not start | Check the image; report it |
 | `dev-run-cancelled` | The Job was deleted (Ctrl-C) | Run again when wanted |

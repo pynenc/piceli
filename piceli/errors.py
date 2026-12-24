@@ -6612,8 +6612,8 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "dev-cache-no-room",
         "No disk room for the run's build",
-        "0.131.0: the run was refused before its command started, so nothing was built and its cache lineage is as it was. The last run of this command says how much the build adds to its lineage; with that, and what running runs are still expected to write, the cache's disk would have less than 15% free, or this lineage alone would be larger than the cache's budget. Evicting every idle lineage would not have made enough room, so none was evicted for it. Before 0.131.0 such a run was stopped in the middle of its build (`dev-cache-over-cap`), which still happens when a build grows more than expected.",
-        "The message has the numbers. When it names running runs, run again when they end. Otherwise free the disk (other data on it, unused images), or raise `DevBuilds(cache_size=)`, `cache_budget` or `cache_free_share` when the budget is what limits. When this build is much smaller now, `piceli dev cache clear --lineage NAME` also forgets the expected size.",
+        "0.131.0: the run was refused before its command started, so nothing was built and its cache lineage is as it was. The last run of this command says how much the build adds to its lineage; with that, the cache's disk would have less than 15% free even with every idle lineage evicted and every running run ended, or this lineage alone would be larger than the cache's budget. No idle lineage was evicted for it. (A build that only has to wait for the runs beside it starts, and may pause.) Before 0.131.0 such a run was stopped in the middle of its build (`dev-cache-over-cap`), which still happens when a build grows more than expected.",
+        "The message has the numbers. Free the disk (other data on it, unused images), or raise `DevBuilds(cache_size=)`, `cache_budget` or `cache_free_share` when the budget is what limits. When this build is much smaller now, `piceli dev cache clear --lineage NAME` also forgets the expected size.",
         True,
         "dev",
     ),
