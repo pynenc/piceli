@@ -224,8 +224,8 @@ class Controller:
     ``alarms=Alarms(targets=[...])`` (0.28.0) sends an alarm when an
     environment fails or waits too long for a build host or an approval,
     a ``NixRelease`` fails, the composition does not import, or the
-    controller restarts on a new version: once per event, to ntfy and
-    webhook targets (:class:`~piceli.gitops.alarms.Alarms`).
+    controller restarts on a new version: once per event, to ntfy, webhook
+    and Slack targets (:class:`~piceli.gitops.alarms.Alarms`).
 
     ``prebuilt`` (0.26.0) lets the controller take images built and pushed
     to its registry before it asks for them, by a merge train

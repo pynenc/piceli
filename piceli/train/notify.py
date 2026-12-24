@@ -12,11 +12,15 @@ Declare them on the train, ``Train(..., notify=[...])``:
   headline (``osascript`` on macOS, ``notify-send`` elsewhere; nothing when
   neither exists);
 - :meth:`Notify.ntfy` (0.28.0): the headline as an ntfy message (``POST``
-  of plain text to a topic URL, https://ntfy.sh or a server of your own).
+  of plain text to a topic URL, https://ntfy.sh or a server of your own);
+- :meth:`Notify.slack` (0.132.0): the headline as a Slack message (an
+  incoming webhook, its URL read from an environment variable).
 
 The same notifiers carry the GitOps controller's alarms (0.28.0,
 ``Controller(alarms=Alarms(targets=[...]))``, :mod:`piceli.gitops.alarms`):
 :meth:`Notify.send_message` sends any message, a train summary or an alarm.
+There a target may take only some alarms (0.132.0): ``only=`` environment
+names, ``events=`` event names (:meth:`Notify.gets`).
 
 ``when="failure"`` notifies only for a run that did not succeed.
 Notifications run once the run's result is written, one after the other,
@@ -47,10 +51,51 @@ from piceli.train.summary import headline
 DEFAULT_TIMEOUT = 10.0
 _HEADER = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
 _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+#: ``only=``: an environment or branch name, ``*`` for any characters.
+_ONLY = re.compile(r"[A-Za-z0-9*][A-Za-z0-9._/*-]{0,199}")
+#: The longest text of a Slack block is 3000 characters, once escaped.
+SLACK_LIMIT = 2900
 
 
 def _invalid(message: str) -> TrainError:
     return TrainError("train-invalid", message)
+
+
+def _names(value: Any, what: str) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if (
+        isinstance(value, str)
+        or not isinstance(value, Sequence)
+        or not value
+        or not all(isinstance(item, str) for item in value)
+    ):
+        raise _invalid(
+            f"notify {what}= is a list of names (leave it out for every one)"
+        )
+    return tuple(dict.fromkeys(value))
+
+
+def _matches(pattern: str, name: str) -> bool:
+    """Whether ``name`` matches ``pattern``, where only ``*`` is special."""
+    parts = (re.escape(part) for part in pattern.split("*"))
+    return re.fullmatch(".*".join(parts), name) is not None
+
+
+def takes(
+    only: Sequence[str] | None,
+    events: Sequence[str] | None,
+    event: str,
+    environment: str | None,
+) -> bool:
+    """:meth:`Notify.gets` for the filters ``only`` and ``events``."""
+    if events is not None and event not in events:
+        return False
+    if only is None:
+        return True
+    return environment is not None and any(
+        _matches(pattern, environment) for pattern in only
+    )
 
 
 @dataclass(frozen=True)
@@ -61,6 +106,12 @@ class Notify:
     :param when: ``"always"`` (default) or ``"failure"`` (only a run whose
         result is not ``ok``).
     :param timeout: Seconds the notifier may take.
+    :param only: Controller alarms only (0.132.0): the environments whose
+        alarms this target gets, by name, ``*`` for any characters
+        (``["production", "wp-*"]``). An alarm that is not about an
+        environment then never goes here. ``None``: every alarm.
+    :param events: Controller alarms only (0.132.0): the events this target
+        gets (:data:`piceli.gitops.alarms.EVENTS`). ``None``: every event.
     """
 
     kind: ClassVar[str] = "notify"
@@ -68,6 +119,8 @@ class Notify:
     _: KW_ONLY
     when: Literal["always", "failure"] = "always"
     timeout: float = DEFAULT_TIMEOUT
+    only: Sequence[str] | None = None
+    events: Sequence[str] | None = None
 
     def __post_init__(self) -> None:
         if self.when not in {"always", "failure"}:
@@ -75,6 +128,25 @@ class Notify:
         if not isinstance(self.timeout, int | float) or not 0 < self.timeout <= 300:
             raise _invalid("notify timeout must be between 0 and 300 seconds")
         object.__setattr__(self, "timeout", float(self.timeout))
+        only = _names(self.only, "only")
+        for name in only or ():
+            if not _ONLY.fullmatch(name):
+                raise _invalid(
+                    f"notify only=: {name!r} is no environment name "
+                    "(* stands for any characters)"
+                )
+        object.__setattr__(self, "only", only)
+        events = _names(self.events, "events")
+        if events is not None:
+            from piceli.gitops.alarms import EVENTS
+
+            for name in events:
+                if name not in EVENTS:
+                    raise _invalid(
+                        f"notify events=: unknown event {name!r}; the events are "
+                        + ", ".join(EVENTS)
+                    )
+        object.__setattr__(self, "events", events)
 
     @staticmethod
     def command(
@@ -95,6 +167,8 @@ class Notify:
         headers_env: Mapping[str, str] | None = None,
         when: Literal["always", "failure"] = "always",
         timeout: float = DEFAULT_TIMEOUT,
+        only: Sequence[str] | None = None,
+        events: Sequence[str] | None = None,
     ) -> WebhookNotify:
         """``POST`` the summary JSON to ``url`` (or the URL in the environment
         variable ``url_env``). ``headers_env`` maps a header name to the
@@ -107,6 +181,8 @@ class Notify:
             headers_env=tuple(sorted((headers_env or {}).items())),
             when=when,
             timeout=timeout,
+            only=only,
+            events=events,
         )
 
     @staticmethod
@@ -114,10 +190,12 @@ class Notify:
         *,
         when: Literal["always", "failure"] = "always",
         timeout: float = DEFAULT_TIMEOUT,
+        only: Sequence[str] | None = None,
+        events: Sequence[str] | None = None,
     ) -> DesktopNotify:
         """A desktop notification with the summary's headline: ``osascript``
         on macOS, ``notify-send`` elsewhere; skipped when neither exists."""
-        return DesktopNotify(when=when, timeout=timeout)
+        return DesktopNotify(when=when, timeout=timeout, only=only, events=events)
 
     @staticmethod
     def ntfy(
@@ -127,6 +205,8 @@ class Notify:
         token_env: str | None = None,
         when: Literal["always", "failure"] = "always",
         timeout: float = DEFAULT_TIMEOUT,
+        only: Sequence[str] | None = None,
+        events: Sequence[str] | None = None,
     ) -> NtfyNotify:
         """An ntfy message (0.28.0): ``POST`` the headline as plain text to
         the topic URL ``url`` (or the URL in the environment variable
@@ -134,11 +214,48 @@ class Notify:
         ``token_env`` names the environment variable holding an access token
         (sent as ``Authorization: Bearer``). A 2xx response is success."""
         return NtfyNotify(
-            url=url, url_env=url_env, token_env=token_env, when=when, timeout=timeout
+            url=url,
+            url_env=url_env,
+            token_env=token_env,
+            when=when,
+            timeout=timeout,
+            only=only,
+            events=events,
+        )
+
+    @staticmethod
+    def slack(
+        *,
+        url_env: str,
+        when: Literal["always", "failure"] = "always",
+        timeout: float = DEFAULT_TIMEOUT,
+        only: Sequence[str] | None = None,
+        events: Sequence[str] | None = None,
+    ) -> SlackNotify:
+        """A Slack message (0.132.0): ``POST`` the title and text to the
+        incoming webhook whose URL is in the environment variable
+        ``url_env`` (the URL is a secret, so it is never given here). The
+        text is sent as it is: nothing in it becomes a link or a mention.
+        A 2xx response is success."""
+        return SlackNotify(
+            url_env=url_env, when=when, timeout=timeout, only=only, events=events
         )
 
     def wanted(self, summary: Mapping[str, Any]) -> bool:
         return self.when == "always" or summary.get("ok") is not True
+
+    @property
+    def filtered(self) -> bool:
+        """Whether it takes only some alarms (``only=``, ``events=``)."""
+        return self.only is not None or self.events is not None
+
+    def gets(self, event: str, environment: str | None) -> bool:
+        """Whether this target takes the alarm ``event`` (0.132.0).
+
+        :param environment: The environment the alarm is about; ``None``:
+            it is about none, which only a target without ``only=`` takes.
+        """
+        return takes(self.only, self.events, event, environment)
 
     def label(self) -> str:
         return self.kind
@@ -169,6 +286,9 @@ class Notify:
             "when": self.when,
             "timeout": self.timeout,
             **self._fields(),
+            # 0.132.0, only when set: other declarations keep their digests.
+            **({"only": list(self.only)} if self.only is not None else {}),
+            **({"events": list(self.events)} if self.events is not None else {}),
         }
 
 
@@ -427,11 +547,77 @@ class NtfyNotify(Notify):
         return {"url": self.url, "url_env": self.url_env, "token_env": self.token_env}
 
 
+def slack_escape(text: str, limit: int = SLACK_LIMIT) -> str:
+    """``text`` with Slack's control characters (``&``, ``<``, ``>``) escaped,
+    so it holds no link and no mention, cut to ``limit`` characters."""
+    entities = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+    parts = [entities.get(char, char) for char in text]
+    if sum(map(len, parts)) <= limit:
+        return "".join(parts)
+    size, kept = 3, []  # never cut inside an entity
+    for part in parts:
+        size += len(part)
+        if size > limit:
+            break
+        kept.append(part)
+    return "".join(kept) + "..."
+
+
+@dataclass(frozen=True)
+class SlackNotify(Notify):
+    """:meth:`Notify.slack` (0.132.0)."""
+
+    kind: ClassVar[str] = "slack"
+
+    url_env: str = ""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not (isinstance(self.url_env, str) and _ENV.fullmatch(self.url_env)):
+            raise _invalid("Notify.slack url_env must name an environment variable")
+
+    def label(self) -> str:
+        return f"slack ${self.url_env}"
+
+    def variables(self) -> tuple[str, ...]:
+        return (self.url_env,)
+
+    def send_message(self, payload: Mapping[str, Any], title: str, text: str) -> str:
+        icon = ":white_check_mark:" if payload.get("ok") else ":warning:"
+        message = f"{icon} " + slack_escape(f"{title}\n{text}")
+        body = {
+            # What a phone notification shows. "parse": no URL becomes a link.
+            "text": message,
+            "parse": "none",
+            "unfurl_links": False,
+            "unfurl_media": False,
+            # What the channel shows. "verbatim": no URL or name in the text
+            # becomes a link or a mention; escaping covers the <...> forms.
+            "blocks": [
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": message, "verbatim": True},
+                }
+            ],
+        }
+        _post(
+            _resolve_url(None, self.url_env),
+            json.dumps(body, sort_keys=True).encode(),
+            {"Content-Type": "application/json"},
+            self.timeout,
+        )
+        return "sent"
+
+    def _fields(self) -> dict[str, Any]:
+        return {"url_env": self.url_env}
+
+
 _KINDS: Mapping[str, type[Notify]] = {
     "command": CommandNotify,
     "webhook": WebhookNotify,
     "desktop": DesktopNotify,
     "ntfy": NtfyNotify,
+    "slack": SlackNotify,
 }
 
 
@@ -443,6 +629,8 @@ def notify_from_dict(data: Mapping[str, Any]) -> Notify:
     common: dict[str, Any] = {
         "when": data.get("when", "always"),
         "timeout": data.get("timeout", DEFAULT_TIMEOUT),
+        "only": data.get("only"),
+        "events": data.get("events"),
     }
     if kind is CommandNotify:
         return CommandNotify(argv=tuple(data.get("argv") or ()), **common)
@@ -460,7 +648,33 @@ def notify_from_dict(data: Mapping[str, Any]) -> Notify:
             token_env=data.get("token_env"),
             **common,
         )
+    if kind is SlackNotify:
+        return SlackNotify(url_env=str(data.get("url_env") or ""), **common)
     return DesktopNotify(**common)
+
+
+#: The fixed messages of a failed send: none can hold a URL or a secret.
+_SAFE_REASON = re.compile(
+    r"status \d{3}|exit -?\d+|(?:url|header|token) unset|url invalid"
+)
+
+
+def failure_reason(error: Exception) -> str:
+    """Why a send failed, for ``piceli gitops alarms test`` (0.132.0):
+    ``timeout``, one of this module's fixed messages (``status 403``, ``url
+    unset``) or the error's type. Never another library's message: it may
+    hold the URL."""
+    if type(error) is OSError and _SAFE_REASON.fullmatch(str(error)):
+        return str(error)
+    return _failure_name(error)
+
+
+def _failure_name(error: Exception) -> str:
+    return (
+        "timeout"
+        if isinstance(error, subprocess.TimeoutExpired | TimeoutError)
+        else type(error).__name__
+    )
 
 
 def send_all(
@@ -501,11 +715,7 @@ def deliver_all(
                 else notifier.send_message(summary, *message)
             )
         except Exception as error:  # a notifier never changes the run's result
-            why = (
-                "timeout"
-                if isinstance(error, subprocess.TimeoutExpired | TimeoutError)
-                else type(error).__name__
-            )
+            why = _failure_name(error)
             warn(f"warning: notification {label} failed ({why}) [{code}]")
             outcomes.append(
                 {

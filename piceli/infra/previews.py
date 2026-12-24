@@ -51,6 +51,8 @@ WAKE_KINDS = frozenset(
         "build-standby",
         # 0.83.0: piceli gitops candidate request|release.
         "candidate",
+        # 0.132.0: piceli gitops alarms test.
+        "alarm-test",
     }
 )
 

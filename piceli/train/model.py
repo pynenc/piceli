@@ -710,7 +710,7 @@ class Train:
         ``OTEL_EXPORTER_OTLP_*`` variables apply, as for ``piceli deploy``. A
         collector that is down never slows or fails a run.
     :param notify: Notifications sent when a run ends
-        (:class:`~piceli.train.notify.Notify`): a command, a webhook, the desktop.
+        (:class:`~piceli.train.notify.Notify`): a command, a webhook, Slack, the desktop.
 
     The train's identity (``name``, ``repo``, ``base``, ``tested``, ``tag``,
     ``remote``), where it runs (``builds``, ``hosts``, ``local_slots``,
@@ -851,6 +851,11 @@ class Train:
         notify = tuple(self.notify)
         if not all(isinstance(item, Notify) for item in notify):
             raise _invalid("notify must be a list of Notify objects")
+        if any(item.filtered for item in notify):  # 0.132.0
+            raise _invalid(
+                "notify: only= and events= choose a controller's alarms "
+                "(Controller(alarms=Alarms(...))); a train has none"
+            )
         object.__setattr__(self, "notify", notify)
 
     @property

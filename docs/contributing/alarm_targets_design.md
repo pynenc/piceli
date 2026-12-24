@@ -1,7 +1,10 @@
 # Design: alarm targets per organisation and environment
 
-Status: **proposal for discussion** (0.29.0). Nothing here is implemented
-yet; the alarms of 0.28.0 ({ref}`gitops-alarms`) work as documented.
+Status: **partly built in 0.132.0**, in a simpler shape: `only=` and `events=`
+on each target instead of named targets and routes, `Notify.slack` and
+`piceli gitops alarms test`. {ref}`gitops-alarms` documents what exists.
+E-mail targets and routes in a Secret are not built. The text below is the
+proposal of 0.29.0, kept for its reasons.
 
 ## The problem
 

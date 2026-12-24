@@ -82,6 +82,8 @@ REQUEST_KINDS = (
     "candidate-step-done",
     # 0.114.0: one platform of a wanted build is pushed (early apply)
     "build-platform",
+    # 0.132.0: piceli gitops alarms test
+    "alarm-test",
 )  # fmt: skip
 #: Env states a status may carry.
 ENV_STATES = (
@@ -822,6 +824,19 @@ def host_release_request(host: str) -> tuple[str, dict[str, Any]]:
 
     at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return request("host-release", host=_host_name(host), at=at)
+
+
+def alarm_test_request(target: int | None = None) -> tuple[str, dict[str, Any]]:
+    """Send a test message to every alarm target, or to the one numbered
+    ``target`` (from 1, as declared): ``piceli gitops alarms test`` (0.132.0).
+
+    The controller answers in ``controller.alarms.tests`` of its status."""
+    from datetime import UTC, datetime
+
+    at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    nonce = os.urandom(4).hex()  # two requests in one microsecond stay two
+    fields = {} if target is None else {"target": target}
+    return request("alarm-test", **fields, at=at, nonce=nonce)
 
 
 def candidate_request(
