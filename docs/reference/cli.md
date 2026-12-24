@@ -2480,7 +2480,7 @@ What a run of NAME would publish, and the hash to approve. Changes nothing.
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.133.0. Read-only. Uses the newest release candidate that is ready, or --commit. --json prints piceli.gitops-release.v1 with plan, hash and approve_command.
+- **Notes:** 0.133.0. Read-only. Uses the newest release candidate that is ready, or --commit. --json prints piceli.gitops-release.v1 with plan, hash and approve_command. 0.135.0: also each step and check with its command, and to which system a host goes back.
 
 (cli-gitops-release-resume)=
 ### `piceli gitops release resume`
@@ -2507,7 +2507,7 @@ Go on at the phase that failed; finished phases are not run again.
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
-- **Notes:** 0.133.0. Needs no approval when what is left is what was approved; otherwise prints the new plan and hash (exit 3), and --approve HASH is the owner's approval of it. Writes a request to the ConfigMap piceli-gitops-requests.
+- **Notes:** 0.133.0. Needs no approval when what is left is what was approved; otherwise prints the new plan and hash (exit 3), and --approve HASH is the owner's approval of it. Writes a request to the ConfigMap piceli-gitops-requests. 0.135.0: runs again a step that failed or whose outcome is unknown.
 
 (cli-gitops-release-start)=
 ### `piceli gitops release start`
@@ -2535,7 +2535,7 @@ Hand the run to the controller and return; it goes on without you.
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
-- **Notes:** 0.133.0. --approve HASH is the owner's approval of every publish of the run: use only the hash the owner approved. Without it the plan and the command are printed (exit 3). Writes a request to the ConfigMap piceli-gitops-requests; prints the run's id and the wait command. The run needs no caller after that.
+- **Notes:** 0.133.0. --approve HASH is the owner's approval of every publish of the run (0.135.0: and of every step, check and going back in it): use only the hash the owner approved. Without it the plan and the command are printed (exit 3). Writes a request to the ConfigMap piceli-gitops-requests; prints the run's id and the wait command. The run needs no caller after that.
 
 (cli-gitops-release-status)=
 ### `piceli gitops release status`

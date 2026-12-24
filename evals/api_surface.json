@@ -9124,8 +9124,14 @@
    }
   },
   "Publish": {
+   "attr_types": {
+    "check": "Step"
+   },
    "attrs": [
+    "check",
     "from_dict",
+    "key",
+    "on_failed_check",
     "release",
     "second_key",
     "signature_limit",
@@ -9133,6 +9139,8 @@
     "to_dict"
    ],
    "init": [
+    "check",
+    "on_failed_check",
     "release",
     "second_key",
     "signature_limit",
@@ -16310,10 +16318,15 @@
    "gitops-promote-not-allowed",
    "gitops-promote-unknown",
    "gitops-push-failed",
+   "gitops-release-check-failed",
    "gitops-release-not-ready",
    "gitops-release-not-resumable",
    "gitops-release-plan-changed",
+   "gitops-release-rollback-failed",
+   "gitops-release-rollback-unavailable",
    "gitops-release-running",
+   "gitops-release-step-failed",
+   "gitops-release-step-unknown",
    "gitops-release-superseded",
    "gitops-release-timed-out",
    "gitops-release-unknown",
@@ -19270,5 +19283,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.134.0"
+ "version": "0.135.0"
 }
