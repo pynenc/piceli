@@ -337,6 +337,13 @@ def _describe_plan(
                 + ("  [cluster-scoped]" if action.get("cluster_scoped") else "")
             )
             _say_changes(diffs.get(_object_key(planned["resource"])), MAX_CHANGE_LINES)
+    for action in report["actions"]:
+        # No-ops too: nothing of the object says that it is not waited for.
+        if action.get("expected_not_ready"):
+            _say(
+                f"  {action['kind']}/{action['name']}: declared expected not ready "
+                "(applied, not waited for, never a failure)"
+            )
     for item in report.get("versioned_secrets", ()):
         if item["operation"] == "create":
             _say(f"  secret {item['secret']} → {item['name']} ({item['why']})")
@@ -496,6 +503,14 @@ def describe_diagnosis(diagnosis: dict[str, Any] | None, reason: str) -> None:
         _say(line)
 
 
+def _describe_expected(execution: dict[str, Any]) -> None:
+    """The workloads declared with ``expect_ready=False``, as last seen."""
+    from piceli.k8s.ops.expect_ready import describe
+
+    for item in execution.get("expected_not_ready", ()):
+        _say(f"  {describe(item)}")
+
+
 def _finish(outcome: dict[str, Any]) -> None:
     from piceli.errors import ERRORS
 
@@ -527,6 +542,7 @@ def _finish(outcome: dict[str, Any]) -> None:
             + (f"; transferred field managers: {', '.join(moved)}" if moved else "")
             + ")"
         )
+    _describe_expected(execution)
     _describe_checks(outcome.get("checks"))
     if failed and outcome.get("diagnosis"):
         from piceli.k8s.ops.executor import precondition_text
@@ -1000,6 +1016,7 @@ def _describe_run(value: dict[str, Any]) -> None:
         f"(execution {value['execution_id'][:12]}, {value.get('at')}): "
         f"{value.get('release_state')}" + (f" ({category})" if category else "")
     )
+    _describe_expected(execution)
     diagnosis = value.get("diagnosis")
     if diagnosis:
         describe_diagnosis(diagnosis, category or str(diagnosis.get("code")))
@@ -1063,6 +1080,17 @@ def status(
                 else f"FAILED: {', '.join(checks['failed'])}"
             )
             _say(f"  {item['name']}: checks {outcome}")
+        if item["name"] == value.get("deployed"):
+            _describe_expected(
+                next(
+                    (
+                        entry
+                        for entry in reversed(item["executions"])
+                        if entry.get("expected_not_ready")
+                    ),
+                    {},
+                )
+            )
     _emit(value)
 
 

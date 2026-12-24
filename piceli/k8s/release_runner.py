@@ -92,6 +92,7 @@ from piceli.k8s.ops.executor import (
     ExecutionLimits,
     PlanExecutor,
 )
+from piceli.k8s.ops.expect_ready import take_expect_ready
 from piceli.k8s.ops.field_diff import field_changes, plan_diffs
 from piceli.k8s.ops.kubernetes_provider import ProviderError
 from piceli.k8s.ops.other_tools import owning_tool
@@ -1094,6 +1095,9 @@ def _compact_actions(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
             **({"replace": action["replace"]} if "replace" in action else {}),
             **({"removes": action["removes"]} if "removes" in action else {}),
             **({"updates_secret": True} if action.get("updates_secret") else {}),
+            **(
+                {"expected_not_ready": True} if action.get("expected_not_ready") else {}
+            ),
             **({"cluster_scoped": True} if not action["resource"]["namespace"] else {}),
             # A plan deletes only objects this release's owner wrote that it
             # no longer declares (a prune): the approval policy's ``prune``.
@@ -1141,6 +1145,11 @@ def _execution_summary(result: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "failure_category" in result:
         summary["failure_category"] = result["failure_category"]
+    if result.get("expected_not_ready"):
+        # Not failures: declared so, with whether each was ready at the end.
+        summary["expected_not_ready"] = [
+            dict(item) for item in result["expected_not_ready"]
+        ]
     if isinstance(result.get("prune"), Mapping):
         # 0.16.0: when the deletes of a prune started and ended.
         summary["prune"] = dict(result["prune"])
@@ -1612,7 +1621,7 @@ class ReleaseRunner:
             # Offline tokens (version ids); a plan replaces them with keyed
             # fingerprints of the stored values (see ``_plan_create``). The
             # opt-out markers are instructions, never applied.
-            return strip_roll_markers(content_digests(scoped))
+            return take_expect_ready(strip_roll_markers(content_digests(scoped)))
 
         return factory
 
@@ -1699,6 +1708,9 @@ class ReleaseRunner:
                             item.__dict__ for item in resource.dependencies
                         ],
                         "bindings": bindings,
+                        # Another release: its archive says not to wait. Only
+                        # when declared, so other releases keep their names.
+                        **({} if resource.expect_ready else {"expect_ready": False}),
                     }
                 )
             material.append(
@@ -2249,6 +2261,8 @@ class ReleaseRunner:
                 if recorded != external_digest(spec, external[item]):
                     pointers.add(binding.json_pointer)
             changed += [f"{_label(ref)} {pointer}" for pointer in sorted(pointers)]
+            if now[ref].expect_ready != before[ref].expect_ready:
+                changed.append(f"{_label(ref)} expect_ready")
         return changed
 
     def diff(

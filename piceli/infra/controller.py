@@ -101,6 +101,7 @@ from piceli.gitops.controller import (
     _version,
     _version_key,
     error_code,
+    expected_fields,
     failed_verification,
     failure_detail,
     failure_fingerprint,
@@ -4226,6 +4227,7 @@ class CompositionController:
             self._set(
                 record,
                 **pruned,
+                **expected_fields(record, outcome),
                 state="deployed",
                 last_sync=now,
                 deployed_commit=record.get("commit"),

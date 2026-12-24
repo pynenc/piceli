@@ -802,6 +802,51 @@ Upgrading to a Piceli version with these digests adds them to the pod
 templates on the next release: every workload that reads a ConfigMap or
 Secret of its release rolls once.
 
+(expect-ready)=
+## Keep a workload that is not expected to be ready
+
+A release waits until every workload is ready, and fails at once when new pods
+cannot start. Sometimes a workload is broken on purpose, for example to check
+that an alert fires. Say so (0.131.0):
+
+```python
+app.deployment(
+    "alert-test",
+    image="registry.example.org/no-such-image@sha256:" + "0" * 64,
+    expect_ready=False,
+)
+```
+
+Piceli applies it like any other workload, but does not wait for it and does
+not count its pods as a failure. The rest of the app is still waited for, and
+still fails the run. The same argument exists on `stateful_set`, `daemon_set`
+and `job`. A CronJob is never waited for, so it refuses the argument.
+
+- **The plan names it**, also when its object does not change: `expected not
+  ready: Deployment/alert-test`, and `expected_not_ready` in the JSON. The
+  approval hash covers it.
+- **The result says what it was.** When everything else is ready, Piceli looks
+  once: `expected_not_ready` in the result, in `piceli release status`, in the
+  run summary and in the GitOps status and history holds `kind`, `name`,
+  `ready` (true or false) and `at`. If it did become ready, that is shown and
+  is not a failure.
+- **`piceli status`** shows the real health of the workload with `(declared
+  expected not ready)`. It does not lower the app's state, unless the workload
+  is missing.
+- **The live object never carries the mark**, so adding or removing
+  `expect_ready=False` alone restarts no pods. It does make a new release,
+  because the release records it.
+
+A raw manifest (`piceli apply`, a raw composition) says it with the annotation
+`piceli.io/expect-ready: "false"` on the object, which Piceli reads and removes.
+The mark is for Piceli only: `helm upgrade --wait` of an exported chart waits
+for the workload. A volume claim the workload uses is still waited for.
+
+An older Piceli cannot read a release that has this mark, nor plan from a state
+that holds one. To go back to a version before 0.131.0, first deploy without
+the mark and let the marked releases retire (`keep_releases`), or keep the
+newer version.
+
 ## Autoscale a workload
 
 ```python

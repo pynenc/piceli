@@ -64,6 +64,7 @@ from piceli.k8s.ops.discovery import (
     RELEASE_NAMESPACE_ANNOTATION,
     ResourceScope,
 )
+from piceli.k8s.ops.expect_ready import EXPECT_READY_ANNOTATION
 from piceli.k8s.ops.plan import (
     DeploymentComponent,
     DeploymentComposition,
@@ -465,6 +466,7 @@ class App(BaseModel):
         component: str | None = None,
         access: Forward | None = None,
         roll_on_change: bool = True,
+        expect_ready: bool = True,
         topology_spread: TopologySpread | Sequence[TopologySpread] = (),
         pre_stop: PreStop | None = None,
     ) -> Deployment:
@@ -495,6 +497,12 @@ class App(BaseModel):
         to ``False`` for a program that reloads its configuration itself.
         The same argument exists on :meth:`stateful_set` and
         :meth:`daemon_set`.
+
+        ``expect_ready`` (default ``True``): ``False`` declares that the
+        workload is not expected to become ready, for example a fault kept to
+        test an alert. A release applies it but neither waits for it nor fails
+        because of its pods; the plan and the result name it. Also on
+        :meth:`stateful_set`, :meth:`daemon_set` and :meth:`job`.
 
         ``topology_spread`` (0.113.0): one
         :class:`~piceli.app.model.TopologySpread` or several, rendered as
@@ -550,6 +558,7 @@ class App(BaseModel):
                     "selector": dict(selector) if selector is not None else None,
                     "access": access,
                     "roll_on_change": roll_on_change,
+                    "expect_ready": expect_ready,
                 }
             )
         )
@@ -591,6 +600,7 @@ class App(BaseModel):
         labels: Mapping[str, str] | None = None,
         component: str | None = None,
         roll_on_change: bool = True,
+        expect_ready: bool = True,
         topology_spread: TopologySpread | Sequence[TopologySpread] = (),
         pre_stop: PreStop | None = None,
     ) -> StatefulSet:
@@ -663,6 +673,7 @@ class App(BaseModel):
                 "min_ready_seconds": min_ready_seconds,
                 "selector": dict(selector) if selector is not None else None,
                 "roll_on_change": roll_on_change,
+                "expect_ready": expect_ready,
             }
         )
         service = None
@@ -734,6 +745,7 @@ class App(BaseModel):
         labels: Mapping[str, str] | None = None,
         component: str | None = None,
         roll_on_change: bool = True,
+        expect_ready: bool = True,
         pre_stop: PreStop | None = None,
     ) -> DaemonSet:
         """Declare a DaemonSet: one pod on every node that matches.
@@ -781,6 +793,7 @@ class App(BaseModel):
                     "min_ready_seconds": min_ready_seconds,
                     "selector": dict(selector) if selector is not None else None,
                     "roll_on_change": roll_on_change,
+                    "expect_ready": expect_ready,
                 }
             )
         )
@@ -820,6 +833,7 @@ class App(BaseModel):
         ttl_seconds_after_finished: int | None = None,
         labels: Mapping[str, str] | None = None,
         component: str | None = None,
+        expect_ready: bool = True,
     ) -> Job:
         """Declare a Job: pods that run to completion; a release waits for it.
 
@@ -879,6 +893,7 @@ class App(BaseModel):
                     "parallelism": parallelism,
                     "active_deadline_seconds": active_deadline_seconds,
                     "ttl_seconds_after_finished": ttl_seconds_after_finished,
+                    "expect_ready": expect_ready,
                 }
             )
         )
@@ -2149,6 +2164,8 @@ class App(BaseModel):
         if isinstance(item, Workload) and not item.roll_on_change:
             # After the overrides: an override cannot turn the opt-out off.
             exceptions[ROLL_ON_CHANGE_ANNOTATION] = "false"
+        if isinstance(item, Workload) and not item.expect_ready:
+            exceptions[EXPECT_READY_ANNOTATION] = "false"
         if exceptions:
             manifest, *extra = (
                 merge_override(value, {"metadata": {"annotations": exceptions}})

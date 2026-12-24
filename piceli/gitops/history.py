@@ -713,6 +713,11 @@ def _from_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
             }
             for item in plan.get("kept_orphaned") or ()
         ][:MAX_CHANGES],
+        **(
+            {"expected_not_ready": summary["expected_not_ready"]}
+            if summary.get("expected_not_ready")
+            else {}
+        ),
         "started_at": summary.get("created_at"),
         "finished_at": summary.get("finished_at") or summary.get("updated_at"),
         "combined_hash": summary.get("combined_hash"),
@@ -912,6 +917,13 @@ def _entry(
         "unchanged": list(event_.get("unchanged") or []),
         "deleted": list(run.get("deleted") or []),
         "kept_orphaned": list(run.get("kept_orphaned") or []),
+        # Added in 0.131.0: workloads declared expected not ready, with
+        # whether each was ready when the run ended.
+        **(
+            {"expected_not_ready": list(run["expected_not_ready"])}
+            if run.get("expected_not_ready")
+            else {}
+        ),
         "images": {
             name: {k: v for k, v in _dict(item).items() if k != "layers"}
             for name, item in run_images.items()

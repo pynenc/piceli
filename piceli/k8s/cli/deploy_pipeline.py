@@ -295,6 +295,7 @@ def _describe(plan: Any, entry: str) -> None:
                     say(f"{_INDENT}   -> {change['after']}")
                 else:
                     say(f"{_INDENT}{change['path']}")
+        _describe_expected(release)
         for item in release.get("drift", ()):
             _say_wrapped(
                 f"  plan     drift {item['kind']}/{item['name']}: desired fields "
@@ -324,6 +325,18 @@ def _describe(plan: Any, entry: str) -> None:
     say(f"combined hash: {plan.combined_hash}")
 
 
+def _describe_expected(stage: dict[str, Any]) -> None:
+    """The workloads the app declares with ``expect_ready=False``."""
+    names = [
+        f"{item['kind']}/{item['name']}" for item in stage.get("expected_not_ready", ())
+    ]
+    if names:
+        _say_wrapped(
+            "  plan     expected not ready: ",
+            ", ".join(names) + " (applied, not waited for, never a failure)",
+        )
+
+
 def _placeholder_note(preview: dict[str, Any]) -> str:
     return ", ".join(
         f"{name}={state}" for name, state in preview.get("placeholders", {}).items()
@@ -341,6 +354,7 @@ def _describe_preview(preview: dict[str, Any]) -> None:
         f"{c['operation']} {c['kind']}/{c['name']}" for c in preview["changes"]
     )
     _say_wrapped("  plan     preview: ", changes or "no changes")
+    _describe_expected(preview)
     for item in preview.get("drift", ()):
         _say_wrapped(
             f"  plan     drift {item['kind']}/{item['name']}: desired fields "
@@ -717,6 +731,11 @@ def deploy(
         raise typer.Exit(finished[0])
     state = result["state"]
     say(f"deploy {state}: release {result.get('release')}")
+    if result.get("expected_not_ready"):
+        from piceli.k8s.ops.expect_ready import describe as describe_expected
+
+        for item in result["expected_not_ready"]:
+            say(f"  {describe_expected(item)}")
     _export(events, runner, result)
     emit_json(result)
     raise typer.Exit(EXIT_OK)

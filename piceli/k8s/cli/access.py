@@ -206,6 +206,11 @@ def _human_status(document: dict[str, Any], target: str) -> str:
         lines.append(
             f"  {item['health']:<12} {name:<{name_width}}  "
             f"{count:>{count_width}}  {images}".rstrip()
+            + (
+                "  (declared expected not ready)"
+                if item.get("expected_not_ready")
+                else ""
+            )
         )
         lines.extend(f"      {problem}" for problem in item["problems"][:5])
     access = document["access"]
