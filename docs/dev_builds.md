@@ -467,7 +467,9 @@ piceli dev cancel 20261008t071900-ab12 --cluster infra.py:my_cluster
 `recent[]`, `cache {used_bytes, max_bytes, at, lineages}` and, while runs
 are held (0.38.1), `held {cause, message}`. `cache.lineages` (0.53.0) is
 every lineage as the last finished run left it (`at`): `name`, `bytes`,
-`last_used`, `busy`, `run`, `hint` (the branch), `taken_at` and `paused`.
+`last_used`, `busy`, `run`, `hint` (the branch), `taken_at` and `paused`,
+and for a busy one (0.131.0) `expected_bytes`, what its run is expected to grow
+it to (`running ... for 4 min, may reach 55.4 GiB`).
 `dev status` prints the ten largest, one per line (running, paused or
 free), and `--json` lists them all. `piceli dev hosts` shows a docker or
 native host's own cache and lineages the same way, from the budget check
@@ -629,13 +631,19 @@ busy and a new one is made, it starts as a copy of its nearest sibling
 cargo target, reflinked where the filesystem can (`cp --reflink=auto`). The
 sibling may be building meanwhile: after the copy, every copied file whose
 size or modification time no longer matches the sibling's is removed, with
-all of its build unit's entries, so cargo rebuilds just those units. A
-copied cargo workspace stays fresh at its new path. The copy is made only
+all of its build unit's entries, so cargo rebuilds just those units.
+0.131.0: the tree's **own crates** (the packages of `Cargo.lock` without a
+`source`) compile once more in the copy, because their programs hold paths of
+the sibling (`env!("CARGO_BIN_EXE_shop")`, `env!("CARGO_MANIFEST_DIR")`) that
+cargo does not see as changed: a test that starts such a program failed with
+"No such file or directory". Downloaded crates stay built. A lineage that an
+older Piceli copied gets this once too. The copy is made only
 when the sibling fits the run's cap; otherwise the run starts cold. The
 result says `cache.warm: "seeded"` and `cache.seed {from, bytes, seconds,
 method, dropped_units}`, and the run logs `[piceli-dev] lineage
-shop-rust-1a2b3c4d5e/2 (seeded from shop-rust-1a2b3c4d5e/0: ...)`. The
-upload is
+shop-rust-1a2b3c4d5e/2 (seeded from shop-rust-1a2b3c4d5e/0: ...)`. Later runs
+in that lineage log `(warm; seeded from shop-rust-1a2b3c4d5e/0 at
+2027-01-08T09:15:00Z)`. The upload is
 synced into the lineage **keeping the modification time of every unchanged
 file**, so cargo's own fingerprints rebuild only the crates that changed.
 Folders the sync leaves empty are removed too (0.36.0; `target/` and `.git/`
@@ -667,6 +675,27 @@ declared size is **never enforced**, and a full cache is a node under
    The run's log says which applies, for example `[piceli-dev] cache budget:
    36.0 GiB (the cache plus 50% of its disk's 52.0 GiB free, under the
    configured 88.0 GiB)`.
+
+   0.131.0: **a build that will not fit does not start.** When a run ends, the
+   cache remembers how much its command added to its lineage, for 30 days, also
+   after that lineage is evicted. The next run of that command is expected to
+   add as much (a new lineage that starts as a copy: the copy too). That, and
+   what the running runs are still expected to write, must leave 15% of the
+   disk free. If it does not:
+   - idle lineages are evicted first, least recently used first, never the
+     run's own: `[piceli-dev] cache room: evicted 1 idle lineage(s), 42.8 GiB,
+     before this run starts`;
+   - when even all of them would not be enough, none is evicted and the run ends
+     at once with `dev-cache-no-room` and the numbers. So does a build expected
+     to be larger than the whole budget when no other run is building.
+
+   A run expected to add 1 GiB or less always starts. So does one whose size is
+   not known: the first run of a command, or one whose only known size also
+   counts what other commands built (the log then says it may be stopped while
+   it builds). For those the stop below stays the guard. The result has the
+   numbers in `cache.admission` (`expected_growth_bytes`,
+   `running_growth_bytes`, `fs_free_bytes`, `floor_bytes`). `piceli dev cache
+   clear` also forgets the expected sizes.
 2. **During a run** (0.38.1). The run's lineage has a **cap**: the budget
    less what the rest of the cache held when the run took it. Every 15
    seconds the wrapper reads the cache's disk (cheap); only when the disk
@@ -713,7 +742,8 @@ say so (`held`). The controller never creates a Job in `piceli-dev`.
 
 A cache still over its budget raises the controller's `cache-over-budget`
 alarm, a node under disk pressure `node-disk-pressure` ({doc}`gitops`). On
-a docker or native build host only the budget applies, not the disk floor.
+a docker or native build host only the budget applies, not the disk floor (nor,
+0.131.0, the check that a build fits before it starts).
 
 The dev cache never feeds release builds: untrusted development code cannot
 reach an image the controller deploys.
@@ -1235,6 +1265,7 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-registry-src-damaged` | A crate's extracted source in the cargo home was damaged again after a fresh extraction, or could not be removed (0.77.0) | Check the build host's disk and memory; `piceli dev cache clear --registry-src` |
 | `dev-run-timed-out` | Over the profile's `timeout` (process group killed) | Split the command or find what hangs |
 | `dev-cache-over-cap` | The run's lineage grew past its cap (the budget less the rest of the cache), or grew while the cache's disk was under 15% free, and no other run held a lineage (0.53.0: while others do, the run pauses or continues instead); the run was stopped and the lineage evicted | Run again (cold); if it repeats, raise `cache_size` or `cache_budget`, or give the build host its own `BuildHost(cache_max="300Gi")` (0.48.0) |
+| `dev-cache-no-room` | 0.131.0: refused before the command started: the build is expected to leave the cache's disk under 15% free, or to be larger than the cache's budget, even with every idle lineage evicted | Run again when the running runs it names end; else free the disk, or raise the budget it names |
 | `dev-run-out-of-memory` | Killed at the memory limit | Lower `CARGO_BUILD_JOBS` or ask for a bigger profile |
 | `dev-run-failed` | The pod ended without a result or could not start | Check the image; report it |
 | `dev-run-cancelled` | The Job was deleted (Ctrl-C) | Run again when wanted |

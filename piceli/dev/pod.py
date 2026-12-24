@@ -29,6 +29,9 @@ shared cache is ``/cache`` (the ``piceli-dev-cache`` claim).
    0.53.0: while other runs hold lineages, the youngest running run pauses
    instead (``SIGSTOP``) and resumes once room appears, and the others
    continue; only a run alone in the cache is stopped.
+   0.131.0: before the command, idle lineages go until what the build is
+   expected to add fits on the disk, or the run is refused
+   (``dev-cache-no-room``, :class:`Admission`).
 5. Evict to the budget again (0.38.1; 0.53.0: its report lists the
    lineages), print one ``PICELI-DEV-RESULT {json}`` line, copy requested artifacts to ``/work/out/artifacts.tar.gz``
    and wait for the client to take them.
@@ -929,6 +932,8 @@ def shrink(
     max_bytes: int,
     min_free_ratio: float,
     free_share: float = 0.0,
+    reserve: int = 0,
+    spare: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Evict ``units`` (``(last_used, bytes, name, remove)``), least recently
     used first, while the cache is over ``max_bytes`` or its filesystem has
@@ -941,7 +946,12 @@ def shrink(
 
     ``held`` is what busy units hold (counted, never evicted) and ``other``
     what is not evictable. ``remove()`` returns whether the unit went.
+
+    0.131.0: ``reserve`` bytes must stay free above that floor too; when not
+    even every unit's bytes give them, nothing goes for them. The units named
+    in ``spare`` go last, and only over the budget, never for the disk.
     """
+    spared = frozenset(spare)
     used = held + other + sum(size for _at, size, _name, _remove in units)
     cap_bytes = max_bytes
     if free_share > 0:
@@ -949,17 +959,24 @@ def shrink(
         max_bytes = min(max_bytes, used + int(free_now * free_share))
     evicted: list[str] = []
     freed = 0
+    if reserve > 0:
+        free, total = filesystem(cache)
+        gain = sum(size for _at, size, name, _remove in units if name not in spared)
+        if free + gain < total * min_free_ratio + reserve:
+            reserve = 0
 
     def low() -> bool:
         if min_free_ratio <= 0:
             return False
         free, total = filesystem(cache)
-        return total > 0 and free < total * min_free_ratio
+        return total > 0 and free < total * min_free_ratio + reserve
 
     why = None
-    for _at, size, name, remove in sorted(units, key=lambda item: item[0]):
+    for _at, size, name, remove in sorted(
+        units, key=lambda item: (item[2] in spared, item[0])
+    ):
         over = used > max_bytes
-        if not over and not low():
+        if not over and (name in spared or not low()):
             break
         why = why or ("over-budget" if over else "filesystem-low")
         if remove():
@@ -1016,6 +1033,8 @@ def _listed(path: Path, meta: dict[str, Any], *, busy: bool) -> dict[str, Any]:
         "hint": meta.get("hint"),
         "taken_at": meta.get("taken_at") if busy else None,
         "paused": meta.get("paused") if busy else None,
+        # 0.131.0: what the run that holds it is expected to grow it to.
+        **({"expected_bytes": meta["expects"]} if busy and "expects" in meta else {}),
     }
 
 
@@ -1025,6 +1044,8 @@ def evict(
     *,
     min_free_ratio: float = 0.0,
     free_share: float = 0.0,
+    reserve: int = 0,
+    spare: Iterable[str] = (),
     now: float | None = None,
 ) -> dict[str, Any]:
     """Keep the development cache within its budget (0.35.0: everything in
@@ -1048,6 +1069,8 @@ def evict(
     0.103.0: the stored outputs (``outputs/<name>/<key>``,
     :func:`piceli.dev.outputs.units`) are evicted with the free lineages,
     oldest first; ``evicted`` names them so.
+
+    0.131.0: ``reserve`` and ``spare``: see :func:`shrink`.
     """
     now = time.time() if now is None else now
     cache.mkdir(parents=True, exist_ok=True)
@@ -1087,6 +1110,7 @@ def evict(
                 )
                 meta.pop("taken_at", None)
                 meta.pop("paused", None)
+                meta.pop("expects", None)
                 if meta.get("run"):  # a killed run's mark
                     meta["last_run"] = meta.pop("run")
                 _write_meta(path, meta)
@@ -1111,7 +1135,17 @@ def evict(
             cache, ("lineages", QUARANTINE, outputs.OUTPUTS), now
         )
         listed.extend(quarantined(cache))
-        report = shrink(cache, units, held, other, limit, min_free_ratio, free_share)
+        report = shrink(
+            cache,
+            units,
+            held,
+            other,
+            limit,
+            min_free_ratio,
+            free_share,
+            reserve,
+            spare,
+        )
     finally:
         for descriptor in locks:
             os.close(descriptor)
@@ -1368,9 +1402,24 @@ class Lineage:
         #: 0.61.0: seconds the run waited for a busy lineage warm for it.
         self.waited = waited
 
-    def release(self, hint: str | None, run: str, command: str | None = None) -> None:
+    def give_back(self) -> None:
+        """0.131.0: the run was refused before it touched the lineage: as it
+        was before the run took it (a new one goes)."""
         meta = _read_meta(self.path)
-        for key in ("taken_at", "run", "paused"):
+        if not self.warm and not (self.path / "target").exists():
+            self.drop()
+            return
+        for key in ("taken_at", "run", "paused", "expects"):
+            meta.pop(key, None)
+        try:
+            _write_meta(self.path, meta)
+        finally:
+            os.close(self.descriptor)
+
+    def release(self, hint: str | None, run: str, command: str | None = None) -> int:
+        """Record the run and free the lineage; the bytes it holds."""
+        meta = _read_meta(self.path)
+        for key in ("taken_at", "run", "paused", "expects"):
             meta.pop(key, None)
         now = time.time()
         meta.update(
@@ -1387,10 +1436,9 @@ class Lineage:
             meta["commands"] = dict(
                 sorted(done.items(), key=lambda item: -float(item[1]))[:COMMAND_KEYS]
             )
-        partial = self.path / ".meta.json.partial"
-        partial.write_text(json.dumps(meta))
-        os.replace(partial, self.path / "meta.json")
+        _write_meta(self.path, meta)
         os.close(self.descriptor)
+        return int(meta["bytes"])
 
     def drop(self) -> int:
         """0.38.1: remove the lineage (it went over its cap) while still
@@ -1500,6 +1548,20 @@ def nearest(
         if ranked:
             return min(ranked, key=lambda entry: entry[:2])[2]
     return max(items, key=recent)
+
+
+def _seeded(lineage: Path) -> str:
+    """0.131.0: when a lineage began as a copy, and of which."""
+    meta = _read_meta(lineage)
+    if not meta.get("seeded_from"):
+        return ""
+    at = meta.get("seeded_at")  # none: seeded before 0.131.0
+    when = (
+        time.strftime(" at %Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        if isinstance(at, int | float)
+        else ""
+    )
+    return f"; seeded from {meta['seeded_from']}{when}"
 
 
 def _warmth(lineage: Lineage) -> str:
@@ -1615,7 +1677,7 @@ def take_lineage(
                 # 0.35.0: a lineage whose run never releases it (a killed
                 # pod) keeps this mark; the next eviction measures it again.
                 # 0.53.0: with its run, for the budget report.
-                meta = {k: v for k, v in meta.items() if k != "paused"}
+                meta = {k: v for k, v in meta.items() if k not in ("paused", "expects")}
                 _write_meta(
                     path,
                     {**meta, "taken_at": time.time(), "run": spec.get("run")},
@@ -1633,6 +1695,362 @@ def take_lineage(
         if clock() >= deadline:
             raise RunError("dev-run-timed-out", "no free lineage in time")
         time.sleep(float(spec.get("poll_seconds") or 0.5))
+
+
+# ---------------------------------------------- room before a run (0.131.0)
+#: 0.131.0: how big lineages were when their runs ended, at the cache's root:
+#: ``{"<lineage key>/<command key>/<kind>": {end, grew, complete, alone, at}}``.
+#: It outlives the lineages, so a cold build's size is known.
+SIZES_FILE = ".piceli-sizes.json"
+MAX_SIZES = 256
+#: An older record says little about today's build.
+SIZE_TTL_SECONDS = 30 * 86400
+
+
+def _read_sizes(cache: Path) -> dict[str, dict[str, Any]]:
+    try:
+        value = json.loads((cache / SIZES_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    oldest = time.time() - SIZE_TTL_SECONDS
+    return {
+        name: item
+        for name, item in (value.items() if isinstance(value, dict) else ())
+        if isinstance(item, dict) and float(item.get("at") or 0) > oldest
+    }
+
+
+def _write_sizes(cache: Path, sizes: Mapping[str, dict[str, Any]]) -> None:
+    newest = sorted(sizes.items(), key=lambda item: -float(item[1]["at"]))
+    partial = cache / f"{SIZES_FILE}.partial"
+    partial.write_text(json.dumps(dict(newest[:MAX_SIZES]), sort_keys=True))
+    os.replace(partial, cache / SIZES_FILE)
+
+
+def _forget_sizes(cache: Path, lineage: str | None) -> None:
+    """``piceli dev cache clear``: forget what the builds of ``lineage``
+    (``KEY/N``, ``KEY``, a root source name; ``None``: all) are expected to
+    need, also when no lineage of it is left."""
+    if not (cache / SIZES_FILE).is_file():
+        return
+    with contextlib.suppress(OSError), _Locked(cache):
+        kept = {}
+        for name, item in _read_sizes(cache).items():
+            key = name.split("/", 1)[0]
+            if lineage is not None and not (
+                key == lineage.split("/", 1)[0] or key.startswith(f"{lineage}-")
+            ):
+                kept[name] = item
+        _write_sizes(cache, kept)
+
+
+def _kind(lineage: Lineage) -> str:
+    """How a lineage a run took starts: ``new``, ``other`` (built before by
+    other commands only) or ``warm``; a copy is ``seeded``."""
+    if not lineage.warm:
+        return "new"
+    return "other" if lineage.command_warm is False else "warm"
+
+
+def record_size(
+    cache: Path,
+    spec: dict[str, Any],
+    kind: str,
+    start: int,
+    end: int,
+    *,
+    complete: bool,
+    alone: bool,
+) -> None:
+    """0.131.0: a run's lineage held ``start`` bytes before its command and
+    ``end`` after. A run that did not pass (``complete`` false) only raises
+    what is known. ``alone``: no other command built in the lineage."""
+    command = command_key(spec)
+    if not command:
+        return
+    name = f"{spec['lineage_key']}/{command}/{kind}"
+    found = {"end": end, "grew": max(0, end - start)}
+    try:
+        with _Locked(cache):
+            sizes = _read_sizes(cache)
+            known = sizes.get(name)
+            if known and not complete:
+                complete = bool(known.get("complete")) and end <= int(known["end"])
+                found = {key: max(found[key], int(known[key])) for key in found}
+            sizes[name] = {
+                **found, "complete": complete, "alone": alone, "at": time.time(),
+            }  # fmt: skip
+            _write_sizes(cache, sizes)
+    except OSError:
+        pass  # bookkeeping, never a reason to fail the run
+
+
+def expected_growth(
+    cache: Path, spec: dict[str, Any], kind: str, start: int, sibling: int = 0
+) -> tuple[int, int]:
+    """0.131.0: the bytes a run is expected to add to a lineage of ``start``
+    bytes: ``(least, likely)``, from how the last runs of its command ended.
+
+    They differ when the only known size also counts what other commands
+    built. ``sibling``: the size of a lineage that finished this command.
+    ``(0, 0)`` when nothing is known."""
+    command = command_key(spec)
+    prefix = f"{spec['lineage_key']}/{command}/"
+    known = {
+        name: item
+        for name, item in (_read_sizes(cache) if command else {}).items()
+        if name.startswith(prefix)
+    }
+    own = known.get(prefix + kind)
+    least = 0
+    if own:
+        least = max(0, min(int(own["grew"]), int(own["end"]) - start))
+        if own.get("complete"):
+            return least, least
+    if kind not in ("new", "other"):
+        return least, least
+    least = likely = max(least, sibling - start)
+    if known:
+        last = max(known.values(), key=lambda item: float(item["at"]))
+        likely = max(least, int(last["end"]) - start)
+        if last.get("alone"):
+            least = likely
+    return least, likely
+
+
+def _busy(path: Path) -> bool:
+    descriptor = _try_lock(path)
+    if descriptor is not None:
+        os.close(descriptor)
+    return descriptor is None
+
+
+def running_growth(cache: Path, own: Path, *, measure: bool) -> tuple[int, int]:
+    """0.131.0: the bytes other running runs are still expected to write, and
+    how many of them. ``measure`` reads their lineages' sizes now (``du``);
+    otherwise their last measured size counts, which can only be too small."""
+    total = runs = 0
+    for path in sorted((cache / "lineages").glob("*/*")):
+        if path == own or not path.name.isdigit():
+            continue
+        meta = _read_meta(path)
+        expects = meta.get("expects")
+        if not isinstance(expects, int) or not _busy(path):
+            continue
+        left = expects - (du(path) if measure else int(meta.get("bytes") or 0))
+        if left > 0:
+            total, runs = total + left, runs + 1
+    return total, runs
+
+
+def _reflinks(folder: Path) -> bool:
+    """Whether a copy in ``folder`` takes no space of its own."""
+    one, two = folder / ".piceli-reflink", folder / ".piceli-reflink.copy"
+    try:
+        one.write_bytes(b"0" * 8192)
+        done = subprocess.run(
+            ["cp", "--reflink=always", str(one), str(two)],
+            capture_output=True, check=False,
+        )  # fmt: skip
+        return done.returncode == 0
+    except OSError:
+        return False
+    finally:
+        one.unlink(missing_ok=True)
+        two.unlink(missing_ok=True)
+
+
+def preferred(
+    cache: Path, spec: dict[str, Any], near: DeltaSource | None
+) -> tuple[str, ...]:
+    """0.131.0: the free lineage this run would take, for :func:`evict` to
+    spare (none: ``()``)."""
+    root = cache / "lineages" / str(spec["lineage_key"])
+    items = []
+    for path in sorted(root.glob("*")):
+        if path.name.isdigit() and path.is_dir() and not _busy(path):
+            meta = _read_meta(path)
+            if not meta.get("quarantined") and not meta.get("damaged"):
+                items.append((meta, path))
+    best = nearest(items, spec.get("lineage_hint"), near, command_key(spec))
+    return (f"{root.name}/{best[1].name}",) if best else ()
+
+
+class Admission:
+    """0.131.0: whether a run that took ``lineage`` has room to build, before
+    its command starts (:meth:`decide`).
+
+    The run is expected to add what the last run of its command added
+    (:func:`expected_growth`), a copied lineage its copy too. That, plus what
+    running runs are still expected to write, must leave the cache's disk its
+    floor (``min_free_ratio``) free. Idle lineages are evicted for it, least
+    recently used first, never the run's own nor the one it copies; none goes
+    when all of them would not be enough. Without room the run is refused.
+    A run expected to grow by ``slack`` at most is always admitted: the stop
+    during a run (:class:`CacheWatch`) would not end it either.
+    """
+
+    def __init__(
+        self,
+        cache: Path,
+        lineage: Lineage,
+        spec: dict[str, Any],
+        *,
+        limit: int,
+        cap: int,
+        other_bytes: int,
+        min_free_ratio: float,
+        slack: int,
+        emit: Callable[[str], None],
+    ) -> None:
+        self.cache = cache
+        self.lineage = lineage
+        self.spec = spec
+        self.limit = limit
+        self.cap = cap
+        #: What the budget leaves a lineage that is alone in the cache.
+        self.alone_cap = max(0, limit - other_bytes)
+        self.ratio = min_free_ratio
+        self.slack = slack
+        self.emit = emit
+        #: The lineage to copy, when there is room for the copy.
+        self.seed_from = lineage.seed_from
+        self.running: tuple[int, int] = (0, 0)
+        #: The evictions made for the run (:func:`evict`'s reports).
+        self.evictions: list[dict[str, Any]] = []
+        self.report: dict[str, Any] = {}
+        self._over_budget = False
+
+    def _plans(self) -> list[tuple[str, int, int, int, int]]:
+        """``(kind, start, copied, least, likely)``, the preferred one first."""
+        found = []
+        source, sibling = self.lineage.seed_from, 0
+        if source is not None:
+            meta = _read_meta(source)
+            size = int(meta.get("bytes") or 0) or du(source)
+            if _finished(meta, command_key(self.spec)):
+                sibling = size
+            if size <= self.cap:
+                copied = 0 if _reflinks(self.lineage.path) else size
+                least, likely = expected_growth(self.cache, self.spec, "seeded", size)
+                found.append(("seeded", size, copied, copied + least, copied + likely))
+        kind = _kind(self.lineage)
+        start = int(_read_meta(self.lineage.path).get("bytes") or 0)
+        growth = expected_growth(self.cache, self.spec, kind, start, sibling)
+        return [*found, (kind, start, 0, *growth)]
+
+    def _free(self) -> int:
+        free, total = filesystem(self.cache)
+        return free - int(total * self.ratio)
+
+    def _fits(self, grow: int, end: int) -> bool:
+        if grow <= self.slack:
+            return True
+        self._over_budget = end > self.alone_cap and not any(
+            path != self.lineage.path and path.name.isdigit() and _busy(path)
+            for path in (self.cache / "lineages").glob("*/*")
+        )
+        if self._over_budget:
+            return False
+        self.running = running_growth(self.cache, self.lineage.path, measure=False)
+        if self._free() >= grow + self.running[0]:
+            return True
+        if self.running[0]:
+            self.running = running_growth(self.cache, self.lineage.path, measure=True)
+            if self._free() >= grow + self.running[0]:
+                return True
+        source = self.lineage.seed_from
+        report = evict(
+            self.cache,
+            self.limit,
+            min_free_ratio=self.ratio,
+            reserve=grow + self.running[0],
+            spare=() if source is None else (f"{source.parent.name}/{source.name}",),
+        )
+        if report["evicted"]:
+            self.evictions.append(report)
+            self.emit(
+                f"[piceli-dev] cache room: evicted {len(report['evicted'])} idle "
+                f"lineage(s), {report['freed_bytes'] / 2**30:.1f} GiB, before this "
+                "run starts"
+            )
+        return self._free() >= grow + self.running[0]
+
+    def decide(self) -> None:
+        """Make room, or refuse the run; records what it is expected to grow
+        to (``expects`` in the lineage's meta) for the runs after it.
+
+        :raises RunError: ``dev-cache-no-room``."""
+        _free, total = filesystem(self.cache)
+        if self.ratio <= 0 or not total:
+            return
+        gib = 2**30
+        plans = self._plans()
+        small = plans[0][4] <= self.slack  # admitted anyway: waits for nobody
+        # One run at a time, so each counts the ones before it.
+        with contextlib.nullcontext() if small else _Locked(self.cache):
+            for kind, start, copied, least, likely in plans:
+                grow = next(
+                    (
+                        size
+                        for size in dict.fromkeys((likely, least))
+                        if self._fits(size, start + size - copied)
+                    ),
+                    None,
+                )
+                free, _total = filesystem(self.cache)
+                self.report = {
+                    "kind": kind,
+                    "expected_growth_bytes": likely if grow is None else grow,
+                    "running_growth_bytes": self.running[0],
+                    "fs_free_bytes": free,
+                    "floor_bytes": int(total * self.ratio),
+                }
+                if grow is not None:
+                    break
+            else:
+                raise RunError(
+                    "dev-cache-no-room",
+                    self._refusal(least, start),
+                    admission={**self.report, "expected_growth_bytes": least},
+                )
+            if kind != "seeded":
+                self.seed_from = None
+            meta = _read_meta(self.lineage.path)
+            _write_meta(self.lineage.path, {**meta, "expects": start + grow - copied})
+        if likely > self.slack:
+            others, runs = self.running
+            self.emit(
+                f"[piceli-dev] cache room: this run may add {likely / gib:.1f} GiB"
+                + (f" and {runs} running run(s) {others / gib:.1f} GiB" if runs else "")
+                + f"; the disk has {free / gib:.1f} GiB free and keeps "
+                f"{total * self.ratio / gib:.1f} GiB"
+                + ("" if grow == likely else ": it may be stopped while it builds")
+            )
+
+    def _refusal(self, grow: int, start: int) -> str:
+        gib = 2**30
+        size = f"its lineage is expected to grow by {grow / gib:.1f} GiB"
+        if self._over_budget:
+            return (
+                f"run refused before it started: {size} to "
+                f"{(start + grow) / gib:.1f} GiB, more than the "
+                f"{self.alone_cap / gib:.1f} GiB the cache's budget leaves one lineage"
+            )
+        free, total = filesystem(self.cache)
+        others, runs = self.running
+        return (
+            f"run refused before it started: {size}, and the cache's disk has "
+            f"{free / gib:.1f} GiB free, of which {total * self.ratio / gib:.1f} GiB "
+            f"({self.ratio:.0%}) must stay free"
+            + (
+                f" and {runs} running run(s) are expected to take {others / gib:.1f} "
+                "GiB (run again when they end)"
+                if runs
+                else ""
+            )
+            + "; evicting every idle lineage would not make enough room"
+        )
 
 
 #: 0.53.0: the directories of a cargo profile whose entries are named after
@@ -1743,7 +2161,7 @@ def seed_lineage(lineage: Path, source: Path, cap: int) -> dict[str, Any] | None
     files keep their mtime)."""
     known = _read_meta(source)
     size = int(known.get("bytes") or 0) or du(source)
-    if size > cap:
+    if size > cap or not (source / "target").is_dir():  # gone since it was chosen
         return None
     began = time.monotonic()
     method = "copytree"
@@ -1763,7 +2181,8 @@ def seed_lineage(lineage: Path, source: Path, cap: int) -> dict[str, Any] | None
     held = du(lineage)
     meta = _read_meta(lineage)
     meta.pop("materialized", None)
-    meta.update(seeded_from=name, bytes=held)
+    meta.pop("own_crates_aged", None)
+    meta.update(seeded_from=name, seeded_at=time.time(), bytes=held)
     if known.get("fetched"):
         meta["fetched"] = known["fetched"]
     _write_meta(lineage, meta)
@@ -1774,6 +2193,62 @@ def seed_lineage(lineage: Path, source: Path, cap: int) -> dict[str, Any] | None
         "method": method,
         "dropped_units": dropped,
     }
+
+
+# ------------------------------------------- a seeded lineage's crates (0.131.0)
+_LOCKED_NAME = re.compile(r"""^name\s*=\s*["']([^"']+)["']""", re.MULTILINE)
+_LOCKED_SOURCE = re.compile(r"^source\s*=", re.MULTILINE)
+_PACKAGE_NAME = re.compile(
+    r"""^\[package\]\s*$(?:\n(?!\[).*)*?\nname\s*=\s*["']([^"']+)["']""", re.MULTILINE
+)
+
+
+def own_crates(tree: Path) -> set[str]:
+    """0.131.0: the crates whose source is the tree itself (path crates): the
+    packages of its ``Cargo.lock`` files that name no ``source``; without a
+    lock file, every ``Cargo.toml``'s package."""
+    locks: list[Path] = []
+    manifests: list[Path] = []
+    for directory, dirs, files in os.walk(tree):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git", "node_modules")]
+        if "Cargo.lock" in files:
+            locks.append(Path(directory) / "Cargo.lock")
+        if "Cargo.toml" in files:
+            manifests.append(Path(directory) / "Cargo.toml")
+    names: set[str] = set()
+    for lock in locks:
+        for package in lock.read_text(errors="replace").split("[[package]]")[1:]:
+            found = _LOCKED_NAME.search(package)
+            if found and not _LOCKED_SOURCE.search(package):
+                names.add(found.group(1))
+    if not locks:
+        for manifest in manifests:
+            found = _PACKAGE_NAME.search(manifest.read_text(errors="replace"))
+            if found:
+                names.add(found.group(1))
+    return names
+
+
+def age_crates(target: Path, names: Iterable[str]) -> list[str]:
+    """0.131.0: forget that ``names`` are built in ``target``, so cargo
+    compiles each once more; the crates that were.
+
+    Cargo keeps a path crate fresh when its workspace moves (paths in its
+    records are relative) and ignores that ``CARGO_MANIFEST_DIR`` and
+    ``CARGO_BIN_EXE_*`` changed. Only the records go; the artifacts are
+    written again in place."""
+    wanted = {_crate(name) for name in names}
+    aged: set[str] = set()
+    for record in rust_paths.records(target):
+        if record.name == ".fingerprint":  # <name>-<hash>/ in one folder
+            units = [(unit.name.rpartition("-")[0], unit) for unit in record.iterdir()]
+        else:  # cargo 1.100: build/<name>/<hash>/fingerprint
+            units = [(record.parent.parent.name, record)]
+        for name, unit in units:
+            if _crate(name) in wanted:
+                shutil.rmtree(unit)
+                aged.add(name)
+    return sorted(aged)
 
 
 def _same(source: Path, dest: Path) -> bool:
@@ -2483,6 +2958,8 @@ def clear_cache(
             cleared.append({"lineage": name, "bytes": size})
         finally:
             os.close(descriptor)
+    if not crates:
+        _forget_sizes(cache, lineage)
     return result
 
 
@@ -3000,6 +3477,9 @@ def main(
     limit: int | None = None
     watch: CacheWatch | None = None
     min_free = float(spec.get("cache_min_free_ratio") or 0)
+    slack = int(spec.get("cache_growth_slack_bytes") or GROWTH_SLACK_BYTES)
+    refused = False  # 0.131.0: no room; the lineage goes back untouched
+    started_as = "new"
     tree = work / "tree"
     collected = False
     passed = False
@@ -3075,7 +3555,17 @@ def main(
         timeline.phase("lineage")
         limit = int(spec.get("cache_max_bytes") or 1 << 62)
         share = float(spec.get("cache_free_share") or 0)
-        budget = evict(cache, limit, min_free_ratio=min_free, free_share=share)
+        if toolchain != "none":
+            spec = {**spec, "lineage_key": f"{spec['lineage_key']}-{toolchain}"}
+        near = sources[0] if sources else None
+        budget = evict(
+            cache,
+            limit,
+            min_free_ratio=min_free,
+            free_share=share,
+            # 0.131.0: never this run's own lineage for the disk's sake.
+            spare=preferred(cache, spec, near),
+        )
         if share > 0:
             # 0.90.0: the run's budget, fixed for the run: the smaller of the
             # configured one and the cache plus a share of its disk's free space.
@@ -3094,24 +3584,52 @@ def main(
                 + (", its disk is nearly full" if budget["fs_low"] else "")
                 + "; piceli dev cache clear"
             )
-        if toolchain != "none":
-            spec = {**spec, "lineage_key": f"{spec['lineage_key']}-{toolchain}"}
         # 0.71.0: a lineage whose files the filesystem cannot read (EUCLEAN,
         # EIO: a damaged folder on the node's disk) is set aside and the run
         # continues once on a new lineage.
         set_aside: dict[str, Any] | None = None
         while True:
-            lineage = take_lineage(cache, spec, clock, sources[0] if sources else None)
+            lineage = take_lineage(cache, spec, clock, near)
             # 0.38.1: the lineage's cap is the budget less what the rest of the
             # cache held (other lineages, toolchains, cargo's home, mirrors).
             taken = _read_meta(lineage.path)
             taken_bytes = int(taken.get("bytes") or 0)
             cap = max(0, limit - (int(budget["used_bytes"]) - taken_bytes))
+            result["cache"] = {
+                "lineage": f"{lineage.path.parent.name}/{lineage.path.name}",
+                "used_bytes": budget["used_bytes"],
+                "max_bytes": limit,
+            }
+            # 0.131.0: room for the build first, or no build.
+            admission = Admission(
+                cache,
+                lineage,
+                spec,
+                limit=limit,
+                cap=cap,
+                other_bytes=int(budget["other_bytes"]),
+                min_free_ratio=min_free,
+                slack=slack,
+                emit=emit,
+            )
+            try:
+                admission.decide()
+            except RunError as error:
+                refused = True
+                emit(f"[piceli-dev] {error}")
+                raise
+            for made in admission.evictions:
+                budget = {
+                    **made,
+                    "evicted": [*budget["evicted"], *made["evicted"]],
+                    "freed_bytes": budget["freed_bytes"] + made["freed_bytes"],
+                }
+                cap = max(0, limit - (int(budget["used_bytes"]) - taken_bytes))
             seeded = None
-            if lineage.seed_from is not None:
+            if admission.seed_from is not None:
                 # 0.53.0: a new lineage starts from a copy of its nearest sibling.
                 try:
-                    seeded = seed_lineage(lineage.path, lineage.seed_from, cap)
+                    seeded = seed_lineage(lineage.path, admission.seed_from, cap)
                 except OSError as error:
                     emit(
                         f"[piceli-dev] seeding the lineage failed, it starts cold: {error}"
@@ -3137,6 +3655,7 @@ def main(
                     {"warm_wait_seconds": lineage.waited} if lineage.waited >= 1 else {}
                 ),
                 **({"seed": seeded} if seeded else {}),
+                **({"admission": admission.report} if admission.report else {}),
                 "evicted": budget["evicted"],
                 "used_bytes": budget["used_bytes"],
                 "max_bytes": limit,
@@ -3163,9 +3682,10 @@ def main(
                     f"in {seeded['seconds']:.1f} s by {seeded['method']}, "
                     f"{seeded['dropped_units']} unit(s) to rebuild)"
                     if seeded
-                    else f"({_warmth(lineage)})"
+                    else f"({_warmth(lineage)}{_seeded(lineage.path)})"
                 )
             )
+            started_as = "seeded" if seeded else _kind(lineage)
             timeline.phase("sync")
             try:
                 lineage_tree = lineage.path / "tree"
@@ -3299,6 +3819,18 @@ def main(
             fixed=rust_paths.select(env, cache, [cwd]),
             say=lambda text: emit(f"[piceli-dev] {text}"),
         )
+        meta = _read_meta(lineage.path)
+        if meta.get("seeded_from") and not meta.get("own_crates_aged"):
+            # 0.131.0: once, also in a lineage an older Piceli seeded.
+            aged = age_crates(target, own_crates(lineage.path / "tree"))
+            _write_meta(lineage.path, {**meta, "own_crates_aged": True})
+            result["cache"]["own_crates_aged"] = len(aged)
+            if aged:
+                emit(
+                    f"[piceli-dev] seeded from {meta['seeded_from']}: the tree's own "
+                    f"{len(aged)} crate(s) compile once more, so that no program "
+                    "keeps a path of that lineage; downloaded crates stay built"
+                )
         cargo_home = rust_paths.cargo_home(env)
         env["PICELI_DEV_RUN"] = str(spec.get("run"))
         declared = dict(spec.get("toolchains") or {})
@@ -3379,7 +3911,7 @@ def main(
             min_free_ratio=min_free,
             every=float(spec.get("cache_watch_seconds") or WATCH_SECONDS),
             measure_every=float(spec.get("cache_measure_seconds") or MEASURE_SECONDS),
-            slack=int(spec.get("cache_growth_slack_bytes") or GROWTH_SLACK_BYTES),
+            slack=slack,
             # 0.53.0: pause instead of stop while other runs hold lineages.
             lineages=lambda: list(room.get("lineages") or ()),
             taken_at=float(taken.get("taken_at") or time.time()),
@@ -3718,9 +4250,13 @@ def main(
                 claim.close()
         dropped = None
         if lineage is not None:
+            built = _read_meta(lineage.path).get("commands") or {}
+            held = None
             try:
-                if watch is not None and watch.stopped:
-                    dropped = lineage.drop()
+                if refused:
+                    lineage.give_back()
+                elif watch is not None and watch.stopped:
+                    held = dropped = lineage.drop()
                 elif result["cache"].get("damaged"):
                     # 0.69.0: still damaged after its cold retry (or no time
                     # for one): removed, the next run starts a new lineage.
@@ -3730,13 +4266,23 @@ def main(
                         "removed and the next run starts a new one"
                     )
                 else:
-                    lineage.release(
+                    held = lineage.release(
                         spec.get("lineage_hint"),
                         str(spec.get("run")),
                         command_key(spec),
                     )
             except OSError:
                 pass
+            if held is not None and watch is not None and min_free > 0:
+                record_size(
+                    cache,
+                    spec,
+                    started_as,
+                    watch.start_bytes,
+                    held,
+                    complete=passed,
+                    alone=set(built) <= {command_key(spec)},
+                )
         if limit is not None and lineage is not None:
             # 0.38.1: trim at the end of every run too, so the cache never
             # sits over its budget until the next run starts.

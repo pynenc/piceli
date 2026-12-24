@@ -6610,6 +6610,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "dev",
     ),
     _E(
+        "dev-cache-no-room",
+        "No disk room for the run's build",
+        "0.131.0: the run was refused before its command started, so nothing was built and its cache lineage is as it was. The last run of this command says how much the build adds to its lineage; with that, and what running runs are still expected to write, the cache's disk would have less than 15% free, or this lineage alone would be larger than the cache's budget. Evicting every idle lineage would not have made enough room, so none was evicted for it. Before 0.131.0 such a run was stopped in the middle of its build (`dev-cache-over-cap`), which still happens when a build grows more than expected.",
+        "The message has the numbers. When it names running runs, run again when they end. Otherwise free the disk (other data on it, unused images), or raise `DevBuilds(cache_size=)`, `cache_budget` or `cache_free_share` when the budget is what limits. When this build is much smaller now, `piceli dev cache clear --lineage NAME` also forgets the expected size.",
+        True,
+        "dev",
+    ),
+    _E(
         "dev-lineage-damaged",
         "Run's cache lineage on a damaged disk",
         '0.71.0: syncing the run\'s tree into its lineage failed with a filesystem error inside it (EUCLEAN "Structure needs cleaning", EIO, EBADMSG, EROFS, ENOTEMPTY). The first such lineage is set aside in `cache/quarantine/` and the run continues on a fresh one; this error means the fresh one failed too, or the damaged lineage could be neither moved nor marked.',
