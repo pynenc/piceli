@@ -31,6 +31,10 @@ vulnerabilities, every platform (:mod:`piceli.artifacts.scan`); a fixable
 critical one fails the copy (``image-vulnerable``) before anything is sent.
 ``CopyPlan.scan`` (``--scan-policy FILE``, ``--no-scan``) is part of the plan.
 
+**Files (0.131.0).** ``CopyPlan.append`` (``--append``) adds files as one
+layer while copying, so the target gets a new digest:
+:mod:`piceli.artifacts.copy_append`. Without it nothing here changes.
+
 The receipt (``piceli.copy-receipt.v1``) gives the digest, its media type,
 each platform's manifest, the blobs uploaded and skipped and each referrer.
 Credentials are never printed. Importing this module runs nothing.
@@ -51,8 +55,9 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from piceli.artifacts.image_manifest import INDEX_TYPES, MANIFEST_TYPES
 from piceli.artifacts.mirror import (
@@ -64,6 +69,7 @@ from piceli.artifacts.mirror import (
     _sha,
     mirror_image,
 )
+from piceli.artifacts.oci_layers import LayerError
 from piceli.artifacts.plan import canonical, digest, validate_digest
 from piceli.artifacts.publish import _extend_fallback, referrers
 from piceli.artifacts.registry import (
@@ -74,6 +80,9 @@ from piceli.artifacts.registry import (
     StreamedOciRegistryClient,
 )
 from piceli.artifacts.scan import ScanError, ScanPolicy, scan_registry
+
+if TYPE_CHECKING:
+    from piceli.artifacts.copy_append import AppendFile
 
 COPY_PLAN_REVISION = "piceli.copy-plan.v1"
 COPY_RECEIPT_REVISION = "piceli.copy-receipt.v1"
@@ -156,6 +165,8 @@ class CopyPlan:
     #: 0.94.0: the source is scanned before the copy
     #: (:class:`~piceli.artifacts.scan.ScanPolicy`; ``None``: the default).
     scan: ScanPolicy | None = None
+    #: 0.131.0: the files added as one layer.
+    append: tuple[AppendFile, ...] = ()
 
     @classmethod
     def parse(
@@ -166,10 +177,12 @@ class CopyPlan:
         referrers: bool = True,
         move_tag: bool = False,
         scan: ScanPolicy | None = None,
+        append: tuple[AppendFile, ...] = (),
     ) -> CopyPlan:
         """The plan for ``--from`` and ``--to``. No network.
 
-        :raises CopyError: ``copy-invalid``.
+        :raises CopyError: ``copy-invalid``; ``copy-append-invalid``,
+            ``copy-append-too-large`` (``append``).
         """
         found = CopySource.parse(source)
         try:
@@ -184,9 +197,14 @@ class CopyPlan:
             target.registry == found.repository.registry
             and target.repository == found.repository.repository
             and target.tag is None
+            and not append  # the added files make another image
         ):
             raise CopyError("copy-invalid", "--to is the --from repository")
-        return cls(found, target, referrers, move_tag, scan)
+        if append:
+            from piceli.artifacts.copy_append import check_files
+
+            append = check_files(append)
+        return cls(found, target, referrers, move_tag, scan, append)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -203,6 +221,12 @@ class CopyPlan:
             **(
                 {"scan": self.scan.to_dict()}
                 if self.scan is not None and not self.scan.default
+                else {}
+            ),
+            # 0.131.0: only with files; where they are on this machine is not said.
+            **(
+                {"append": [item.to_dict() for item in self.append]}
+                if self.append
                 else {}
             ),
         }
@@ -279,8 +303,24 @@ class Copier:
             "retries": [],
             "started_at": started,
         }
+        run = self._copy
+        if plan.append:
+            from piceli.artifacts.copy_append import copy_with_files
+
+            receipt.update(
+                digest=None,  # the new image's, once it is known
+                derived_from={
+                    "image": f"{plan.source.repository.registry}/"
+                    f"{plan.source.repository.repository}",
+                    "digest": plan.source.digest,
+                },
+                files={item.path: item.sha256 for item in plan.append},
+                layer=None,
+                not_carried=[],
+            )
+            run = partial(copy_with_files, self)
         try:
-            self._copy(plan, receipt, time.time() + self.timeout, cancel)
+            run(plan, receipt, time.time() + self.timeout, cancel)
         except CopyError as error:
             receipt.update(state="failed", reason=error.code)
             if str(error) != error.code:  # 0.96.0: what the check compared
@@ -289,6 +329,14 @@ class Copier:
             receipt.update(state="failed", reason=error.code, message=str(error))
             if error.details:
                 receipt["vulnerabilities"] = error.details
+        except LayerError as error:  # 0.131.0: a base that takes no layer
+            cause = error.__cause__
+            if isinstance(cause, RegistryError):  # it could not be read
+                receipt.update(
+                    state="failed", reason=cause.reason, error=cause.public()
+                )
+            else:
+                receipt.update(state="failed", reason=error.code, message=str(error))
         except MirrorError as error:
             receipt.update(state="failed", reason=error.code)
         except RegistryError as error:
@@ -315,6 +363,24 @@ class Copier:
         client.retries = self._retries  # one list, in the order they happened
         return client
 
+    def _clients(
+        self, plan: CopyPlan, deadline: float
+    ) -> tuple[StreamedOciRegistryClient, StreamedOciRegistryClient]:
+        """The clients of the source and the target registry."""
+        self._retries.clear()
+        source = self._client(
+            plan.source.repository,
+            self.source_credentials,
+            self.source_ca_file,
+            "pull",
+            "source",
+            deadline,
+        )
+        sink = self._client(
+            plan.target, self.credentials, self.ca_file, "pull,push", "target", deadline
+        )
+        return source, sink
+
     def _copy(
         self,
         plan: CopyPlan,
@@ -325,18 +391,7 @@ class Copier:
         source_repo = plan.source.repository
         target = plan.target
         wanted = plan.source.digest
-        self._retries.clear()
-        source = self._client(
-            source_repo,
-            self.source_credentials,
-            self.source_ca_file,
-            "pull",
-            "source",
-            deadline,
-        )
-        sink = self._client(
-            target, self.credentials, self.ca_file, "pull,push", "target", deadline
-        )
+        source, sink = self._clients(plan, deadline)
         sink.authenticate(target.repository)
         previous = (
             sink.manifest_digest(target.repository, target.tag)
@@ -422,7 +477,7 @@ class Copier:
             or any(item["result"] == "copied" for item in receipt["referrers"])
         )
         receipt["result"] = "copied" if changed else "already-present"
-        self._verify(sink, plan, body, receipt)
+        self._verify(sink, plan, body, receipt, wanted)
         receipt["pull_ref"] = f"{target.registry}/{target.repository}@{wanted}"
 
     def _referrers(self, copy: _Copy, subjects: list[str]) -> list[dict[str, Any]]:
@@ -506,9 +561,10 @@ class Copier:
         plan: CopyPlan,
         body: bytes,
         receipt: Mapping[str, Any],
+        wanted: str,
     ) -> None:
         """Read back what the target serves (module docstring, step 5)."""
-        target, wanted = plan.target, plan.source.digest
+        target = plan.target
         repository = target.repository
         if target.tag is not None:
             tagged = sink.manifest_digest(repository, target.tag)
@@ -576,9 +632,19 @@ def summary(receipt: Mapping[str, Any]) -> str:
     target = receipt["target"]
     tag = f":{target['tag']}" if target.get("tag") else ""
     platforms = ", ".join(sorted(receipt.get("platforms") or {})) or "one platform"
+    added = ""
+    if receipt.get("files"):  # 0.131.0
+        added = (
+            f", {len(receipt['files'])} file(s) added to {receipt['source']['digest']}"
+        )
+        if left := len(receipt.get("not_carried") or ()):
+            added += (
+                f"; {left} signature(s) or other referrer(s) of the base not "
+                "carried: they do not cover the new digest"
+            )
     return (
         f"copied {target['registry']}/{target['repository']}{tag}@{receipt['digest']} "
-        f"({platforms}; {len(receipt.get('referrers') or ())} referrer(s))"
+        f"({platforms}; {len(receipt.get('referrers') or ())} referrer(s)){added}"
     )
 
 

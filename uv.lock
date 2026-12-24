@@ -1834,7 +1834,7 @@ wheels = [
 
 [[package]]
 name = "piceli"
-version = "0.130.0"
+version = "0.131.0"
 source = { editable = "." }
 dependencies = [
     { name = "cron-validator" },

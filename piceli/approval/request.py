@@ -38,6 +38,7 @@ from piceli.k8s.ops.content_digest import (
     SECRET_DIGEST_ANNOTATION,
 )
 from piceli.k8s.ops.discovery import shown_manifest
+from piceli.k8s.ops.expect_ready import EXPECT_READY_ANNOTATION
 from piceli.k8s.ops.secret_versions import (
     PRIVATE_VALUE,
     pointer_parts,
@@ -79,7 +80,10 @@ ENTRY_FIELDS = frozenset(
     | {"hidden", "maybe_unchanged", "follows_secrets", "notes"}
 )
 FIELD_FIELDS = frozenset({"path", "op", "before", "after"})
-NOTES = frozenset({"adoption", "replace", "removes", "metadata_only", "updates_secret"})
+NOTES = frozenset(
+    {"adoption", "replace", "removes", "metadata_only", "updates_secret"}
+    | {"expected_not_ready"}
+)
 _OURS = frozenset({CONFIG_DIGEST_ANNOTATION, SECRET_DIGEST_ANNOTATION})
 _FOLLOWS = "/spec/template/metadata/annotations/" + pointer_token(
     SECRET_DIGEST_ANNOTATION
@@ -127,7 +131,14 @@ def build(
             # In a rollback, a Secret left alone may be one whose value changed
             # since: saying which would tell the agent.
             if given is not None or action["kind"] != "Secret":
-                unchanged.append(f"{action['kind']}/{action['name']}")
+                unchanged.append(
+                    f"{action['kind']}/{action['name']}"
+                    + (
+                        " (expected not ready)"
+                        if action.get("expected_not_ready")
+                        else ""
+                    )
+                )
         else:
             changes.append(entry)
     return {
@@ -214,7 +225,12 @@ def _same(
         sides.append(shown_manifest(masked))
     for side in sides:
         for metadata, ours in (
-            (side.get("metadata", {}), {ROLL_ON_CHANGE_ANNOTATION}),
+            (
+                side.get("metadata", {}),
+                # Instructions the release takes off the object; the second is
+                # shown as the change's ``expected_not_ready`` note.
+                {ROLL_ON_CHANGE_ANNOTATION, EXPECT_READY_ANNOTATION},
+            ),
             (
                 _pod_template(side).get("metadata") or {},
                 _OURS,

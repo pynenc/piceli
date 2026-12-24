@@ -22,6 +22,10 @@ This module adds three things around :class:`~piceli.artifacts.image_copy.Copier
    reason (for example ``copy-tag-exists`` or ``registry-unauthorized``)
    stops at once.
 
+0.131.0: an item may add files to its image (``append``,
+:mod:`piceli.artifacts.copy_append`). Their digests are part of the item's
+key, so a changed file is a new copy to the ledger, never a done one.
+
 The report (``piceli.copy-set.v1``) lists every item with its state. Importing
 this module runs nothing.
 """
@@ -41,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from piceli.artifacts.copy_append import AppendFile, parse_table
 from piceli.artifacts.delivery_inputs import DeliveryInputError
 from piceli.artifacts.image_copy import (
     Copier,
@@ -123,6 +128,8 @@ class CopyItem:
     target: str
     source_credentials: str | None = None
     target_credentials: str | None = None
+    #: 0.131.0: the files added to the image (``--append``).
+    append: tuple[AppendFile, ...] = ()
 
     def __post_init__(self) -> None:
         for value in (self.source, self.target):
@@ -134,16 +141,19 @@ class CopyItem:
 
     @property
     def key(self) -> str:
-        """A stable id of ``(source, target)``: the ledger key."""
-        text = canonical([self.source, self.target])
+        """A stable id of ``(source, target)`` and the files added: the ledger key."""
+        files = [item.to_dict() for item in self.append]
+        text = canonical([self.source, self.target, *([files] if files else [])])
         return hashlib.sha256(text).hexdigest()[:20]
 
-    def to_dict(self) -> dict[str, str]:
-        value = {"source": self.source, "target": self.target}
+    def to_dict(self) -> dict[str, Any]:
+        value: dict[str, Any] = {"source": self.source, "target": self.target}
         if self.source_credentials is not None:
             value["source_credentials"] = self.source_credentials
         if self.target_credentials is not None:
             value["target_credentials"] = self.target_credentials
+        if self.append:
+            value["append"] = [item.to_dict() for item in self.append]
         return value
 
     @classmethod
@@ -155,14 +165,19 @@ class CopyItem:
             "target",
             "source_credentials",
             "target_credentials",
+            "append",
         }
         if unknown:
             raise CopySetError("copy-invalid", "unknown key in a copy item")
+        files = value.get("append") or []
+        if not isinstance(files, list):
+            raise CopySetError("copy-invalid", "invalid files in a copy item")
         return cls(
             value.get("source"),  # type: ignore[arg-type]
             value.get("target"),  # type: ignore[arg-type]
             value.get("source_credentials"),
             value.get("target_credentials"),
+            tuple(AppendFile.from_dict(item) for item in files),
         )
 
 
@@ -205,9 +220,11 @@ def load_set_file(path: Path) -> list[CopyItem]:
 
     JSON (a list, or ``{"copy": [...]}``) or TOML (``[[copy]]`` tables); each
     entry is ``{from, to}`` with optional ``from_credentials`` and
-    ``credentials`` (paths, relative to the file).
+    ``credentials`` (paths, relative to the file) and ``append`` (0.131.0: a
+    table of image path to local file, relative to the file).
 
     :raises CopySetError: ``copy-invalid``.
+    :raises CopyError: ``copy-append-invalid``, ``copy-append-too-large``.
     """
     try:
         if path.stat().st_size > MAX_SET_BYTES:
@@ -233,6 +250,7 @@ def load_set_file(path: Path) -> list[CopyItem]:
             "to",
             "from_credentials",
             "credentials",
+            "append",
         }:
             raise CopySetError("copy-invalid", "each copy is {from, to}")
 
@@ -250,6 +268,7 @@ def load_set_file(path: Path) -> list[CopyItem]:
                 str(entry.get("to") or ""),
                 located("from_credentials"),
                 located("credentials"),
+                parse_table(entry.get("append"), base),
             )
         )
     return check_items(items)
@@ -292,6 +311,7 @@ class CopySetPlan:
                 referrers=options.referrers,
                 move_tag=options.move_tag,
                 scan=options.scan,
+                append=item.append,
             )
             for item in check_items(items)
         )
@@ -582,6 +602,7 @@ def prepare_copies(
             referrers=options.referrers,
             move_tag=options.move_tag,
             scan=options.scan,
+            append=item.append,
         )
         copier = Copier(
             source_credentials=source_credentials
@@ -609,6 +630,7 @@ def prepare_copies(
 LEDGER_RECEIPT_KEYS = (
     "source", "target", "digest", "media_type", "platforms", "pull_ref",
     "previous", "result", "state", "started_at", "finished_at", "seconds",
+    "derived_from", "files", "layer",  # 0.131.0: only a copy that adds files
 )  # fmt: skip
 
 

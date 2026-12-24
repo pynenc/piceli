@@ -17,6 +17,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | `1` | the operation ran but did not succeed (not ready, drift, build failed) |
 | `2` | rejected before any change (stdout: the rejection object) |
 | `3` | approval required; nothing was executed |
+| `4` | promote --wait: the promotion was made, its publish waits for an approval (run the approve_command) |
 | `75` | builder serve: the controller runs another Piceli version; install it and start again (nothing was claimed) |
 
 ## Core commands
@@ -140,6 +141,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops suspects`](#cli-gitops-suspects) | List the deployed images a build host (or node) built, in every environment. | reads | no |
 | [`piceli gitops sync`](#cli-gitops-sync) | Ask the controller to deploy ENV now at its revision (--component: rebuild one). | writes | no |
 | [`piceli gitops wait`](#cli-gitops-wait) | Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``, ``api-unreachable``) ends it. | reads | no |
+| [`piceli host countersign`](#cli-host-countersign) | Sign a published release with the owner's second key: review, then --approve. | none | yes |
 | [`piceli host module`](#cli-host-module) | Render the NixOS module that installs the host agent (commit it, import it). | none | no |
 | [`piceli host pin`](#cli-host-pin) | Deploy a tag's build (an older one too) and hold it: no newer build until unpin. | none | no |
 | [`piceli host rollback`](#cli-host-rollback) | Switch back to the previous system (in the store) and hold it until unpin. | none | no |
@@ -183,6 +185,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli secrets git-ssh-key`](#cli-secrets-git-ssh-key) | Store a read-only deploy key a build host fetches private git+ssh flake inputs with. | none | no |
 | [`piceli secrets git-token`](#cli-secrets-git-token) | Store a Git token a build host fetches private flake inputs with (never printed). | none | no |
 | [`piceli secrets nix-cache`](#cli-secrets-nix-cache) | A Nix binary cache's signing key: generate or import it; print its public key. | none | no |
+| [`piceli secrets protect`](#cli-secrets-protect) | Move one stored credential's value into the macOS Keychain (never printed). | none | no |
 | [`piceli secrets provide`](#cli-secrets-provide) | Type a provided secret's values and write its sops file, encrypted to its consumers. | none | no |
 | [`piceli secrets provider`](#cli-secrets-provider) | Store a provider's API credential, part by part (never printed). | none | no |
 | [`piceli secrets restore`](#cli-secrets-restore) | Restore the secret store from an encrypted backup (plans first when not empty). | none | yes |
@@ -192,6 +195,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli secrets signing-key`](#cli-secrets-signing-key) | A release signing key: generate or import it; print its public key. | none | no |
 | [`piceli secrets state-key`](#cli-secrets-state-key) | Store the passphrase that encrypts an infrastructure's OpenTofu state. | none | no |
 | [`piceli secrets status`](#cli-secrets-status) | Every secret a declaration needs: present or missing, who creates it, the next command. | none | no |
+| [`piceli secrets unprotect`](#cli-secrets-unprotect) | Bring a protected credential back into its 0600 file (never printed). | none | no |
 | [`piceli secrets user-data`](#cli-secrets-user-data) | Store a server's user data (a cloud-config, a script or a bootstrap key). | none | no |
 | [`piceli sign-file`](#cli-sign-file) | Write FILE.sig for each file, as `ssh-keygen -Y sign -n file` would. | none | no |
 | [`piceli support-bundle`](#cli-support-bundle) | Collect a read-only, redacted snapshot of a namespace (no Secrets, no env values). | reads | no |
@@ -432,6 +436,7 @@ Copy an image by digest (index, every platform, SBOM, provenance, signatures) to
 | `--from` | text |  | oci://host[:port]/repository@sha256:<digest> |
 | `--to` | text |  | oci://host[:port]/repository[:tag] |
 | `--set` | path |  | a JSON or TOML list of {from, to} copies, instead of --from and --to; one plan digest approves them all |
+| `--append` | text |  | add local FILE to the image at PATH (absolute), all such files as one layer; repeatable. The target gets a new digest, which signatures of the source do not cover. With --set: an append table in the file |
 | `--no-referrers` | boolean | `False` | copy only the image, not its SBOM, provenance and signatures |
 | `--move-tag` | boolean | `False` |  |
 | `--approve` | text |  | the plan digest printed without --approve |
@@ -459,14 +464,14 @@ Mutually exclusive: `no_scan` / `scan_policy`; `from_credentials` / `from_docker
 
 **Contract**
 
-- **Reads:** source OCI registry (manifests, blobs, referrers), credentials files or Docker configs
+- **Reads:** source OCI registry (manifests, blobs, referrers), credentials files or Docker configs, --append files
 - **Writes:** target OCI registry (blobs, manifests, index, referrers, tag), --out receipt
 - **Cluster:** none
 - **Approval required:** yes
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
-- **Notes:** 0.74.0. Without --approve it prints the plan and its digest (exit 3) and contacts nothing. Every digest is preserved: the index, each platform manifest and each referrer (the referrers API, else the sha256-<digest> fallback tag). The tag moves last; one that names another digest is refused unless --move-tag. Never prints a credential. 0.83.0: --attempts retries a whole copy on transient reasons; --set FILE copies a list under one plan digest; --ledger NAME resumes at the first copy not done; --in-cluster runs the copy as a Job next to the registry.
+- **Notes:** 0.74.0. Without --approve it prints the plan and its digest (exit 3) and contacts nothing. Every digest is preserved: the index, each platform manifest and each referrer (the referrers API, else the sha256-<digest> fallback tag). The tag moves last; one that names another digest is refused unless --move-tag. Never prints a credential. 0.83.0: --attempts retries a whole copy on transient reasons; --set FILE copies a list under one plan digest; --ledger NAME resumes at the first copy not done; --in-cluster runs the copy as a Job next to the registry. 0.131.0: --append PATH=FILE (repeatable) adds local files as one layer; the target gets a new digest, the plan names each file's sha256, and a file that changed since is refused. The base's SBOM and provenance are attached to it, its signatures are not (they do not cover it).
 
 (cli-artifacts-copy-job-run)=
 ### `piceli artifacts copy-job-run`
@@ -2606,7 +2611,7 @@ Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed ou
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
-- **Notes:** Read-only; safe to run and to retry. Polls the status ConfigMap every --interval seconds (default 10) for at most --timeout seconds (default 1800; 0: no total limit). Ends as stalled when the controller, or the build host that claimed the build, reports nothing new for --stall seconds (default 600; 0: off). Retries of the controller are waited through. Exit 0 deployed, 1 failed, superseded, stopped, stalled or timed out, 3 approval-required (the plan hash is in the output). COMMIT is a commit of any source of the environment.
+- **Notes:** Read-only; safe to run and to retry. Polls the status ConfigMap every --interval seconds (default 10) for at most --timeout seconds (default 1800; 0: no total limit). Ends as stalled when the controller, or the build host that claimed the build, reports nothing new for --stall seconds (default 600; 0: off). Retries of the controller are waited through. Exit 0 deployed, 1 failed, superseded, stopped, stalled or timed out, 3 approval-required, at once (the plan hash and, 0.131.0, the approve_command to run are in the output). COMMIT is a commit of any source of the environment.
 
 (cli-help-json)=
 ### `piceli help-json`
@@ -2627,6 +2632,36 @@ Print the CLI tree (commands, options, contracts) as JSON, or only COMMAND.
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** `piceli help-json deploy` prints only that command, `piceli help-json release` only that group; without a name it prints every command, too much for an agent to read.
+
+(cli-host-countersign)=
+### `piceli host countersign`
+
+Sign a published release with the owner's second key: review, then --approve.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `TARGET` | text | required |  |
+| `REF` | text |  |  |
+| `--infra` | text |  | MODULE (or MODULE:ATTR of its Infrastructure): the NixHosts it declares by name, its servers' applied addresses and pinned host keys |
+| `--key` | text |  | Sign with this stored key (piceli secrets signing-key NAME) |
+| `--agent` | boolean | `False` | Sign with the SSH agent that holds the declared second_key (a key with a passphrase, or a security key: touch it) |
+| `--agent-socket` | path |  | The agent's socket (default: $SSH_AUTH_SOCK) |
+| `--signature` | path |  | Publish a signature made elsewhere (ssh-keygen -Y sign's FILE.sig, or what --output wrote); it is its own approval |
+| `--statement` | path |  | Write the exact bytes to sign to this file, for ssh-keygen -Y sign |
+| `--output` | path |  | Write the signature to this file instead of the cache (this machine needs no write keys then) |
+| `--approve` | text |  | The release's digest |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** MODULE:ATTR (piceli.infra.NixHost), or its name with --infra, the cache: the pointer, the manifest and every narinfo of the closure, $PICELI_CREDENTIALS_DIR/NAME.json (--key: signing-key; s3-keys of the cache, when stored here), the SSH agent (--agent), or --signature FILE
+- **Writes:** piceli/BUILD/second/HOST/REF.json in the cache, or --output FILE, --statement FILE (the bytes to sign)
+- **Cluster:** none
+- **Approval required:** yes
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
+- **Output contract:** conforms
+- **Notes:** 0.131.0. The plan (exit 3) names host, tag, commit, store path, number of store paths and publication time; its digest is of the exact bytes signed. Only the owner approves it. --signature publishes a signature made on another machine and needs no --approve: only the owner's key can make it, for that release. Exit 0 with state current when it is already signed; 1 when the host would still refuse the release after signing.
 
 (cli-host-module)=
 ### `piceli host module`
@@ -2930,7 +2965,7 @@ Plan the declared machines with OpenTofu; print the changes, estimate and plan h
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
-- **Notes:** Never changes a resource. Exit 3 with the plan and approve_command (piceli infra apply ... --approve HASH); 0 and state unchanged when nothing changes. Refuses a plan that would change or delete a resource Piceli did not create (infra-foreign-resource). A plan that changes Porkbun records checks API access for each domain (infra-dns-api-disabled; infra-dns-check-failed when it cannot) and records it in checks. Tokens and the state passphrase reach tofu through its environment only; its output is redacted. 0.25.3: a Bucket(keys=[S3Key(...)]) at a provider that cannot create S3 keys (the Infomaniak preset) is refused before anything runs (infra-s3-keys-unsupported), with the commands that make and store each pair by hand.
+- **Notes:** Never changes a resource. Exit 3 with the plan and approve_command (piceli infra apply ... --approve HASH); 0 and state unchanged when nothing changes. Refuses a plan that would change or delete a resource Piceli did not create (infra-foreign-resource). A plan that changes Porkbun records checks API access for each domain (infra-dns-api-disabled; infra-dns-check-failed when it cannot) and records it in checks. 0.131.0: an existing DNS record is taken over only when declared (DnsRecord(adopt=)); adopt lists each with its current and new value (infra-dns-adopt-mismatch when it is not there as declared). Tokens and the state passphrase reach tofu through its environment only; its output is redacted. 0.25.3: a Bucket(keys=[S3Key(...)]) at a provider that cannot create S3 keys (the Infomaniak preset) is refused before anything runs (infra-s3-keys-unsupported), with the commands that make and store each pair by hand.
 
 (cli-infra-register)=
 ### `piceli infra register`
@@ -3416,7 +3451,8 @@ Ask the GitOps controller to deploy BRANCH@SHA to main, or to environment ENV; w
 | `--bump` | text | `patch` | With --from: major, minor or patch |
 | `--commit` | text |  | With --from (0.83.0): pin this commit (7 to 40 hex characters) instead of the newest; refused unless the environment passed it with its release checks |
 | `--approve` | text |  | With --from: the promotion plan's digest |
-| `--wait` | boolean | `False` | With --from --approve: wait until the host runs the new tag with its checks passed (exit 0), or report the first failure (exit 1) or the timeout (exit 2) |
+| `--wait` | boolean | `False` | With --from --approve: wait until the host runs the new tag with its checks passed (exit 0), or report the first failure (exit 1), the timeout (exit 2) or, at once, a publish that waits for an approval (exit 4, with the command to run) |
+| `--keep-waiting` | boolean | `False` | With --wait (0.131.0): keep waiting while the publish waits for an approval, given elsewhere (the UI, another terminal) |
 | `--timeout` | text | `15m` | With --wait: give up after (15m, 1h) |
 | `--interval` | float | `10.0` | With --wait: seconds between reads |
 | `--json` | boolean | `False` | Print one JSON object on stdout |
@@ -3428,9 +3464,9 @@ Ask the GitOps controller to deploy BRANCH@SHA to main, or to environment ENV; w
 - **Cluster:** writes
 - **Approval required:** yes
 - **Safe to retry:** yes
-- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed, `4` promote --wait: the promotion was made, its publish waits for an approval (run the approve_command)
 - **Output contract:** conforms
-- **Notes:** Writes a request; the controller accepts only a commit it saw on that branch (gitops-promote-unknown otherwise), a named environment only when it follows Promote() (gitops-promote-not-allowed), and the environment then waits for gitops approve of its plan hash. 0.25.0, promote HOST --from ENV: without --approve it prints the plan (pinned, the lock change old rev -> new rev, the commit message, the tag, the remote and branch) with its digest and exits 3. A lock that already pins the commit exits 0 with state current: with a tag of the pattern at HEAD there is nothing to do; without one the plan only tags HEAD and --approve tags and pushes the tag. --approve recomputes the plan (promote-plan-changed when it differs), commits flake.lock alone, tags and pushes with git push --atomic (promote-push-failed exits 1; the commit and tag stay local). 0.83.0: --commit SHA (7 to 40 hex characters) pins a commit ENV passed that is not the newest: refused (promotion-not-verified) unless it passed with its release checks; the plan's pinned names its run and the digest covers the commit. 0.74.0: the digest covers what the promotion changes, not the run that verified the commit (a re-verification keeps the approval); after a failed push the same --approve command pushes the local commit and tag (resume, resumed); a fetch, push, ls-remote or clone that fails in transport is retried up to twice with a growing pause (git_retries). Refuses a dirty working copy (promote-dirty), one behind, ahead of or diverged from its upstream (promote-not-in-sync), an environment without a passed run (promotion-not-verified) and an unreadable history (promotion-history-unreachable). 0.28.0, --from --wait: after the push (or when the tag is current), waits until the host runs the tag with its checks passed (exit 0), reports the first failure (a failed publish of the tag in the controller's status, or the host's failed or rolled-back attempt over SSH; exit 1) or the timeout (gitops-wait-timeout, exit 2); progress lines on stderr, the result under wait in the JSON.
+- **Notes:** Writes a request; the controller accepts only a commit it saw on that branch (gitops-promote-unknown otherwise), a named environment only when it follows Promote() (gitops-promote-not-allowed), and the environment then waits for gitops approve of its plan hash. 0.25.0, promote HOST --from ENV: without --approve it prints the plan (pinned, the lock change old rev -> new rev, the commit message, the tag, the remote and branch) with its digest and exits 3. A lock that already pins the commit exits 0 with state current: with a tag of the pattern at HEAD there is nothing to do; without one the plan only tags HEAD and --approve tags and pushes the tag. --approve recomputes the plan (promote-plan-changed when it differs), commits flake.lock alone, tags and pushes with git push --atomic (promote-push-failed exits 1; the commit and tag stay local). 0.83.0: --commit SHA (7 to 40 hex characters) pins a commit ENV passed that is not the newest: refused (promotion-not-verified) unless it passed with its release checks; the plan's pinned names its run and the digest covers the commit. 0.74.0: the digest covers what the promotion changes, not the run that verified the commit (a re-verification keeps the approval); after a failed push the same --approve command pushes the local commit and tag (resume, resumed); a fetch, push, ls-remote or clone that fails in transport is retried up to twice with a growing pause (git_retries). Refuses a dirty working copy (promote-dirty), one behind, ahead of or diverged from its upstream (promote-not-in-sync), an environment without a passed run (promotion-not-verified) and an unreadable history (promotion-history-unreachable). 0.28.0, --from --wait: after the push (or when the tag is current), waits until the host runs the tag with its checks passed (exit 0), reports the first failure (a failed publish of the tag in the controller's status, or the host's failed or rolled-back attempt over SSH; exit 1) or the timeout (gitops-wait-timeout, exit 2); progress lines on stderr, the result under wait in the JSON. 0.131.0: when the publish waits for an approval nobody sent yet, the wait ends at once (gitops-wait-approval-required, exit 4) with the command to run in wait.approve_command; run it, then the same promote command again to follow the release. --keep-waiting waits through it, for an approval given elsewhere.
 
 (cli-publish)=
 ### `piceli publish`
@@ -4019,7 +4055,7 @@ Write the whole secret store, encrypted with age, to one file (never printed).
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--to` | path | required | The encrypted archive to write (age format) |
+| `--to` | path |  | The encrypted archive to write (age format); required |
 | `--recipient` | text (repeatable) |  | An age (age1...), plugin (age1yubikey1...) or SSH public key; repeatable; remembered for later backups |
 | `--recipients-file` | path |  | A file of recipients, one per line (age -R) |
 | `--force` | boolean | `False` | Replace an existing backup file |
@@ -4036,7 +4072,7 @@ Write the whole secret store, encrypted with age, to one file (never printed).
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.25.0. Runs the age command (PICELI_AGE, else age on PATH; secrets-age-missing otherwise): the tar is streamed into age, no plaintext touches the disk. Refuses an existing file without --force (secrets-backup-exists). Prints names, kinds, the archive's sha256 and the staleness, never a value. Exit 1 when age refuses (secrets-backup-failed). Needs two recipients: one is refused (secrets-backup-single-recipient) unless --single-recipient, which the manifest, the marker and the staleness record. --only NAME (repeatable) writes just those credentials for another machine (a build host): it needs --recipient (never the remembered ones), allows one, records only: true in the manifest, changes neither the marker nor the remembered recipients, and refuses an unknown name (secrets-backup-only-unknown).
+- **Notes:** 0.25.0. Runs the age command (PICELI_AGE, else age on PATH; secrets-age-missing otherwise): the tar is streamed into age, no plaintext touches the disk. Refuses an existing file without --force (secrets-backup-exists). Prints names, kinds, the archive's sha256 and the staleness, never a value. Exit 1 when age refuses (secrets-backup-failed). Needs two recipients: one is refused (secrets-backup-single-recipient) unless --single-recipient, which the manifest, the marker and the staleness record. --only NAME (repeatable) writes just those credentials for another machine (a build host): it needs --recipient (never the remembered ones), allows one, records only: true in the manifest, changes neither the marker nor the remembered recipients, and refuses an unknown name (secrets-backup-only-unknown). Without --to: secrets-backup-destination-missing, with the full command. A credential in the Keychain (secrets protect) is archived with its value; one that cannot be read refuses the backup (infra-credential-locked).
 
 (cli-secrets-backup-key)=
 ### `piceli secrets backup-key`
@@ -4206,6 +4242,26 @@ A Nix binary cache's signing key: generate or import it; print its public key.
 - **Output contract:** conforms
 - **Notes:** 0.24.0. Prints the public key (NAME:base64), never the secret key. Without --generate or --prompt it only reads. Refuses to replace a key without --replace (infra-credential-exists): hosts that trust the old key refuse what a new one signs.
 
+(cli-secrets-protect)=
+### `piceli secrets protect`
+
+Move one stored credential's value into the macOS Keychain (never printed).
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | text | required |  |
+
+**Contract**
+
+- **Reads:** $PICELI_CREDENTIALS_DIR/NAME.json
+- **Writes:** a Keychain item piceli-NAME (login Keychain), $PICELI_CREDENTIALS_DIR/NAME.json (a pointer without the value)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.131.0. Runs /usr/bin/security (PICELI_SECURITY); the value goes to its standard input, never into an argument. The item is read back and compared before the plain copy is replaced. Reading it where the Keychain is locked, over SSH or on another machine is infra-credential-locked, never another copy. Needs Piceli 0.131.0 or later to read. Never prints the value.
+
 (cli-secrets-provide)=
 ### `piceli secrets provide`
 
@@ -4353,7 +4409,8 @@ A release signing key: generate or import it; print its public key.
 | `NAME` | text | required |  |
 | `--generate` | boolean | `False` | Generate a new ssh-ed25519 key |
 | `--file` | path |  | Import an existing ed25519 private key file (OpenSSH, no passphrase) |
-| `--comment` | text |  | The public key's comment and the allowed_signers principal (default: NAME) |
+| `--comment` | text |  | The public key's comment, free text (default: NAME) |
+| `--principal` | text |  | Who the key signs as in allowed_signers (ssh-keygen -I), one word such as release@example.org (default: NAME, or what a stored key has) |
 | `--replace` | boolean | `False` | Replace an existing key (verifiers that trust the old one refuse new signatures) |
 
 **Contract**
@@ -4365,7 +4422,7 @@ A release signing key: generate or import it; print its public key.
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.32.0. Prints the public key and its allowed_signers line, never the private key. --file takes an ed25519 key without a passphrase (a key with one stays in ssh-agent: sign-file --agent). Without --generate or --file it only reads. Refuses to replace a key without --replace (infra-credential-exists).
+- **Notes:** 0.32.0. Prints the public key and its allowed_signers line, never the private key. --file takes an ed25519 key without a passphrase (a key with one stays in ssh-agent: sign-file --agent). Without --generate or --file it only reads. Refuses to replace a key without --replace (infra-credential-exists). 0.131.0: --principal names who the key signs as in allowed_signers, one word (sign-principal-invalid), default NAME; the comment is only a comment. A key stored before keeps its principal (the comment's first word) unless --principal is given.
 
 (cli-secrets-state-key)=
 ### `piceli secrets state-key`
@@ -4410,6 +4467,26 @@ Every secret a declaration needs: present or missing, who creates it, the next c
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** 0.25.0. Read-only; safe to retry; never prints a value. For each secret: state (present, pending: a pair the next infra apply creates, or an S3 pair the owner makes by hand and has not stored (0.25.3; next: piceli secrets s3 NAME --prompt, detail: how to make it, e.g. openstack ec2 credentials create signed in as the project's user), missing, incomplete, damaged, or not-needed: the user data of a server that exists), created_by (infra-apply, piceli: --generate, owner: --prompt), next (the exact command), purpose and where else it must live; then the backup's state (empty, none, stale, single-recipient, current) and warnings (an S3 read pair the provider does not limit to reading, a spent user-data key). --json prints one piceli.secrets-status.v1 object. Exit 0: every secret stored and complete or pending (the backup does not count); a secret a NixRelease's build host needs gets, once present, the backup --only command that carries it there; 1: something missing, incomplete or damaged; 2: a module that does not load or declares nothing (secrets-nothing-declared).
+
+(cli-secrets-unprotect)=
+### `piceli secrets unprotect`
+
+Bring a protected credential back into its 0600 file (never printed).
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | text | required |  |
+
+**Contract**
+
+- **Reads:** $PICELI_CREDENTIALS_DIR/NAME.json, the Keychain item piceli-NAME
+- **Writes:** $PICELI_CREDENTIALS_DIR/NAME.json (mode 0600, with the value), the Keychain item (removed)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.131.0. The file is read back before the item is removed. Never prints the value.
 
 (cli-secrets-user-data)=
 ### `piceli secrets user-data`

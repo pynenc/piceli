@@ -874,6 +874,14 @@ CASES: dict[str, tuple[Argv, str]] = {
         ],
         "secrets-backup-recipient-invalid",
     ),
+    "secrets protect": (
+        lambda p: ["secrets", "protect", "../web-1-boot"],
+        "infra-credential-invalid",
+    ),
+    "secrets unprotect": (
+        lambda p: ["secrets", "unprotect", "../web-1-boot"],
+        "infra-credential-invalid",
+    ),
     "secrets backup-key": (
         lambda p: ["secrets", "backup-key", "--out", str(p / "no" / "dir" / "k")],
         "secrets-backup-key-invalid",
@@ -946,6 +954,10 @@ CASES: dict[str, tuple[Argv, str]] = {
     ),
     "host pin": (
         lambda p: ["host", "pin", "no_such_module:web", "v1.0.0"],
+        "host-not-found",
+    ),
+    "host countersign": (
+        lambda p: ["host", "countersign", "no_such_module:web", "v1.0.0"],
         "host-not-found",
     ),
     "host unpin": (

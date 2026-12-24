@@ -14,6 +14,7 @@ Importing this module is side-effect free.
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -362,6 +363,32 @@ def approval_pending(requests: Mapping[str, Any], env: str, plan_hash: Any) -> b
         and item.get("plan_hash") == plan_hash
         for item in requests.values()
     )
+
+
+def approve_command(
+    name: str,
+    plan_hash: Any,
+    *,
+    kubeconfig: Any = None,
+    context: str | None = None,
+    namespace: str = "piceli-system",
+    state_dir: Any = None,
+    transport: str = "https",
+) -> str:
+    """The ``piceli gitops approve`` line that approves ``plan_hash`` of
+    ``name`` at the controller a wait reads (0.131.0): ready to run, with the
+    options that reach it."""
+    words = ["piceli", "gitops", "approve", name, str(plan_hash)]
+    if state_dir is not None:
+        words += ["--state-dir", str(state_dir)]
+    if kubeconfig is not None:
+        words += ["--kubeconfig", str(kubeconfig)]
+        words += ["--context", context] if context else []
+    if namespace != "piceli-system":
+        words += ["--namespace", namespace]
+    if transport != "https":
+        words += ["--transport", transport]
+    return shlex.join(words)
 
 
 # ---------------------------------------------------------------- rollout

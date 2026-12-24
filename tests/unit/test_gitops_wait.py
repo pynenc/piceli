@@ -418,6 +418,36 @@ def test_an_approval_already_sent_is_waited_for() -> None:
     assert not approval_pending({}, "main", "sha256:a")
 
 
+def test_the_wait_command_prints_the_approval_to_run(tmp_path: Path) -> None:
+    """At once, exit 3, with the exact command (0.131.0)."""
+    _write_status(tmp_path, _doc(state="approval-required", plan_hash=HASH))
+    result = CliRunner().invoke(
+        cli,
+        ["gitops", "wait", "main", NEW[:7], "--state-dir", str(tmp_path), "--json"],
+    )
+    assert result.exit_code == 3, result.output
+    command = f"piceli gitops approve main {HASH} --state-dir {tmp_path}"
+    assert json.loads(result.stdout)["approve_command"] == command
+    assert f"approve with:\n  {command}\n" in result.stderr
+
+
+def test_the_approve_command_names_the_controller_it_reads() -> None:
+    from piceli.gitops.wait import approve_command
+
+    assert approve_command("main", HASH) == f"piceli gitops approve main {HASH}"
+    assert approve_command(
+        "main",
+        HASH,
+        kubeconfig=Path("my dir/kc"),
+        context="lab",
+        namespace="ops",
+        transport="http",
+    ) == (
+        f"piceli gitops approve main {HASH} --kubeconfig 'my dir/kc' --context lab "
+        "--namespace ops --transport http"
+    )
+
+
 def test_the_wait_command_waits_for_a_sent_approval(tmp_path: Path) -> None:
     from piceli.gitops.state import DirectoryChannel, approve_request
 

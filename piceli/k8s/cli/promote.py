@@ -125,7 +125,8 @@ def promote_host(
     one it passed that is not the newest) in flake.lock, commit,
     tag and push (plan, then --approve DIGEST). ``wait`` (0.28.0, ``--wait``):
     ``{"timeout", "interval"}``, then wait until the host runs the tag with
-    its checks passed (exit 1: a failure, 2: timeout). ``machines`` (0.31.0,
+    its checks passed (exit 1: a failure, 2: timeout, 4: the publish waits for
+    an approval, unless ``keep_waiting``). ``machines`` (0.31.0,
     ``--machines``): the module (``MODULE[:ATTR]``) declaring the
     ``Infrastructure`` of the host's server, when the composition does not
     import it."""
@@ -274,6 +275,7 @@ def _wait_and_emit(
         ),
         timeout=wait["timeout"],
         interval=wait["interval"],
+        keep_waiting=bool(wait.get("keep_waiting")),
     )
     emit_json({**document, "wait": result})
     if code:
@@ -290,12 +292,15 @@ def _release_record(
     namespace: str,
 ) -> dict[str, Any] | None:
     """The controller's ``nix_releases.<host>`` (``None``: unreadable; the
-    host's own status still decides the wait)."""
+    host's own status still decides the wait). One that waits for an
+    approval has the exact ``approve_command``, and ``approval_sent`` when
+    the request was sent and the controller has not served it yet."""
     from piceli.gitops.state import ConfigMapChannel, DirectoryChannel
+    from piceli.gitops.wait import approve_command
 
     try:
         if state_dir is not None:
-            document = DirectoryChannel(state_dir).read_status()
+            record = _read_release(DirectoryChannel(state_dir), host)
         else:
             if kubeconfig is None:
                 from piceli.profiles import resolve
@@ -306,11 +311,41 @@ def _release_record(
 
             assert kubeconfig is not None and context is not None
             with connect(kubeconfig, context) as api:
-                document = ConfigMapChannel(api.client, namespace).read_status()
+                record = _read_release(ConfigMapChannel(api.client, namespace), host)
     except Exception:  # unreadable: the host decides
         return None
-    record = ((document or {}).get("nix_releases") or {}).get(host)
-    return dict(record) if isinstance(record, dict) else None
+    if record is not None and record.get("state") == "approval-required":
+        record["approve_command"] = approve_command(
+            host,
+            record.get("plan_digest"),
+            kubeconfig=None if state_dir is not None else kubeconfig,
+            context=context,
+            namespace=namespace,
+            state_dir=state_dir,
+        )
+    return record
+
+
+def _read_release(channel: Any, host: str) -> dict[str, Any] | None:
+    from piceli.gitops.wait import approval_pending
+
+    def read() -> dict[str, Any] | None:
+        document = channel.read_status() or {}
+        record = (document.get("nix_releases") or {}).get(host)
+        return dict(record) if isinstance(record, dict) else None
+
+    record = read()
+    if record is None or record.get("state") != "approval-required":
+        return record
+    try:
+        queued = channel.requests()
+    except Exception:  # no right to list requests
+        queued = {}
+    if approval_pending(queued, host, record.get("plan_digest")):
+        return {**record, "approval_sent": True}
+    # Served since the status was read? The controller publishes its status
+    # before it removes the request (as in ``gitops wait``).
+    return read()
 
 
 def release_failure(record: dict[str, Any] | None, tag: str) -> dict[str, Any] | None:
@@ -347,6 +382,8 @@ def _release_text(record: dict[str, Any] | None, tag: str) -> str | None:
         return None
     state = record.get("state")
     claimed = (record.get("claimed") or {}).get("host")
+    if state == "approval-required" and record.get("approval_sent"):
+        return "the publish is approved; the controller serves it on its next poll"
     return {
         "approval-required": "the publish waits for approval: "
         + str(record.get("approve_command") or "piceli gitops approve"),
@@ -385,13 +422,16 @@ def wait_host_release(
     interval: float,
     sleep: Any = None,
     machines: str | None = None,
+    keep_waiting: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Wait until ``host`` runs ``tag`` with its checks passed: ``(exit
     code, body)``. Reads the controller's publish of the tag (a failed
     publish is the first failure) and the host's status over SSH (as
-    ``piceli host wait``)."""
+    ``piceli host wait``). A publish that waits for an approval nobody sent
+    ends the wait at once (0.131.0), unless ``keep_waiting``."""
     import time
 
+    from piceli.cli_contract import EXIT_WAIT_APPROVAL
     from piceli.hosts.model import HostError
     from piceli.hosts.remote import outcome, read_status
     from piceli.k8s.cli.gitops_watch import (
@@ -437,6 +477,25 @@ def wait_host_release(
             say_failure(failure)
             return EXIT_FAILED, {**body, "state": "failed", "failure": failure,
                                  "waited_seconds": round(waited, 1)}  # fmt: skip
+        if (
+            not keep_waiting
+            and record
+            and record.get("tag") == tag
+            and record.get("state") == "approval-required"
+            and not record.get("approval_sent")
+        ):
+            command = str(record.get("approve_command") or "piceli gitops approve")
+            say(f"{host}: the publish of {tag} waits for approval "
+                "[gitops-wait-approval-required]; approve with:")  # fmt: skip
+            say(f"  {command}")
+            say("then run the same promote command again to follow the release")
+            return EXIT_WAIT_APPROVAL, {
+                **body, "state": "approval-required",
+                "reason": "gitops-wait-approval-required",
+                "plan_hash": record.get("plan_digest"),
+                "approve_command": command,
+                "waited_seconds": round(waited, 1),
+            }  # fmt: skip
         line = text or "waiting for the publish"
         if last is None or last[0] != line or waited - last[1] >= 60:
             from piceli.gitops.wait import duration

@@ -13,7 +13,8 @@ Convention (see ``docs/agents.md``):
   :data:`piceli.errors.ERRORS` (``piceli explain <code>``).
 - Exit codes: ``0`` success, ``1`` the operation ran but did not succeed (not
   ready, drift, build failed), ``2`` rejected before any change, ``3`` approval
-  required (nothing was executed); ``75`` (``builder serve`` only) the
+  required (nothing was executed); ``4`` (``promote --from --wait`` only) the
+  promotion was made and its publish waits for an approval; ``75`` (``builder serve`` only) the
   controller runs another Piceli version.
 
 :data:`COMMANDS` records, for every command, what it touches and whether it
@@ -40,6 +41,9 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REJECTED = 2
 EXIT_APPROVAL = 3
+#: 0.131.0: ``promote --from --wait`` only. Not 3: there the promotion's own
+#: plan waits and nothing was executed.
+EXIT_WAIT_APPROVAL = 4
 #: 0.33.0: ``builder serve`` only (``EX_TEMPFAIL``).
 EXIT_VERSION_MISMATCH = 75
 
@@ -49,6 +53,8 @@ EXIT_CODES: Mapping[int, str] = MappingProxyType(
         EXIT_FAILED: "the operation ran but did not succeed (not ready, drift, build failed)",
         EXIT_REJECTED: "rejected before any change (stdout: the rejection object)",
         EXIT_APPROVAL: "approval required; nothing was executed",
+        EXIT_WAIT_APPROVAL: "promote --wait: the promotion was made, its publish "
+        "waits for an approval (run the approve_command)",
         EXIT_VERSION_MISMATCH: "builder serve: the controller runs another Piceli "
         "version; install it and start again (nothing was claimed)",
     }
@@ -952,6 +958,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             reads=(
                 "source OCI registry (manifests, blobs, referrers)",
                 "credentials files or Docker configs",
+                "--append files",
             ),
             writes=(
                 "target OCI registry (blobs, manifests, index, referrers, tag)",
@@ -968,7 +975,11 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "another digest is refused unless --move-tag. Never prints a credential. "
             "0.83.0: --attempts retries a whole copy on transient reasons; --set FILE "
             "copies a list under one plan digest; --ledger NAME resumes at the first "
-            "copy not done; --in-cluster runs the copy as a Job next to the registry.",
+            "copy not done; --in-cluster runs the copy as a Job next to the registry. "
+            "0.131.0: --append PATH=FILE (repeatable) adds local files as one layer; "
+            "the target gets a new digest, the plan names each file's sha256, and a "
+            "file that changed since is refused. The base's SBOM and provenance are "
+            "attached to it, its signatures are not (they do not cover it).",
         ),
         "artifacts copy-job-run": _C(
             "What the in-cluster copy Job runs: copy the mounted set, record each result.",
@@ -1611,6 +1622,31 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "on its previous system; 2: refused before any change "
             "(host-pin-not-found, host-signature-invalid, host-busy). Reported "
             "to the OTLP collector as piceli.host.pin.",
+        ),
+        "host countersign": _C(
+            "Sign a published release of a Nix host with the owner's second key "
+            "(NixHost(second_key=)): review, then --approve DIGEST.",
+            reads=(
+                "MODULE:ATTR (piceli.infra.NixHost), or its name with --infra",
+                "the cache: the pointer, the manifest and every narinfo of the closure",
+                "$PICELI_CREDENTIALS_DIR/NAME.json (--key: signing-key; s3-keys "
+                "of the cache, when stored here)",
+                "the SSH agent (--agent), or --signature FILE",
+            ),
+            writes=(
+                "piceli/BUILD/second/HOST/REF.json in the cache, or --output FILE",
+                "--statement FILE (the bytes to sign)",
+            ),
+            approval_required=True,
+            contract="conforms",
+            exit_codes=(0, 1, 2, 3),
+            notes="0.131.0. The plan (exit 3) names host, tag, commit, store path, "
+            "number of store paths and publication time; its digest is of the "
+            "exact bytes signed. Only the owner approves it. --signature "
+            "publishes a signature made on another machine and needs no "
+            "--approve: only the owner's key can make it, for that release. "
+            "Exit 0 with state current when it is already signed; 1 when the "
+            "host would still refuse the release after signing.",
         ),
         "host unpin": _C(
             "Drop a Nix host's pin or rollback hold: it follows its declared "
@@ -2609,7 +2645,10 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "nothing changes. Refuses a plan that would change or delete a resource "
             "Piceli did not create (infra-foreign-resource). A plan that changes "
             "Porkbun records checks API access for each domain (infra-dns-api-disabled; "
-            "infra-dns-check-failed when it cannot) and records it in checks. Tokens and "
+            "infra-dns-check-failed when it cannot) and records it in checks. 0.131.0: "
+            "an existing DNS record is taken over only when declared "
+            "(DnsRecord(adopt=)); adopt lists each with its current and new value "
+            "(infra-dns-adopt-mismatch when it is not there as declared). Tokens and "
             "the state passphrase reach tofu through its environment only; its output "
             "is redacted. 0.25.3: a Bucket(keys=[S3Key(...)]) at a provider that "
             "cannot create S3 keys (the Infomaniak preset) is refused before "
@@ -2858,7 +2897,11 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "never the private key. --file takes an ed25519 key without a "
             "passphrase (a key with one stays in ssh-agent: sign-file --agent). "
             "Without --generate or --file it only reads. Refuses to replace a "
-            "key without --replace (infra-credential-exists).",
+            "key without --replace (infra-credential-exists). 0.131.0: "
+            "--principal names who the key signs as in allowed_signers, one word "
+            "(sign-principal-invalid), default NAME; the comment is only a "
+            "comment. A key stored before keeps its principal (the comment's "
+            "first word) unless --principal is given.",
         ),
         "sign-file": _C(
             "Write FILE.sig for each file, as `ssh-keygen -Y sign -n file` would.",
@@ -2928,7 +2971,45 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "build host): it needs --recipient (never the remembered ones), "
             "allows one, records only: true in the manifest, changes neither the "
             "marker nor the remembered recipients, and refuses an unknown name "
-            "(secrets-backup-only-unknown).",
+            "(secrets-backup-only-unknown). Without --to: "
+            "secrets-backup-destination-missing, with the full command. A "
+            "credential in the Keychain (secrets protect) is archived with its "
+            "value; one that cannot be read refuses the backup "
+            "(infra-credential-locked).",
+        ),
+        "secrets protect": _C(
+            "Move a stored credential's value into the macOS Keychain.",
+            reads=("$PICELI_CREDENTIALS_DIR/NAME.json",),
+            writes=(
+                "a Keychain item piceli-NAME (login Keychain)",
+                "$PICELI_CREDENTIALS_DIR/NAME.json (a pointer without the value)",
+            ),
+            contract="conforms",
+            safe_to_retry=True,
+            exit_codes=(0, 2),
+            notes="0.131.0. Runs /usr/bin/security (PICELI_SECURITY); the value "
+            "goes to its standard input, never into an argument. The item is read "
+            "back and compared before the plain copy is replaced. Reading it "
+            "where the Keychain is locked, over SSH or on another machine is "
+            "infra-credential-locked, never another copy. Needs Piceli 0.131.0 "
+            "or later to read. Never prints the value.",
+        ),
+        "secrets unprotect": _C(
+            "Bring a credential's value back from the macOS Keychain into its "
+            "0600 file.",
+            reads=(
+                "$PICELI_CREDENTIALS_DIR/NAME.json",
+                "the Keychain item piceli-NAME",
+            ),
+            writes=(
+                "$PICELI_CREDENTIALS_DIR/NAME.json (mode 0600, with the value)",
+                "the Keychain item (removed)",
+            ),
+            contract="conforms",
+            safe_to_retry=True,
+            exit_codes=(0, 2),
+            notes="0.131.0. The file is read back before the item is removed. "
+            "Never prints the value.",
         ),
         "secrets status": _C(
             "List every secret a declaration needs: present, missing, incomplete "
@@ -3127,7 +3208,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "build, reports nothing new for --stall seconds (default 600; 0: "
             "off). Retries of the controller are waited through. Exit 0 "
             "deployed, 1 failed, superseded, stopped, stalled or timed out, "
-            "3 approval-required (the plan hash is in the output). COMMIT is "
+            "3 approval-required, at once (the plan hash and, 0.131.0, the "
+            "approve_command to run are in the output). COMMIT is "
             "a commit of any source of the environment.",
         ),
         "gitops approve": _C(
@@ -3198,7 +3280,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             cluster="writes",
             approval_required=True,
             contract="conforms",
-            exit_codes=(0, 1, 2, 3),
+            exit_codes=(0, 1, 2, 3, 4),
             notes="Writes a request; the controller accepts only a commit it "
             "saw on that branch (gitops-promote-unknown otherwise), a named "
             "environment only when it follows Promote() "
@@ -3232,7 +3314,12 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "(a failed publish of the tag in the controller's status, or the "
             "host's failed or rolled-back attempt over SSH; exit 1) or the "
             "timeout (gitops-wait-timeout, exit 2); progress lines on stderr, "
-            "the result under wait in the JSON.",
+            "the result under wait in the JSON. 0.131.0: when the publish "
+            "waits for an approval nobody sent yet, the wait ends at once "
+            "(gitops-wait-approval-required, exit 4) with the command to run "
+            "in wait.approve_command; run it, then the same promote command "
+            "again to follow the release. --keep-waiting waits through it, for "
+            "an approval given elsewhere.",
         ),
         "doctor": _C(
             "Check free disk and memory against the next build's needs, and "

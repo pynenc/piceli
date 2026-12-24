@@ -227,6 +227,11 @@ def _first(request: Mapping[str, Any]) -> Iterator[str]:
             yield f"deletes {where} and creates it again"
         if operation == "adopt":
             yield f"takes over {where}, which something else made"
+        if entry.get("notes", {}).get("expected_not_ready"):
+            yield (
+                f"{where} is declared expected not ready: nothing waits for it, and "
+                "its failure is not reported as one"
+            )
         if entry["kind"] == "Secret" and operation != "delete":
             yield f"writes the Secret {entry['name']}"
         if entry["kind"] in _RBAC:

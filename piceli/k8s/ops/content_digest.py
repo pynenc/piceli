@@ -226,7 +226,7 @@ def _rebuilt(resource: ResourceIntent, manifest: dict[str, Any]) -> ResourceInte
         raise ValueError(f"content digest changed the identity of {resource.ref}")
     for binding in resource.secret_bindings:
         rebuilt = rebuilt.with_secret(binding.json_pointer, binding.reference)
-    return rebuilt
+    return dataclasses.replace(rebuilt, expect_ready=resource.expect_ready)
 
 
 def _annotated(resource: ResourceIntent, digests: Mapping[str, str]) -> ResourceIntent:

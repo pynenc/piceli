@@ -390,6 +390,7 @@
      "component",
      "container",
      "env",
+     "expect_ready",
      "image",
      "init",
      "labels",
@@ -428,6 +429,7 @@
      "component",
      "container",
      "env",
+     "expect_ready",
      "image",
      "init",
      "labels",
@@ -506,6 +508,7 @@
      "component",
      "container",
      "env",
+     "expect_ready",
      "image",
      "init",
      "labels",
@@ -623,6 +626,7 @@
      "component",
      "container",
      "env",
+     "expect_ready",
      "headless",
      "image",
      "init",
@@ -2691,6 +2695,7 @@
     "concurrency",
     "containers",
     "existing_claims",
+    "expect_ready",
     "failed_jobs_history",
     "files_images",
     "init_containers",
@@ -2733,6 +2738,7 @@
     "component",
     "concurrency",
     "containers",
+    "expect_ready",
     "failed_jobs_history",
     "init_containers",
     "labels",
@@ -2814,6 +2820,7 @@
     "component_name",
     "containers",
     "existing_claims",
+    "expect_ready",
     "files_images",
     "init_containers",
     "kind",
@@ -2844,6 +2851,7 @@
     "automount_token",
     "component",
     "containers",
+    "expect_ready",
     "init_containers",
     "labels",
     "min_ready_seconds",
@@ -2968,6 +2976,7 @@
     "component_name",
     "containers",
     "existing_claims",
+    "expect_ready",
     "files_images",
     "init_containers",
     "kind",
@@ -2999,6 +3008,7 @@
     "automount_token",
     "component",
     "containers",
+    "expect_ready",
     "init_containers",
     "labels",
     "name",
@@ -3798,6 +3808,8 @@
   },
   "DnsRecord": {
    "attrs": [
+    "adopt",
+    "adopts",
     "describe",
     "key",
     "provider",
@@ -3808,6 +3820,7 @@
     "value"
    ],
    "init": [
+    "adopt",
     "name",
     "provider",
     "server",
@@ -5019,6 +5032,7 @@
     "default_ttl",
     "describe",
     "endpoint",
+    "find_adoptions",
     "hides_id",
     "image_record",
     "image_replace_reason",
@@ -5035,6 +5049,8 @@
     "prices",
     "provider_block",
     "record_address",
+    "record_answer",
+    "record_content",
     "render_bucket",
     "render_firewall",
     "render_image",
@@ -5057,6 +5073,7 @@
     "server_types",
     "supports_buckets",
     "supports_dns",
+    "supports_dns_adoption",
     "supports_images",
     "supports_s3_keys",
     "supports_servers",
@@ -5084,6 +5101,11 @@
     ],
     "data_sources": [],
     "describe": [],
+    "find_adoptions": [
+     "credential",
+     "document",
+     "wanted"
+    ],
     "hides_id": [
      "type_"
     ],
@@ -5121,6 +5143,12 @@
      "ips",
      "resource",
      "server"
+    ],
+    "record_answer": [
+     "resource"
+    ],
+    "record_content": [
+     "values"
     ],
     "render_bucket": [
      "bucket",
@@ -5818,6 +5846,7 @@
     "data_sources",
     "default_ttl",
     "describe",
+    "find_adoptions",
     "flavors",
     "hides_id",
     "image_record",
@@ -5839,6 +5868,8 @@
     "public_network",
     "public_network_external",
     "record_address",
+    "record_answer",
+    "record_content",
     "region",
     "render_bucket",
     "render_firewall",
@@ -5861,6 +5892,7 @@
     "server_status",
     "supports_buckets",
     "supports_dns",
+    "supports_dns_adoption",
     "supports_images",
     "supports_s3_keys",
     "supports_servers",
@@ -5892,6 +5924,11 @@
     ],
     "data_sources": [],
     "describe": [],
+    "find_adoptions": [
+     "credential",
+     "document",
+     "wanted"
+    ],
     "hides_id": [
      "type_"
     ],
@@ -5929,6 +5966,12 @@
      "ips",
      "resource",
      "server"
+    ],
+    "record_answer": [
+     "resource"
+    ],
+    "record_content": [
+     "values"
     ],
     "render_bucket": [
      "bucket",
@@ -6244,6 +6287,7 @@
     "component_name",
     "containers",
     "existing_claims",
+    "expect_ready",
     "files_images",
     "init_containers",
     "job_spec",
@@ -6279,6 +6323,7 @@
     "completions",
     "component",
     "containers",
+    "expect_ready",
     "init_containers",
     "labels",
     "name",
@@ -6753,9 +6798,11 @@
   },
   "NetworkPeer": {
    "attrs": [
+    "any_namespace",
     "cidr",
     "cidr_block",
     "cidr_except",
+    "every_namespace",
     "manifest",
     "namespace",
     "namespace_labels",
@@ -6766,6 +6813,7 @@
     "workload"
    ],
    "init": [
+    "any_namespace",
     "cidr_block",
     "cidr_except",
     "namespace_labels",
@@ -6776,6 +6824,9 @@
     "cidr": [
      "block",
      "except_"
+    ],
+    "every_namespace": [
+     "pods"
     ],
     "manifest": [],
     "namespace": [
@@ -6797,6 +6848,7 @@
    "pydantic": true,
    "returns": {
     "cidr": "NetworkPeer",
+    "every_namespace": "NetworkPeer",
     "namespace": "NetworkPeer",
     "namespaces": "NetworkPeer",
     "pods": "NetworkPeer",
@@ -6942,7 +6994,9 @@
     "poll_seconds",
     "read_credentials_file",
     "report",
+    "reports",
     "scope",
+    "second_key",
     "server",
     "ssh_target"
    ],
@@ -6962,6 +7016,7 @@
     "read_credentials_file",
     "report",
     "scope",
+    "second_key",
     "server"
    ],
    "methods": {
@@ -7593,6 +7648,7 @@
     "data_sources",
     "default_ttl",
     "describe",
+    "find_adoptions",
     "flavors",
     "hides_id",
     "image_record",
@@ -7614,6 +7670,8 @@
     "public_network",
     "public_network_external",
     "record_address",
+    "record_answer",
+    "record_content",
     "region",
     "render_bucket",
     "render_firewall",
@@ -7636,6 +7694,7 @@
     "server_status",
     "supports_buckets",
     "supports_dns",
+    "supports_dns_adoption",
     "supports_images",
     "supports_s3_keys",
     "supports_servers",
@@ -7667,6 +7726,11 @@
     ],
     "data_sources": [],
     "describe": [],
+    "find_adoptions": [
+     "credential",
+     "document",
+     "wanted"
+    ],
     "hides_id": [
      "type_"
     ],
@@ -7704,6 +7768,12 @@
      "ips",
      "resource",
      "server"
+    ],
+    "record_answer": [
+     "resource"
+    ],
+    "record_content": [
+     "values"
     ],
     "render_bucket": [
      "bucket",
@@ -8510,6 +8580,7 @@
     "data_sources",
     "default_ttl",
     "describe",
+    "find_adoptions",
     "hides_id",
     "image_record",
     "image_replace_reason",
@@ -8525,6 +8596,8 @@
     "prices",
     "provider_block",
     "record_address",
+    "record_answer",
+    "record_content",
     "render_bucket",
     "render_firewall",
     "render_image",
@@ -8546,6 +8619,7 @@
     "server_status",
     "supports_buckets",
     "supports_dns",
+    "supports_dns_adoption",
     "supports_images",
     "supports_s3_keys",
     "supports_servers",
@@ -8570,6 +8644,12 @@
     ],
     "data_sources": [],
     "describe": [],
+    "find_adoptions": [
+     "credential",
+     "document",
+     "post",
+     "wanted"
+    ],
     "hides_id": [
      "type_"
     ],
@@ -8608,6 +8688,12 @@
      "ips",
      "resource",
      "server"
+    ],
+    "record_answer": [
+     "resource"
+    ],
+    "record_content": [
+     "values"
     ],
     "render_bucket": [
      "bucket",
@@ -10000,17 +10086,20 @@
     "artifact_digest",
     "dependencies",
     "digest",
+    "expect_ready",
     "from_k8s_object",
     "from_manifest",
     "manifest",
     "redacted_manifest",
     "ref",
     "secret_bindings",
+    "with_manifest",
     "with_secret"
    ],
    "init": [
     "_manifest_json",
     "dependencies",
+    "expect_ready",
     "ref",
     "secret_bindings"
    ],
@@ -10025,6 +10114,9 @@
      "scope"
     ],
     "redacted_manifest": [],
+    "with_manifest": [
+     "manifest"
+    ],
     "with_secret": [
      "json_pointer",
      "reference"
@@ -10033,6 +10125,7 @@
    "returns": {
     "from_k8s_object": "ResourceIntent",
     "from_manifest": "ResourceIntent",
+    "with_manifest": "ResourceIntent",
     "with_secret": "ResourceIntent"
    }
   },
@@ -10939,6 +11032,29 @@
    },
    "pydantic": true
   },
+  "ServiceAccountTokenVolume": {
+   "attrs": [
+    "audience",
+    "expiration_seconds",
+    "kind",
+    "name",
+    "source",
+    "volume_name"
+   ],
+   "init": [
+    "audience",
+    "expiration_seconds",
+    "kind",
+    "name"
+   ],
+   "methods": {
+    "source": [],
+    "volume_name": [
+     "mount_path"
+    ]
+   },
+   "pydantic": true
+  },
   "ServicePort": {
    "attrs": [
     "app_protocol",
@@ -11298,6 +11414,7 @@
     "component_name",
     "containers",
     "existing_claims",
+    "expect_ready",
     "files_images",
     "init_containers",
     "kind",
@@ -11331,6 +11448,7 @@
     "automount_token",
     "component",
     "containers",
+    "expect_ready",
     "init_containers",
     "labels",
     "min_ready_seconds",
@@ -12317,6 +12435,7 @@
     "component_name",
     "containers",
     "existing_claims",
+    "expect_ready",
     "files_images",
     "init_containers",
     "kind",
@@ -12345,6 +12464,7 @@
     "automount_token",
     "component",
     "containers",
+    "expect_ready",
     "init_containers",
     "labels",
     "name",
@@ -12584,6 +12704,7 @@
    "artifacts copy": {
     "arguments": [],
     "flags": [
+     "--append",
      "--approve",
      "--attempts",
      "--ca-file",
@@ -13971,6 +14092,7 @@
     "arguments": [],
     "flags": [],
     "subcommands": [
+     "countersign",
      "module",
      "pin",
      "rollback",
@@ -13979,6 +14101,24 @@
      "unpin",
      "wait"
     ]
+   },
+   "host countersign": {
+    "arguments": [
+     "target",
+     "ref"
+    ],
+    "flags": [
+     "--agent",
+     "--agent-socket",
+     "--approve",
+     "--infra",
+     "--json",
+     "--key",
+     "--output",
+     "--signature",
+     "--statement"
+    ],
+    "subcommands": []
    },
    "host module": {
     "arguments": [
@@ -14423,6 +14563,7 @@
      "--infra",
      "--interval",
      "--json",
+     "--keep-waiting",
      "--kubeconfig",
      "--machines",
      "--namespace",
@@ -14778,6 +14919,7 @@
      "git-ssh-key",
      "git-token",
      "nix-cache",
+     "protect",
      "provide",
      "provider",
      "restore",
@@ -14787,6 +14929,7 @@
      "signing-key",
      "state-key",
      "status",
+     "unprotect",
      "user-data"
     ]
    },
@@ -14895,6 +15038,13 @@
     ],
     "subcommands": []
    },
+   "secrets protect": {
+    "arguments": [
+     "name"
+    ],
+    "flags": [],
+    "subcommands": []
+   },
    "secrets provide": {
     "arguments": [
      "ref",
@@ -14968,6 +15118,7 @@
      "--comment",
      "--file",
      "--generate",
+     "--principal",
      "--replace"
     ],
     "subcommands": []
@@ -14990,6 +15141,13 @@
     "flags": [
      "--json"
     ],
+    "subcommands": []
+   },
+   "secrets unprotect": {
+    "arguments": [
+     "name"
+    ],
+    "flags": [],
     "subcommands": []
    },
    "secrets user-data": {
@@ -15555,6 +15713,9 @@
    "context-empty",
    "context-missing",
    "context-symlink",
+   "copy-append-changed",
+   "copy-append-invalid",
+   "copy-append-too-large",
    "copy-failed",
    "copy-invalid",
    "copy-not-approved",
@@ -15589,6 +15750,7 @@
    "derived-image-local-unsupported",
    "dev-artifacts-too-large",
    "dev-cache-clear-failed",
+   "dev-cache-no-room",
    "dev-cache-over-cap",
    "dev-command-failed",
    "dev-hold-invalid",
@@ -15742,6 +15904,7 @@
    "gitops-target-required",
    "gitops-token-expiring",
    "gitops-traceparent-invalid",
+   "gitops-wait-approval-required",
    "gitops-wait-timeout",
    "grant-expired",
    "grant-mismatch",
@@ -15753,7 +15916,10 @@
    "host-cache-unreachable",
    "host-check-failed",
    "host-check-invalid",
+   "host-closure-mismatch",
    "host-control-unsupported",
+   "host-countersign-invalid",
+   "host-countersign-plan-changed",
    "host-credentials-exposed",
    "host-credentials-missing",
    "host-deploy-failed",
@@ -15774,6 +15940,8 @@
    "host-rollback-failed",
    "host-rollback-unavailable",
    "host-rolled-back",
+   "host-second-signature-invalid",
+   "host-second-signature-missing",
    "host-secret-activation-failed",
    "host-secret-exists",
    "host-secret-plan-changed",
@@ -15817,10 +15985,14 @@
    "infra-credential-exists",
    "infra-credential-incomplete",
    "infra-credential-invalid",
+   "infra-credential-locked",
    "infra-credential-missing",
    "infra-credential-part-invalid",
+   "infra-credential-protect-refused",
+   "infra-credential-protected-missing",
    "infra-credential-refused",
    "infra-credential-unsafe",
+   "infra-dns-adopt-mismatch",
    "infra-dns-api-disabled",
    "infra-dns-check-failed",
    "infra-dns-record-conflict",
@@ -16126,6 +16298,7 @@
    "secret-unknown-reference",
    "secret-update-required",
    "secrets-age-missing",
+   "secrets-backup-destination-missing",
    "secrets-backup-empty",
    "secrets-backup-exists",
    "secrets-backup-failed",
@@ -16149,6 +16322,7 @@
    "sign-failed",
    "sign-file-invalid",
    "sign-key-invalid",
+   "sign-principal-invalid",
    "signed-approval-required",
    "signing-agent-failed",
    "smoke-env-secret",
@@ -16520,6 +16694,9 @@
    "ServiceAccount": {
     "class": "ServiceAccount"
    },
+   "ServiceAccountTokenVolume": {
+    "class": "ServiceAccountTokenVolume"
+   },
    "ServicePort": {
     "class": "ServicePort"
    },
@@ -16784,6 +16961,9 @@
    "ServiceAccount": {
     "class": "ServiceAccount"
    },
+   "ServiceAccountTokenVolume": {
+    "class": "ServiceAccountTokenVolume"
+   },
    "ServicePort": {
     "class": "ServicePort"
    },
@@ -16998,6 +17178,15 @@
      "timeout"
     ]
    },
+   "agent_sign_message": {
+    "params": [
+     "agent_socket",
+     "message",
+     "namespace",
+     "public_key",
+     "timeout"
+    ]
+   },
    "allowed_signers_line": {
     "params": [
      "namespace",
@@ -17033,6 +17222,7 @@
     "params": [
      "comment",
      "name",
+     "principal",
      "private"
     ]
    },
@@ -17050,6 +17240,11 @@
      "key",
      "namespace",
      "path"
+    ]
+   },
+   "signing_principal": {
+    "params": [
+     "name"
     ]
    },
    "verify": {
@@ -18175,6 +18370,7 @@
   "piceli.artifacts.cli",
   "piceli.artifacts.cluster_build",
   "piceli.artifacts.cluster_registry",
+  "piceli.artifacts.copy_append",
   "piceli.artifacts.copy_cluster",
   "piceli.artifacts.copy_set",
   "piceli.artifacts.delivery",
@@ -18296,6 +18492,7 @@
   "piceli.hosts.model",
   "piceli.hosts.module",
   "piceli.hosts.remote",
+  "piceli.hosts.second_signature",
   "piceli.importing",
   "piceli.importing.clean",
   "piceli.importing.codegen",
@@ -18316,6 +18513,7 @@
   "piceli.infra.controller",
   "piceli.infra.machines",
   "piceli.infra.machines.credential_parts",
+  "piceli.infra.machines.credential_protection",
   "piceli.infra.machines.credentials",
   "piceli.infra.machines.glance",
   "piceli.infra.machines.hetzner",
@@ -18429,6 +18627,7 @@
   "piceli.k8s.ops.exec_credentials",
   "piceli.k8s.ops.execution_journal",
   "piceli.k8s.ops.executor",
+  "piceli.k8s.ops.expect_ready",
   "piceli.k8s.ops.field_diff",
   "piceli.k8s.ops.kubernetes_provider",
   "piceli.k8s.ops.legacy_execution",
@@ -18626,5 +18825,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.130.0"
+ "version": "0.131.0"
 }

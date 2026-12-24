@@ -8,7 +8,7 @@
   "properties": {
     "schema": {"const": "piceli.status.v1"},
     "state": {
-      "description": "up: every workload ready; degraded: some not ready; down: none ready or all missing; unknown: the cluster could not be read or there is no workload.",
+      "description": "up: every workload ready (one declared expect_ready=False does not count while it exists and others do); degraded: some not ready; down: none ready or all missing; unknown: the cluster could not be read or there is no workload.",
       "enum": ["up", "degraded", "down", "unknown"]
     },
     "app": {"type": "string"},
@@ -53,6 +53,7 @@
           "name": {"type": "string"},
           "health": {"enum": ["ready", "idle", "progressing", "unavailable", "missing", "unknown"]},
           "ready": {"type": "boolean"},
+          "expected_not_ready": {"const": true, "description": "Added in 0.131.0. The app declares it with expect_ready=False: it is not expected to be ready."},
           "replicas": {
             "oneOf": [
               {"type": "null"},

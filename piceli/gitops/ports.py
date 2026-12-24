@@ -61,6 +61,8 @@ class EnvOutcome:
         something: ``{"deleted": [{kind, name}], "kept_orphaned": [{kind,
         name, namespace, why, command}]}`` (see
         :func:`piceli.pipeline.runner.pruned_objects`).
+    :param expected_not_ready: The workloads the release declares with
+        ``expect_ready=False``: ``{kind, name, ready, at}``.
     """
 
     state: str
@@ -73,6 +75,7 @@ class EnvOutcome:
     combined_hash: str | None = None
     plan: Mapping[str, Any] | None = None
     pruned: Mapping[str, Any] | None = None
+    expected_not_ready: tuple[Mapping[str, Any], ...] = ()
 
     @classmethod
     def from_result(cls, value: Any) -> EnvOutcome:
@@ -115,6 +118,9 @@ class EnvOutcome:
             action = "verified"
         run_id = result.get("run_id") if isinstance(result, Mapping) else None
         pruned = result.get("pruned") if isinstance(result, Mapping) else None
+        broken = (
+            result.get("expected_not_ready") if isinstance(result, Mapping) else None
+        )
         combined = (
             result.get("combined_hash") if isinstance(result, Mapping) else None
         ) or get("combined_hash")
@@ -131,6 +137,11 @@ class EnvOutcome:
             pruned=dict(pruned)
             if state == "deployed" and isinstance(pruned, Mapping)
             else None,
+            expected_not_ready=tuple(
+                dict(item) for item in broken or () if isinstance(item, Mapping)
+            )
+            if state == "deployed"
+            else (),
         )
 
 
@@ -172,6 +183,9 @@ def compact_plan(value: Any) -> dict[str, Any] | None:
     kept = stage.get("kept_orphaned")
     if not isinstance(kept, list) and isinstance(stage.get("preview"), Mapping):
         kept = stage["preview"].get("kept_orphaned")
+    broken = stage.get("expected_not_ready")
+    if not isinstance(broken, list) and isinstance(stage.get("preview"), Mapping):
+        broken = stage["preview"].get("expected_not_ready")
     images = value.get("images")
     stop = value.get("stop")
     return {
@@ -199,6 +213,18 @@ def compact_plan(value: Any) -> dict[str, Any] | None:
             for item in kept or ()
             if isinstance(item, Mapping)
         ][:MAX_PLAN_CHANGES],
+        # Workloads the release applies but does not wait for (only when any).
+        **(
+            {
+                "expected_not_ready": [
+                    {"kind": str(item.get("kind")), "name": str(item.get("name"))}
+                    for item in broken
+                    if isinstance(item, Mapping)
+                ][:MAX_PLAN_CHANGES]
+            }
+            if isinstance(broken, list) and broken
+            else {}
+        ),
         "create_namespace": value.get("create_namespace") is True,
         "stop": [str(item) for item in stop] if isinstance(stop, list) else [],
         "images": {

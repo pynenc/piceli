@@ -867,6 +867,99 @@ class ClaimTemplate(_Volume):
         }
 
 
+#: Where client libraries look for the service account's credentials.
+SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def token_sources(
+    expiration_seconds: int, audience: str | None = None
+) -> list[dict[str, Any]]:
+    """Projected sources with the pod's token (``token``) and the cluster CA
+    (``ca.crt``), which Kubernetes keeps in a ConfigMap of every namespace."""
+    return [
+        {
+            "serviceAccountToken": _compact(
+                path="token", expirationSeconds=expiration_seconds, audience=audience
+            )
+        },
+        {
+            "configMap": {
+                "name": "kube-root-ca.crt",
+                "items": [{"key": "ca.crt", "path": "ca.crt"}],
+            }
+        },
+    ]
+
+
+class ServiceAccountTokenVolume(_Volume):
+    """The pod's service account token, for the containers that mount it (0.131.0).
+
+    Kubernetes mounts the token into every container of a pod, or into none
+    (``automount_token=``). Set ``automount_token=False`` on the workload and
+    mount this volume in the containers that call the Kubernetes API: the
+    others get no token. Without ``automount_token=False``, a pod bound to an
+    account declared with ``app.service_account`` still gets the token in
+    every container.
+
+    It renders a ``projected`` volume with the files ``token``, ``ca.crt``
+    and ``namespace``, as Kubernetes' own mount has. Mounted at
+    ``/var/run/secrets/kubernetes.io/serviceaccount``, client libraries find
+    them with no configuration. The mount is always read-only.
+
+    Non-root containers can read it. The kubelet gives the token file mode
+    0600 and the pod's ``run_as_user`` as owner, or, with ``fs_group``, lets
+    that group read it. With neither set, the files have mode 0644.
+
+    :param expiration_seconds: Lifetime of each token, from 600 (10 minutes,
+        the Kubernetes minimum) to 2**32. The kubelet writes a new token to
+        the file before the old one expires, so a program must re-read it.
+    :param audience: Who the token is for; the API server when unset. The API
+        server refuses a token for another audience, so set it only for
+        another service that checks tokens.
+    :param name: Volume name; defaults to one derived from the mount path.
+
+    Example::
+
+        Container(
+            name="watcher",
+            image=ctx.image("watcher"),
+            volumes={
+                "/var/run/secrets/kubernetes.io/serviceaccount":
+                    ServiceAccountTokenVolume(),
+            },
+        )
+    """
+
+    kind: Literal["service-account-token"] = "service-account-token"
+    expiration_seconds: int = Field(default=3600, ge=600, le=2**32)
+    audience: str | None = Field(default=None, min_length=1)
+
+    def source(self) -> dict[str, Any]:
+        # The API server's defaults (defaultMode, apiVersion) are written out,
+        # so the live object equals the rendered one.
+        return {
+            "projected": {
+                "defaultMode": 0o644,
+                "sources": [
+                    *token_sources(self.expiration_seconds, self.audience),
+                    {
+                        "downwardAPI": {
+                            "items": [
+                                {
+                                    "path": "namespace",
+                                    "fieldRef": {
+                                        "apiVersion": "v1",
+                                        "fieldPath": "metadata.namespace",
+                                    },
+                                }
+                            ]
+                        }
+                    },
+                ],
+            }
+        }
+
+
 Volume = (
     ConfigVolume
     | SecretVolume
@@ -875,6 +968,7 @@ Volume = (
     | FilesImage
     | ExistingClaim
     | ClaimTemplate
+    | ServiceAccountTokenVolume
 )
 
 
@@ -898,6 +992,16 @@ class Mount(_Model):
 
     def __init__(self, volume: Volume, /, **data: Any) -> None:
         super().__init__(**{"volume": volume, **data})
+
+    @model_validator(mode="after")
+    def _token_directory(self) -> Mount:
+        if self.sub_path and isinstance(self.volume, ServiceAccountTokenVolume):
+            raise ValueError(
+                "a ServiceAccountTokenVolume takes no sub_path=: Kubernetes never "
+                "refreshes a sub_path mount, so the token would expire; mount "
+                "the directory"
+            )
+        return self
 
 
 # ------------------------------------------------------------------ containers
@@ -981,7 +1085,7 @@ class Container(_Model):
             volume = item.volume if isinstance(item, Mount) else item
             name = volume.volume_name(path)
             read_only = (
-                isinstance(volume, FilesImage)
+                isinstance(volume, FilesImage | ServiceAccountTokenVolume)
                 or (
                     isinstance(volume, ExistingClaim | ClaimTemplate)
                     and volume.read_only
@@ -1294,6 +1398,11 @@ class Workload(_Model):
         and removes: no digest, for programs that reload their configuration
         themselves. Jobs and CronJobs never carry a digest: every run starts
         new pods.
+    :param expect_ready: ``False`` declares that the workload is not expected
+        to become ready (a fault kept on purpose, for example to test an
+        alert): a release applies it, does not wait for it and does not fail
+        when its pods cannot start. The plan and the result name it, with
+        whether it was ready. It never changes the object. Not for a CronJob.
 
     Selector rule: the selector is ``{"app.kubernetes.io/name": <name>}`` unless
     ``selector`` is given. It never depends on the app name, the component or
@@ -1323,6 +1432,7 @@ class Workload(_Model):
     topology_spread: tuple[TopologySpread, ...] = ()
     component: Name | None = None
     roll_on_change: bool = True
+    expect_ready: bool = True
 
     @model_validator(mode="after")
     def _pod(self) -> Workload:
@@ -1858,9 +1968,9 @@ def _cidr(value: str) -> Any:
 class NetworkPeer(_Model):
     """Who a rule talks to: pods, namespaces, or an IP range.
 
-    Build one with :meth:`pods`, :meth:`namespace` or :meth:`cidr`. Pod and
-    namespace selectors must have labels: an empty selector would match
-    everything. A peer with both pod and namespace labels matches the pods
+    Build one with :meth:`pods`, :meth:`namespace`, :meth:`every_namespace`
+    or :meth:`cidr`. Pod and namespace selectors must have labels: an empty
+    selector would match everything. A peer with both pod and namespace labels matches the pods
     with those labels *in* the matching namespaces.
     """
 
@@ -1870,6 +1980,8 @@ class NetworkPeer(_Model):
     cidr_except: tuple[str, ...] = ()
     #: 0.31.0: namespaces by name, ``kubernetes.io/metadata.name In [...]``.
     namespace_names: tuple[Name, ...] | None = None
+    #: 0.131.0: every namespace, ``namespaceSelector: {}``.
+    any_namespace: bool = False
 
     @model_validator(mode="after")
     def _shape(self) -> NetworkPeer:
@@ -1878,6 +1990,14 @@ class NetworkPeer(_Model):
                 raise ValueError("namespaces() needs at least one namespace name")
             if self.namespace_labels is not None or self.cidr_block is not None:
                 raise ValueError("namespaces() takes names, not labels or a CIDR")
+        if self.any_namespace and (
+            self.namespace_names is not None
+            or self.namespace_labels is not None
+            or self.cidr_block is not None
+        ):
+            raise ValueError(
+                "every_namespace() takes no namespace names, labels or CIDR"
+            )
         selectors = [
             ("pod_labels", self.pod_labels),
             ("namespace_labels", self.namespace_labels),
@@ -1907,6 +2027,7 @@ class NetworkPeer(_Model):
             self.pod_labels is None
             and self.namespace_labels is None
             and self.namespace_names is None
+            and not self.any_namespace
         ):
             raise ValueError("a peer needs pod labels, namespace labels or a CIDR")
         return self
@@ -1958,6 +2079,16 @@ class NetworkPeer(_Model):
         )
 
     @classmethod
+    def every_namespace(cls, *, pods: Mapping[str, str] | None = None) -> NetworkPeer:
+        """The pods of every namespace of the cluster, the policy's own
+        included (0.131.0): ``namespaceSelector: {}``. With ``pods``, only
+        those with these labels. Addresses outside the cluster need
+        :meth:`cidr`."""
+        return cls(
+            any_namespace=True, pod_labels=dict(pods) if pods is not None else None
+        )
+
+    @classmethod
     def cidr(cls, block: str, *, except_: Sequence[str] = ()) -> NetworkPeer:
         """An IP range, minus the ``except_`` sub-ranges."""
         return cls(cidr_block=block, cidr_except=tuple(except_))
@@ -1969,8 +2100,11 @@ class NetworkPeer(_Model):
                     cidr=self.cidr_block, **{"except": list(self.cidr_except) or None}
                 )
             }
-        if self.namespace_names is not None:
-            namespaces: dict[str, Any] | None = {
+        namespaces: dict[str, Any] | None
+        if self.any_namespace:
+            namespaces = {}
+        elif self.namespace_names is not None:
+            namespaces = {
                 "matchExpressions": [
                     {"key": "kubernetes.io/metadata.name", "operator": "In",
                      "values": list(self.namespace_names)}

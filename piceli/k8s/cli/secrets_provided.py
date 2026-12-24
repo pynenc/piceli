@@ -307,6 +307,7 @@ def secrets_rewrap(
     a file: sops-rewrap-failed).
     """
     from piceli.hosts.model import HostError
+    from piceli.infra.machines.model import InfraError
     from piceli.infra.machines.provided import (
         audience,
         check,
@@ -324,7 +325,10 @@ def secrets_rewrap(
     files: list[dict[str, Any]] = []
     unfinished = False
     for provided in chosen:
-        found = check(provided)
+        try:
+            found = check(provided)
+        except InfraError as error:  # an age identity in a locked Keychain
+            reject(error.code, str(error))
         row: dict[str, Any] = {
             "name": provided.name, "file": provided.file, "state": found.state,
         }  # fmt: skip

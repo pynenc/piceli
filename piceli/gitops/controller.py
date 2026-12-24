@@ -339,6 +339,25 @@ def pruned_fields(outcome: EnvOutcome) -> dict[str, list[dict[str, Any]]]:
     return {"deleted": deleted[:MAX_PRUNED], "kept_orphaned": kept[:MAX_PRUNED]}
 
 
+def expected_fields(
+    record: Mapping[str, Any], outcome: EnvOutcome
+) -> dict[str, list[dict[str, Any]]]:
+    """A deployed record's ``expected_not_ready`` (0.131.0, additive).
+
+    The workloads declared with ``expect_ready=False`` (kind and name) with
+    whether each was ready when the deploy ended (``ready``, ``at``). The
+    environment's health is that of its other workloads. Left out for an
+    environment that never declared one.
+    """
+    found = [
+        {key: item[key] for key in ("kind", "name", "ready", "at") if key in item}
+        for item in outcome.expected_not_ready
+    ][:MAX_PRUNED]
+    return (
+        {"expected_not_ready": found} if found or "expected_not_ready" in record else {}
+    )
+
+
 def pruned_line(name: str, fields: Mapping[str, list[dict[str, Any]]]) -> str | None:
     """A log line of what a deploy pruned and kept, or ``None``."""
     parts = []
@@ -895,6 +914,7 @@ class Controller:
             self._set(
                 record,
                 **pruned,
+                **expected_fields(record, outcome),
                 state="deployed",
                 deployed_commit=record["commit"],
                 attempts=0,

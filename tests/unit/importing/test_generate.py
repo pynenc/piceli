@@ -418,3 +418,77 @@ def test_kitchen_sink_round_trips(ruff_clean) -> None:
         "# not typed: spec.template.spec.volumes[host]",
     ):
         assert fragment in module, fragment
+
+
+TOKEN_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def _token_deployment(**token: Any) -> dict[str, Any]:
+    """The live form of a token volume, with the API server's defaults."""
+    item = objects.deployment()
+    pod = item["spec"]["template"]["spec"]
+    pod["volumes"] = [
+        {
+            "name": "api-token",
+            "projected": {
+                "defaultMode": 420,
+                "sources": [
+                    {
+                        "serviceAccountToken": {
+                            "path": "token",
+                            "expirationSeconds": 3600,
+                            **token,
+                        }
+                    },
+                    {
+                        "configMap": {
+                            "name": "kube-root-ca.crt",
+                            "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                        }
+                    },
+                    {
+                        "downwardAPI": {
+                            "items": [
+                                {
+                                    "path": "namespace",
+                                    "fieldRef": {
+                                        "apiVersion": "v1",
+                                        "fieldPath": "metadata.namespace",
+                                    },
+                                }
+                            ]
+                        }
+                    },
+                ],
+            },
+        }
+    ]
+    pod["containers"][0]["volumeMounts"] = [
+        {"name": "api-token", "mountPath": TOKEN_DIR, "readOnly": True}
+    ]
+    return item
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ({}, 'ServiceAccountTokenVolume(name="api-token")'),
+        (
+            {"expirationSeconds": 900, "audience": "vault"},
+            'ServiceAccountTokenVolume(name="api-token", expiration_seconds=900, audience="vault")',
+        ),
+        ({"path": "other"}, None),
+    ],
+    ids=["defaults", "options", "another-layout"],
+)
+def test_a_token_volume_is_typed_when_it_matches(token, expected) -> None:
+    item = _token_deployment(**token)
+    result = _generate([item])
+    if expected is None:
+        assert "ServiceAccountTokenVolume" not in result.module
+    else:
+        code = "".join(result.module.split()).replace(",)", ")")
+        assert expected.replace(" ", "") in code
+        assert "not typed: spec.template.spec.volumes" not in result.module
+    rendered = _render(result)[("Deployment", "cache")].manifest
+    assert diff(rendered, strip_defaults(scrub(item, NS)), "Deployment") is SAME

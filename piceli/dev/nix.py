@@ -1087,6 +1087,10 @@ def kept_commits(
 GC_SCHEMA = "piceli.nix-gc-plan.v1"
 _MANIFEST_KEY = re.compile(r"piceli/([a-z0-9-]{1,63})/([0-9a-f]{40,64})\.json")
 _POINTER_KEY = re.compile(r"piceli/([a-z0-9-]{1,63})/refs/(tags|heads)/(.+)\.json")
+#: 0.131.0: a host's second signature of a pointer (``second_signature_key``).
+_SECOND_KEY = re.compile(
+    r"piceli/([a-z0-9-]{1,63})/second/[a-z0-9-]{1,63}/(refs/(?:tags|heads)/.+)\.json"
+)
 
 
 def gc_plan(
@@ -1100,7 +1104,8 @@ def gc_plan(
     tag_patterns: Sequence[str] = (),
 ) -> dict[str, Any]:
     """What ``piceli dev nix gc`` would delete: tag pointers of tags not
-    kept, manifests of other commits that no remaining pointer names, then
+    kept (and the second signatures of pointers that go or are gone),
+    manifests of other commits that no remaining pointer names, then
     the ``.narinfo`` (and ``.ls``) of every path no kept manifest's closure
     reaches, then NAR files no kept ``.narinfo`` names. Branch pointers stay
     (each names the branch's current build). Objects younger than
@@ -1134,6 +1139,14 @@ def gc_plan(
                 named.add(body["manifest"])
         else:
             drop_pointers.append(key)
+    left = {key for key, _ in listed} - set(drop_pointers)
+    drop_pointers += [
+        key
+        for key, _ in listed
+        if (second := _SECOND_KEY.fullmatch(key))
+        and key not in young
+        and f"piceli/{second.group(1)}/{second.group(2)}.json" not in left
+    ]
     keep_manifests = sorted(
         key
         for key, (_, commit) in manifests.items()

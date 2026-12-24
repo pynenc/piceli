@@ -132,7 +132,7 @@ def select(env: MutableMapping[str, str], cache: Path, folders: Iterable[Path]) 
     return True
 
 
-def _records(target: Path) -> list[Path]:
+def records(target: Path) -> list[Path]:
     """Cargo's records of what is up to date: ``<profile>/.fingerprint``, and
     since cargo 1.100 ``<profile>/build/<name>/<hash>/fingerprint``."""
     return [
@@ -158,17 +158,17 @@ def refresh(target: Path, *, fixed: bool, say: Callable[[str], None]) -> bool:
         held.seek(0)
         if held.read() == REVISION:
             return False
-        records = _records(target)
-        if records:
+        found = records(target)
+        if found:
             say(
                 f"{target.name}: compiling every Rust crate once more, so that "
                 "its bytes no longer depend on where cargo's folders are"
             )
-        for path in records:
+        for path in found:
             shutil.rmtree(path)
         held.truncate(0)
         held.write(REVISION)
-    return bool(records)
+    return bool(found)
 
 
 def real_names(line: str, home: Path | None, target: Path) -> str:

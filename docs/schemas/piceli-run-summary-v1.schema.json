@@ -19,6 +19,7 @@
     "approved_at": {"type": ["string", "null"], "description": "Added in 0.16.0, with approved_by: when the owner's policy approved the run (its creation)."},
     "builds": {"type": "object", "description": "Added in 0.16.0. Each build of the run: started_at, finished_at, cached.", "additionalProperties": {"type": "object", "properties": {"started_at": {"type": "string"}, "finished_at": {"type": ["string", "null"]}, "cached": {"type": "boolean"}}}},
     "prune": {"type": "object", "description": "Added in 0.16.0. When the apply's deletes (a prune) started and ended.", "properties": {"started_at": {"type": "string"}, "finished_at": {"type": ["string", "null"]}}},
+    "expected_not_ready": {"type": "array", "description": "Added in 0.131.0. Workloads declared with expect_ready=False, with whether each was ready when the apply ended (ready and at are absent when nothing was applied). Never failures.", "items": {"type": "object", "required": ["kind", "name"], "properties": {"kind": {"type": "string"}, "name": {"type": "string"}, "ready": {"type": "boolean"}, "at": {"type": "string"}}}},
     "until": {"$ref": "#/$defs/stageName"},
     "combined_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "restore_point": {

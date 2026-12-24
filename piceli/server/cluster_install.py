@@ -431,6 +431,8 @@ def _egress(cidrs: tuple[str, ...], port: int) -> dict:
 
 def render_cluster_install(config: ClusterInstallConfig) -> tuple[dict, ...]:
     """Return reviewable Kubernetes objects; never apply them."""
+    from piceli.app.model import token_sources
+
     namespace = config.namespace
     manual = config.manual
     source_data: dict[str, str] = {}
@@ -726,22 +728,7 @@ def render_cluster_install(config: ClusterInstallConfig) -> tuple[dict, ...]:
                             "name": "credentials",
                             "projected": {
                                 "defaultMode": 0o440,
-                                "sources": [
-                                    {
-                                        "serviceAccountToken": {
-                                            "path": "token",
-                                            "expirationSeconds": 3600,
-                                        }
-                                    },
-                                    {
-                                        "configMap": {
-                                            "name": "kube-root-ca.crt",
-                                            "items": [
-                                                {"key": "ca.crt", "path": "ca.crt"}
-                                            ],
-                                        }
-                                    },
-                                ],
+                                "sources": token_sources(3600),
                             },
                         },
                         {"name": "ui-tmp", "emptyDir": {}},

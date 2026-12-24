@@ -357,6 +357,13 @@ def build(run: Run, state_dir: Path) -> dict[str, Any]:
             "started_at": prune["started_at"],
             "finished_at": prune.get("finished_at"),
         }
+    from piceli.pipeline.runner import declared_not_ready
+
+    planned = _dict(_dict(stages_data.get("plan")).get("output"))
+    broken = declared_not_ready(planned, apply)
+    if broken:
+        # Added in 0.131.0: declared so (expect_ready=False), never failures.
+        summary["expected_not_ready"] = broken
     backup = _dict(_dict(stages_data.get("backup")).get("output"))
     if isinstance(backup.get("restore_point"), str):
         # Added in 0.9.0 for pipelines with restore_points: the restore point
@@ -553,6 +560,12 @@ def markdown(summary: Mapping[str, Any]) -> str:
                 f"- drift {_code(str(item.get('kind')) + '/' + str(item.get('name')))}: "
                 "edited by another field manager (re-applied)"
             )
+    broken = summary.get("expected_not_ready")
+    if broken:
+        from piceli.k8s.ops.expect_ready import describe
+
+        lines += ["", "#### Expected not ready", ""]
+        lines += [f"- {_cell(describe(_dict(item)))}" for item in broken]
     checks = summary.get("checks")
     if isinstance(checks, Mapping):
         results = list(checks.get("results") or [])

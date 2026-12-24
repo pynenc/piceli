@@ -7,7 +7,8 @@ status over SSH, with no cluster involved. ``piceli host pin|unpin|rollback``
 run the agent once over SSH; ``piceli host secrets`` puts the host's age
 identity (``piceli secrets age``) where sops-nix reads it, and (0.25.0) the
 cache's read keys ``piceli infra apply`` created where the agent reads them,
-after approval.
+after approval. ``piceli host countersign`` (0.131.0) adds the owner's second
+signature to a published release (``NixHost(second_key=)``).
 """
 
 from __future__ import annotations
@@ -254,6 +255,12 @@ def _say_status(status: dict[str, Any]) -> None:
             say(f"    check {check.get('name')}: {check.get('state')}")
         if attempt.get("rollback"):
             say(f"    rolled back: {attempt['rollback'].get('state')}")
+    report = status.get("report")
+    for one in (report or {}).get("endpoints") or [report]:
+        if isinstance(one, dict) and one.get("state") == "down":
+            say(f"  report to {one.get('endpoint')}: not accepted "
+                f"({one.get('last_error_detail') or one.get('reason')}), "
+                f"{one.get('queued')} records wait")  # fmt: skip
     prune = status.get("prune")
     if isinstance(prune, dict):
         gc = prune.get("gc") or {}
@@ -265,8 +272,9 @@ def _say_status(status: dict[str, Any]) -> None:
 
 
 def _report_endpoint(host: Any) -> str | None:
-    report = getattr(host, "report", None)
-    return str(report.endpoint) if report is not None else None
+    """Where the host reports: its endpoint, or several separated by ``, ``."""
+    reports = host.reports if host is not None else ()
+    return ", ".join(str(report.endpoint) for report in reports) or None
 
 
 def _unread(error: Any, host: Any) -> tuple[str, dict[str, Any]]:
@@ -341,7 +349,7 @@ def wait(
 ) -> None:
     """Wait until the host runs REV with its checks passed (exit 1: failed or timeout)."""
     from piceli.hosts.model import HostError
-    from piceli.hosts.remote import outcome, read_status
+    from piceli.hosts.remote import matches, outcome, read_status
 
     host, ssh, known = _target(target, infra)
     started = time.monotonic()
@@ -350,6 +358,7 @@ def wait(
                             "published_after": published_after}  # fmt: skip
     last_error: str | None = None
     last_message: str | None = None
+    unsigned = False
     while True:
         try:
             current = read_status(ssh, known_hosts=known)
@@ -378,6 +387,16 @@ def wait(
         if state == "failed":
             _say_status(current)
             fail(str(reason), f"{rev} did not deploy on {ssh.address}", **body)
+        poll = current.get("poll")
+        if (
+            not unsigned
+            and isinstance(poll, dict)
+            and poll.get("reason") == "host-second-signature-missing"
+            and matches(poll, rev)
+        ):
+            unsigned = True
+            say(f"  {rev} waits for its second signature: "
+                f"piceli host countersign {target} {rev}")  # fmt: skip
         if time.monotonic() - started >= timeout:
             fail(
                 "host-wait-timeout",
@@ -647,6 +666,234 @@ def host_secrets(
         )
     say(f"written; {ssh.address} re-ran its activation (sops-nix decrypts with it)")
     emit_json({**body, "state": "written", "written": written, "activated": True})
+
+
+# ------------------------------------------------------------- second signature
+
+
+def _s3_pair(name: str) -> tuple[str, str]:
+    from piceli.infra.machines.credentials import load_credential
+
+    access, _, secret = load_credential(name, "s3-keys").partition(":")
+    return access, secret
+
+
+def _reading_keys(cache: Any) -> tuple[str, str] | None:
+    """S3 keys this machine has for the cache (the write pair, else the read
+    pair); ``None``: read it without any."""
+    from piceli.infra.machines.credentials import credential_present
+
+    if cache.scheme == "s3":
+        for name in (cache.write_credentials, cache.read_credentials):
+            if name and credential_present(name):
+                return _s3_pair(name)
+    return None
+
+
+def _write(path: Path, data: bytes) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    except OSError:
+        reject("host-countersign-invalid", f"cannot write {path}")
+
+
+def _read(path: Path, what: str) -> str:
+    try:
+        return path.expanduser().read_text()
+    except (OSError, UnicodeDecodeError):
+        reject("host-countersign-invalid", f"the {what} file is unreadable")
+
+
+@host_app.command("countersign")
+def countersign(
+    target: Annotated[
+        str,
+        typer.Argument(
+            help="MODULE:ATTR of a piceli.infra.NixHost with second_key=, or its "
+            "name with --infra",
+            show_default=False,
+        ),
+    ],
+    ref: Annotated[
+        str | None,
+        typer.Argument(
+            help="The published release's tag (a host that follows a Branch: "
+            "default that branch's current build)",
+            show_default=False,
+        ),
+    ] = None,
+    infra: InfraOption = None,
+    key: Annotated[
+        str | None,
+        typer.Option(
+            "--key",
+            help="Sign with this stored key (piceli secrets signing-key NAME)",
+        ),
+    ] = None,
+    agent: Annotated[
+        bool,
+        typer.Option(
+            "--agent",
+            help="Sign with the SSH agent that holds the declared second_key "
+            "(a key with a passphrase, or a security key: touch it)",
+        ),
+    ] = False,
+    agent_socket: Annotated[
+        Path | None,
+        typer.Option(
+            "--agent-socket", help="The agent's socket (default: $SSH_AUTH_SOCK)"
+        ),
+    ] = None,
+    signature: Annotated[
+        Path | None,
+        typer.Option(
+            "--signature",
+            help="Publish a signature made elsewhere (ssh-keygen -Y sign's FILE.sig, "
+            "or what --output wrote); it is its own approval",
+        ),
+    ] = None,
+    statement: Annotated[
+        Path | None,
+        typer.Option(
+            "--statement",
+            help="Write the exact bytes to sign to this file, for ssh-keygen -Y sign",
+        ),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            help="Write the signature to this file instead of the cache (this "
+            "machine needs no write keys then)",
+        ),
+    ] = None,
+    approve: Annotated[
+        str | None, typer.Option("--approve", help="The release's digest")
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Sign a published release with the owner's second key: review, then --approve.
+
+    A host with NixHost(second_key=) installs only what both the cache's key
+    and this one signed."""
+    from piceli.artifacts.file_signing import (
+        SigningError,
+        agent_sign_message,
+        load_signing_key,
+        sign,
+    )
+    from piceli.cli_contract import EXIT_APPROVAL
+    from piceli.dev.model import DevError
+    from piceli.dev.nix_verify import SECOND_NAMESPACE
+    from piceli.hosts import second_signature as second
+    from piceli.hosts.model import HostError
+    from piceli.infra.machines.model import InfraError
+
+    host = (
+        load_host(target)
+        if _is_ref(target)
+        else _declared(target, infra)
+        if infra
+        else None
+    )
+    if host is None:
+        reject("host-not-found", "give MODULE:ATTR of a NixHost, or its name "
+               "with --infra MODULE")  # fmt: skip
+    if host.second_key is None:
+        reject("host-countersign-invalid", f"{host.name} declares no second_key=")
+    signers = sum((key is not None, agent, signature is not None))
+    if signers > 1:
+        reject("host-countersign-invalid", "pass one of --key, --agent, --signature")
+    if agent_socket is not None and not agent:
+        reject("host-countersign-invalid", "--agent-socket needs --agent")
+    if approve is not None and not signers:
+        reject("host-countersign-invalid", "--approve needs --agent or --key NAME")
+    cache = host.cache
+    try:
+        reading = _reading_keys(cache)
+        writing: tuple[str, str] | None = None
+        if signers and output is None and (approve or signature):
+            # Before anyone touches a key: can this machine publish it?
+            if cache.scheme == "https":
+                reject(
+                    "host-countersign-invalid",
+                    "an https:// cache cannot be written to: pass --output FILE "
+                    "and put the file where it says",
+                )
+            if cache.scheme == "s3":
+                writing = _s3_pair(cache.write_credentials)
+        say(f"{host.name}: reading the release and every store path it needs")
+        release = second.read_release(host, ref, keys=reading)
+        now = second.accepted(host, release, keys=reading)
+    except (HostError, InfraError, DevError) as error:
+        reject(error.code, str(error), host=host.name)
+    body = {
+        "schema": "piceli.host-countersign.v1",
+        **release.describe(),
+        "second_key": host.second_key,
+        "namespace": SECOND_NAMESPACE,
+        "digest": release.digest,
+    }
+    name = str(body["ref"]).split("/", 2)[-1]
+    say(f"{host.name}: release {name} of {body['build']}")
+    say(f"  commit {body['commit']}")
+    say(f"  system {body['store_path']} ({release.closure['paths']} store paths)")
+    say(f"  published {body['published_at']}, built on {body['built_on']}")
+    if statement is not None:
+        _write(statement, release.statement)
+        say(f"wrote {statement}; sign it with:")
+        say(f"  ssh-keygen -Y sign -f KEY -n {SECOND_NAMESPACE} {statement}")
+        body["statement"] = str(statement)
+    if now is None and output is None:
+        say("already signed by the second key: the host accepts it")
+        emit_json({**body, "state": "current"})
+        return
+    if approve is not None and approve != release.digest:
+        reject(
+            "host-countersign-plan-changed",
+            "the release changed since it was reviewed; review it again",
+            **body,
+        )
+    if approve is None and signature is None:
+        command = f"piceli host countersign {target} {ref or ''}".rstrip()
+        command += f" --infra {infra}" if infra else ""
+        command += f" --key {key}" if key else " --agent"
+        command += f" --output {output}" if output else ""
+        say("sign it, if this is the release you want on that host, with:")
+        say(f"  {command} --approve {release.digest}")
+        emit_json({**body, "state": "approval-required",
+                   "approve_command": f"{command} --approve {release.digest}"})  # fmt: skip
+        raise typer.Exit(EXIT_APPROVAL)
+    try:
+        if signature is not None:
+            text = second.signature_of(_read(signature, "signature"))
+        elif key is not None:
+            private, _ = load_signing_key(key)
+            text = sign(private, [release.statement], SECOND_NAMESPACE)
+            del private
+        else:
+            text = agent_sign_message(
+                host.second_key, release.statement, SECOND_NAMESPACE,
+                agent_socket=agent_socket,
+            )  # fmt: skip
+        signed = second.envelope(host, release, text)
+        if output is not None:
+            _write(output, second.encode(signed))
+            say(f"signed; wrote {output}. Publish it from a machine that writes "
+                f"the cache:\n  piceli host countersign {target} {name} "
+                f"--signature {output}\nor put it at {release.key}")  # fmt: skip
+            emit_json({**body, "state": "written", "output": str(output)})
+            return
+        url = second.upload(host, release, signed, writing)
+        left = second.accepted(host, release, keys=reading)
+    except (HostError, InfraError, SigningError, DevError) as error:
+        reject(error.code, str(error), **body)
+    if left is not None:
+        fail(left, "the signature is in the cache and the host would still "
+             "refuse the release", **body, url=url)  # fmt: skip
+    say(f"signed: {host.name} accepts {name} from its next poll")
+    emit_json({**body, "state": "signed", "url": url})
 
 
 def age_secret(

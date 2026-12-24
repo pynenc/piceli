@@ -138,6 +138,14 @@ def test_namespace_and_pod_in_namespace():
     }
 
 
+def test_every_namespace_of_the_cluster():
+    assert NetworkPeer.every_namespace().manifest() == {"namespaceSelector": {}}
+    assert NetworkPeer.every_namespace(pods={"app": "x"}).manifest() == {
+        "namespaceSelector": {},
+        "podSelector": {"matchLabels": {"app": "x"}},
+    }
+
+
 @pytest.mark.parametrize(
     "build",
     [
@@ -149,6 +157,9 @@ def test_namespace_and_pod_in_namespace():
         lambda: NetworkPeer.pods({}),
         lambda: NetworkPeer.namespace(labels={}),
         lambda: NetworkPeer.namespace(),
+        lambda: NetworkPeer.every_namespace(pods={}),
+        lambda: NetworkPeer(any_namespace=True, namespace_labels={"a": "b"}),
+        lambda: NetworkPeer(any_namespace=True, cidr_block="10.0.0.0/8"),
         lambda: NetworkPeer(),
         lambda: NetworkPort(port=0),
         lambda: NetworkPort(port=70000),

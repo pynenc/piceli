@@ -84,6 +84,7 @@ def _record(directory: Path) -> dict[str, Any]:
 def known_values(infra: Infrastructure, directory: Path) -> list[str]:
     """The stored values of this infrastructure's key pairs, to redact
     (the pair, the access key id and the secret)."""
+    from piceli.infra.machines.credential_protection import unavailable
     from piceli.infra.machines.credentials import credential_present, load_credential
 
     names = {key.name for key, _ in infra.s3_keys()} | {
@@ -97,7 +98,9 @@ def known_values(infra: Infrastructure, directory: Path) -> list[str]:
             if not credential_present(name):
                 continue
             value = load_credential(name, KIND)
-        except InfraError:
+        except InfraError as error:
+            if unavailable(error):
+                raise  # else its value would not be redacted
             continue
         found += [value, *value.split(":", 1)]
     return found
@@ -171,6 +174,7 @@ def store_keys(ws: Workspace, shown: TofuResult | None = None) -> list[str]:
 
     ``shown``: 0.26.2, the unredacted ``tofu show -json`` of the state the
     caller read once for this and its inventory (else read here)."""
+    from piceli.infra.machines.credential_protection import unavailable
     from piceli.infra.machines.credentials import (
         credential_present,
         delete_credential,
@@ -232,8 +236,9 @@ def store_keys(ws: Workspace, shown: TofuResult | None = None) -> list[str]:
                 and value_digest(load_credential(name, KIND)) == item.get("digest")
             ):
                 delete_credential(name, KIND)
-        except InfraError:
-            pass
+        except InfraError as error:
+            if unavailable(error):
+                raise
     for address, item in record.items():
         # Still in the state though no longer declared: a failed delete.
         if address not in kept and address in resources:

@@ -355,6 +355,56 @@ Kubernetes default. Set `PodDefaults(automount_token=False)` to keep tokens out
 of every pod that is not bound to a declared account, and
 `automount_token=` on a workload to decide for that workload alone.
 
+### A token for one container only
+
+`automount_token=` is for the whole pod: Kubernetes mounts the token into
+every container, or into none. When only a sidecar or an init container calls
+the Kubernetes API, turn it off and mount a `ServiceAccountTokenVolume`
+(0.131.0) in that container:
+
+```python
+from piceli import Container, Rule, ServiceAccountTokenVolume
+
+TOKEN_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+watcher = app.service_account(
+    "watcher", rules=[Rule(resources=("pods",), verbs=("get", "list", "watch"))]
+)
+app.deployment(
+    "web",
+    image=ctx.image("web"),  # gets no token
+    service_account=watcher,
+    automount_token=False,
+    sidecars=[
+        Container(
+            name="watcher",
+            image=ctx.image("watcher"),
+            volumes={TOKEN_DIR: ServiceAccountTokenVolume()},
+        )
+    ],
+)
+```
+
+The volume holds the files `token`, `ca.crt` (the cluster's certificate
+authority) and `namespace`, as Kubernetes' own mount does. At the path above,
+client libraries find them with no configuration.
+
+- **Keep `automount_token=False`.** Without it, a pod bound to a declared
+  account still gets the token in every container.
+- `expiration_seconds=` is the lifetime of a token: 3600 (one hour) by
+  default, at least 600 (the Kubernetes minimum; less is refused). Kubernetes
+  replaces the file before the token expires, so the program must re-read it.
+  Kubernetes client libraries do.
+- `audience=` asks for a token meant for another service that checks tokens.
+  The Kubernetes API refuses such a token, so leave it unset to call the API.
+- The mount is always read-only, and `Mount(..., sub_path=...)` is refused:
+  Kubernetes never refreshes a `sub_path` mount, so the token would expire.
+- Non-root containers can read the files. With `run_as_user=`, that user owns
+  the token file and only it can read it; with `fs_group=`, that group can
+  read it too. With neither, the files have mode 0644.
+- All containers of a pod share one service account. The volume decides which
+  containers get its token, not what the token may do.
+
 `app.override(watcher, patch)` patches the ServiceAccount; the Role and
 binding objects follow from the rules.
 
@@ -419,8 +469,9 @@ the app (every port) or typed rules. `NetworkRule(peers=[…], ports=[…])` tak
 peers built with `NetworkPeer.pods(labels)`, `NetworkPeer.workload(w)`,
 `NetworkPeer.namespace("prod")` (by name) or
 `NetworkPeer.namespace(labels={…}, pods={…})` (by label, optionally only some
-pods of those namespaces), and `NetworkPeer.cidr("10.0.0.0/8",
-except_=["10.1.0.0/16"])`. Ports are numbers (TCP) or
+pods of those namespaces), `NetworkPeer.every_namespace()` (every pod of the
+cluster, `namespaceSelector: {}`; `pods={…}` narrows it; 0.131.0), and
+`NetworkPeer.cidr("10.0.0.0/8", except_=["10.1.0.0/16"])`. Ports are numbers (TCP) or
 `NetworkPort(port=6000, end_port=6010, protocol="UDP")`. `ingress=[…]` takes
 the same rules, so ingress can select namespaces too.
 
@@ -751,6 +802,51 @@ Upgrading to a Piceli version with these digests adds them to the pod
 templates on the next release: every workload that reads a ConfigMap or
 Secret of its release rolls once.
 
+(expect-ready)=
+## Keep a workload that is not expected to be ready
+
+A release waits until every workload is ready, and fails at once when new pods
+cannot start. Sometimes a workload is broken on purpose, for example to check
+that an alert fires. Say so (0.131.0):
+
+```python
+app.deployment(
+    "alert-test",
+    image="registry.example.org/no-such-image@sha256:" + "0" * 64,
+    expect_ready=False,
+)
+```
+
+Piceli applies it like any other workload, but does not wait for it and does
+not count its pods as a failure. The rest of the app is still waited for, and
+still fails the run. The same argument exists on `stateful_set`, `daemon_set`
+and `job`. A CronJob is never waited for, so it refuses the argument.
+
+- **The plan names it**, also when its object does not change: `expected not
+  ready: Deployment/alert-test`, and `expected_not_ready` in the JSON. The
+  approval hash covers it.
+- **The result says what it was.** When everything else is ready, Piceli looks
+  once: `expected_not_ready` in the result, in `piceli release status`, in the
+  run summary and in the GitOps status and history holds `kind`, `name`,
+  `ready` (true or false) and `at`. If it did become ready, that is shown and
+  is not a failure.
+- **`piceli status`** shows the real health of the workload with `(declared
+  expected not ready)`. It does not lower the app's state, unless the workload
+  is missing.
+- **The live object never carries the mark**, so adding or removing
+  `expect_ready=False` alone restarts no pods. It does make a new release,
+  because the release records it.
+
+A raw manifest (`piceli apply`, a raw composition) says it with the annotation
+`piceli.io/expect-ready: "false"` on the object, which Piceli reads and removes.
+The mark is for Piceli only: `helm upgrade --wait` of an exported chart waits
+for the workload. A volume claim the workload uses is still waited for.
+
+An older Piceli cannot read a release that has this mark, nor plan from a state
+that holds one. To go back to a version before 0.131.0, first deploy without
+the mark and let the marked releases retire (`keep_releases`), or keep the
+newer version.
+
 ## Autoscale a workload
 
 ```python
@@ -892,7 +988,7 @@ documented in the API docs.
 | Scheduling | {py:class}`~piceli.app.model.TopologySpread` |
 | Health checks | {py:class}`~piceli.app.model.Probe` (`http`, `tcp`, `exec`; also `app.probe`) |
 | Environment | `str`, {py:class}`~piceli.app.model.SecretKey`, {py:class}`~piceli.app.model.ConfigKey`, {py:class}`~piceli.app.model.FieldRef`, `HelmRelease.name` / `HelmRelease.namespace` (0.46.0) |
-| Volumes | {py:class}`~piceli.app.model.ConfigVolume`, {py:class}`~piceli.app.model.SecretVolume`, {py:class}`~piceli.app.model.MemoryVolume`, {py:class}`~piceli.app.model.ScratchVolume`, {py:class}`~piceli.app.model.FilesImage`, {py:class}`~piceli.app.model.ExistingClaim`, {py:class}`~piceli.app.model.ClaimTemplate`, {py:class}`~piceli.app.model.Mount` |
+| Volumes | {py:class}`~piceli.app.model.ConfigVolume`, {py:class}`~piceli.app.model.SecretVolume`, {py:class}`~piceli.app.model.MemoryVolume`, {py:class}`~piceli.app.model.ScratchVolume`, {py:class}`~piceli.app.model.FilesImage`, {py:class}`~piceli.app.model.ExistingClaim`, {py:class}`~piceli.app.model.ClaimTemplate`, {py:class}`~piceli.app.model.ServiceAccountTokenVolume`, {py:class}`~piceli.app.model.Mount` |
 | HTTP routing | {py:class}`~piceli.app.kinds.Route`, {py:class}`~piceli.app.kinds.GatewayRef` |
 | Declared objects (returned handles) | {py:class}`~piceli.app.model.Deployment`, {py:class}`~piceli.app.kinds.StatefulSet`, {py:class}`~piceli.app.kinds.DaemonSet`, {py:class}`~piceli.app.kinds.Job`, {py:class}`~piceli.app.kinds.CronJob` (all {py:class}`~piceli.app.model.Workload`), {py:class}`~piceli.app.model.Service`, {py:class}`~piceli.app.model.ServicePort`, {py:class}`~piceli.app.model.Config`, {py:class}`~piceli.app.model.Secret`, {py:class}`~piceli.app.model.ServiceAccount`, {py:class}`~piceli.app.model.NetworkPolicy`, {py:class}`~piceli.app.model.NetworkRule`, {py:class}`~piceli.app.model.NetworkPeer`, {py:class}`~piceli.app.model.NetworkPort`, {py:class}`~piceli.app.kinds.Autoscaler`, {py:class}`~piceli.app.kinds.DisruptionBudget`, {py:class}`~piceli.app.kinds.Ingress`, {py:class}`~piceli.app.kinds.HttpRoute` |
 

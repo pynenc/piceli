@@ -316,11 +316,11 @@ def test_the_wrapper_imports_nothing_but_the_standard_library() -> None:
         assert "import piceli" not in shared and "from piceli" not in shared
     # Shipped as one compressed `python3 -c` argument (Linux caps one
     # argument at 128 KiB); the source itself may grow. 0.77.0: 63 KB;
-    # 0.103.0: 73 KB with the outputs module; 0.128.0: 82 KB.
+    # 0.103.0: 73 KB with the outputs module; 0.128.0: 82 KB; 0.131.0: 90 KB.
     from piceli.dev.jobs import wrapper_source
 
     source = wrapper_source()
-    assert len(source) < 90_000
+    assert len(source) < 100_000
     assert "piceli_dev_outputs" in source
 
 

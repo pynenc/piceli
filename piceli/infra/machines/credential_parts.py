@@ -318,7 +318,13 @@ def _shape_of_body(name: str, body: Mapping[str, Any]) -> Shape | None:
 
 def _split(shape: Shape, body: Mapping[str, Any]) -> tuple[str, dict[str, str]]:
     """How it is stored (``parts``, ``joined``, ``single``) and the parts
-    it holds by key. A stored part of another shape counts for nothing."""
+    it holds by key. A stored part of another shape counts for nothing. A
+    protected credential names the parts it holds; it is not unlocked."""
+    protected = body.get("protected")
+    if isinstance(protected, dict):
+        names = protected.get("holds")
+        return "parts", {k: "protected" for k in shape.keys
+                         if isinstance(names, list) and k in names}  # fmt: skip
     parts = body.get("parts")
     if isinstance(parts, dict):
         return "parts", {k: v for k, v in parts.items()
@@ -353,7 +359,7 @@ def credential_report(name: str, provider: str | None = None) -> dict[str, Any]:
     if body is not None and body.get("kind") not in (None, "provider-token", "s3-keys"):
         # One-value kinds (a passphrase, a key): complete when a value is there.
         value = body.get("value")
-        ok = isinstance(value, str) and bool(value)
+        ok = (isinstance(value, str) and bool(value)) or "protected" in body
         return {
             "name": name, "kind": body.get("kind"), "provider": None,
             "expected": ["value"], "stored": int(ok), "storage": "single",

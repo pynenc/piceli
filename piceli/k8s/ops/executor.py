@@ -1484,6 +1484,41 @@ class PlanExecutor:
         self._timed_out(current, action, "readiness-timeout", False)
         raise ProviderError("readiness-timeout")
 
+    def _look(
+        self,
+        execution: str,
+        row: dict[str, Any],
+        action: PlanAction,
+        authorization: ExecutionAuthorization,
+        deadline: float,
+    ) -> None:
+        """Record whether a workload expected not ready is ready: one look, no
+        wait, no diagnosis. Not ready, its action stays ``applied``."""
+        self._guard(execution, authorization, deadline)
+        ref = action.resource.ref
+        current = self.provider.get(_identity(ref), deadline=deadline)
+        self._verify_receipt(row, action, current)
+        assert current is not None  # the receipt check refuses a missing object
+        ready = self.provider.readiness(current).status is ReadinessStatus.READY
+        self.journal.record(
+            execution,
+            row["ordinal"],
+            "ready" if ready else "applied",
+            self._receipt(current, row["payload"])
+            | {
+                "expected_not_ready": {
+                    "kind": ref.kind,
+                    "name": ref.name,
+                    "ready": ready,
+                    "at": _utc_now(),
+                }
+            },
+        )
+        self._note(
+            f"{ref.kind}/{ref.name} is {'ready' if ready else 'not ready'}; it is "
+            "declared expected not ready and was not waited for"
+        )
+
     def _timed_out(
         self,
         current: DiscoveredResource | None,
@@ -1534,7 +1569,10 @@ class PlanExecutor:
         """Fatal causes of the other workloads still waiting (one look each)."""
         found = []
         for _row, action in rows:
-            if action.operation is PlanOperation.DELETE:
+            if (
+                action.operation is PlanOperation.DELETE
+                or not action.resource.expect_ready
+            ):
                 continue
             try:
                 current = self.provider.get(
@@ -1634,13 +1672,18 @@ class PlanExecutor:
                     # A WFFC claim is allowed to remain Pending only while its
                     # declared consumer is being submitted. Once both exist,
                     # bind the claim first and retain normal workload
-                    # readiness checks.
+                    # readiness checks. What is expected not ready comes last:
+                    # it is looked at once, when the rest is ready.
                     deferred_rows.sort(
                         key=lambda item: (
-                            item[1].resource.ref.kind != "PersistentVolumeClaim"
+                            not item[1].resource.expect_ready,
+                            item[1].resource.ref.kind != "PersistentVolumeClaim",
                         )
                     )
                     for position, (row, action) in enumerate(deferred_rows):
+                        if not action.resource.expect_ready:
+                            self._look(execution, row, action, authorization, deadline)
+                            continue
                         try:
                             self._ready(execution, row, action, authorization, deadline)
                         except _Diagnosed as error:
