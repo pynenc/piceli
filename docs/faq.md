@@ -108,9 +108,8 @@ automatic browser-session setup belongs to that fixture.
 An installed UI can use a configured TLS gateway, OIDC login and namespace/
 action grants. Observation is the default installed profile; source execution
 and deployment need their own configured permissions and approvals. Follow
-{doc}`ui_cluster_install` for the installation and exposure requirements.
-The older `piceli observe serve` and `piceli operator serve` are loopback-only
-and removed in 0.127.0. See {doc}`ui` for the supported modes.
+{doc}`ui_cluster_install` for the installation and exposure requirements. See
+{doc}`ui` for the supported modes.
 
 ## How does Piceli relate to Pynenc?
 

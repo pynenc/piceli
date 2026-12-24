@@ -63,11 +63,10 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.126
+## What's new in 0.127
 
-- **A smaller Piceli.** `piceli operator`, its old local dashboard and `piceli heavy` still
-  work, and now say what to use instead: 0.127.0 removes them
-  ([the list](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
+- **A smaller Piceli.** `piceli operator`, its old local dashboard and `piceli heavy` are gone
+  ([what to use instead](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
 - **A deploy waits only for the images it uses** (0.125). With `early_apply=True`, an image that
   only a release needs builds after the deploy
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).

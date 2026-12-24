@@ -139,11 +139,11 @@ New to Piceli? Start with {doc}`getting_started/index`.
 
    When the namespace already holds objects with the app's names that the
    release does not manage, `--plan` refuses before anything is built, with
-   every blocking object and the flags that unblock it (exit `2`):
+   every blocking object and what unblocks it (exit `2`):
 
    ```text
    rejected: existing objects are not managed by this release's owner: … (resource-requires-adoption)
-     blocking Service/web: exists and is not managed by this release's owner -> --adopt Service/web or --replace Service/web
+     blocking Service/web: exists and is not managed by this release's owner -> Pipeline(adopt=["Service/web"]) or Pipeline(replace=["Service/web"])
      (release preview with placeholder images: rust-hello=pending-build; nothing was built or delivered)
    ```
 

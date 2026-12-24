@@ -18,12 +18,12 @@ of each feature.
 | Area | Commands | Pages |
 | --- | --- | --- |
 | {ref}`GitOps, environments per branch and compositions <agents-gitops>` | `gitops`, `promote`, `env`, `envs`, `logs`, `targets`, `publish`, `cluster`, `registry` | {doc}`gitops`, {doc}`environments`, {doc}`compositions`, {doc}`components`, {doc}`multicluster`, {doc}`cluster_init`, {doc}`cluster_registry`, {doc}`opentelemetry`, {doc}`release_candidates` |
-| {ref}`Builds, build hosts and images <agents-builds>` | `artifacts`, `build`, `builder`, `dev`, `inputs`, `cache`, `doctor`, `heavy` | {doc}`containerized_builds`, {doc}`host_builds`, {doc}`dev_builds`, {doc}`source_identity`, {doc}`node_delivery`, {doc}`node_local_registry`, {doc}`publishing_images`, {doc}`image_scanning`, {doc}`registry_retention`, {doc}`artifact_delivery`, {doc}`maintenance`, {doc}`heavy_work` |
+| {ref}`Builds, build hosts and images <agents-builds>` | `artifacts`, `build`, `builder`, `dev`, `inputs`, `cache`, `doctor` | {doc}`containerized_builds`, {doc}`host_builds`, {doc}`dev_builds`, {doc}`source_identity`, {doc}`node_delivery`, {doc}`node_local_registry`, {doc}`publishing_images`, {doc}`image_scanning`, {doc}`registry_retention`, {doc}`artifact_delivery`, {doc}`maintenance` |
 | {ref}`Machines, NixOS hosts and stored credentials <agents-machines>` | `infra`, `host`, `secrets` | {doc}`infrastructure`, {doc}`nix_hosts`, {doc}`single_nixos_host` |
 | {ref}`Merge trains <agents-trains>` | `train`, `trains`, `train-init`, `train-prune`, `train-queue`, `train-wait`, `cycle` | {doc}`train` |
 | {ref}`Charts and bundles for other people's clusters <agents-clients>` | `bundle`, `chart`, `support-bundle`, `sign-file` | {doc}`helm_charts`, {doc}`client_delivery`, {doc}`release_files` |
 | {ref}`Restore points <agents-data>` | `restore`, `restore-points` | {doc}`restore_points` |
-| {ref}`Web UI and the older local tools <agents-ui>` | `ui`, `observe`, `operator` | {doc}`ui`, {doc}`ui_cluster_install`, {doc}`operations_lens`, {doc}`operator_workflow` |
+| {ref}`Web UI and local observation <agents-ui>` | `ui`, `observe` | {doc}`ui`, {doc}`ui_cluster_install`, {doc}`operations_lens` |
 
 In each area, the commands under **Without asking** never change a cluster,
 registry or node (some write local files, as noted). Ask the owner before the
@@ -149,7 +149,7 @@ ones under **Needs the owner's approval**, and show what will happen first.
 | `piceli gitops run` | The controller loop itself (normally only inside its Deployment); deploys and tears down branch environments | Never run it yourself unless the owner asked for a local `--once` poll |
 | `piceli publish` | A registry (the manifests as an OCI artifact, which something other than Piceli then applies, without Piceli's plan) | `--approve <artifact digest>` printed by `piceli publish` without `--approve`, after the owner reviewed the files and the target; see {doc}`gitops` |
 | `piceli access` (also `piceli access BRANCH --pipeline MODULE:ATTR` for a branch environment, on free local ports; `piceli access ENV --cluster infra.py:CLUSTER [--ui]` for a composition environment's declared forwards and every other Service port on free local ports, with `--ui` also the in-cluster UI and its launch URL (show it only to the owner); `piceli access ui --cluster MODULE:ATTR` for the UI `piceli cluster init` installed, which prints one launch URL with its token: show it only to the owner), `piceli logs -f`, `piceli ui serve`, `piceli ui connect`, `piceli observe serve`, `piceli operator serve`, `piceli observe forward-run`, `piceli observe forwards apply`, `piceli observe logs-run` | Long-running local processes and ports | The owner's go-ahead |
-| `piceli access stop --stale` | Stops Piceli's own local processes for the app (a forward or dashboard the owner may still be using in another terminal), or with `--cluster`/`--profile` a stale `piceli access ui` forward; never another process | The owner's go-ahead |
+| `piceli access stop --stale` | Stops Piceli's own local processes for the app (a forward the owner may still be using in another terminal), or with `--cluster`/`--profile` a stale `piceli access ui` forward; never another process | The owner's go-ahead |
 
 (agents-builds)=
 ## Builds, build hosts and images
@@ -224,8 +224,6 @@ ones under **Needs the owner's approval**, and show what will happen first.
   plans, a resumable run or what a rollback of the last releases needs. Run
   it when the owner asked to free space or configured `cache_budget=`; show
   the `--dry-run` list first otherwise.
-- `piceli heavy run`, `piceli heavy status`: removed in 0.127.0. Do not start
-  using them; take turns with `flock` or `lockf` ({doc}`heavy_work`).
 
 ### Needs the owner's approval: builds
 
@@ -373,13 +371,12 @@ ones under **Needs the owner's approval**, and show what will happen first.
 | `piceli restore --to-new-claim` | Creates one scratch claim per restored claim (same storage class and size, labelled `piceli.io/scratch=true`), restores into it, runs the app's read-only `restore_verify` Job and deletes the scratch claims (kept only with `--keep`); live claims and writers are not touched | `--approve <verify_hash>` printed by `piceli restore MODULE:ATTR --point ID --to-new-claim` (or `--all`) without `--approve`, after the owner agreed to the storage it uses for the duration. Exit `1` with `restore-verify-failed` when a claim is `FAIL`; report each claim's `result`, never try to fix the data |
 
 (agents-ui)=
-## Web UI and the older local tools
+## Web UI and local observation
 
 ### Rules
 
-- `piceli operator …`, `piceli observe serve` and `piceli access --dashboard` are removed in 0.127.0. Do not start using them ({doc}`operator_workflow` names the replacements).
 - From a source checkout with uv, Node.js and npm installed, `make ui` builds the production frontend and opens disposable sample state, normally at `http://127.0.0.1:4178`; no cluster or credentials are needed. The fixture accepts plain bookmarks in fresh browsers. Real-target services retain launch-token authentication. This is a long-running local preview; stop it with Ctrl+C. See {doc}`ui`.
-- `piceli ui serve --definition release.toml` (experimental web UI) registers an existing explicit-target definition; inventory-only use requires `--kubeconfig`, `--context` and `--namespace`. Requires `piceli[ui]`; long-running loopback service needs the owner's go-ahead. Legacy `operator serve` remains deprecated. Presence is not health or a deployment diff; catalog selection is not rollback. See {doc}`ui`.
+- `piceli ui serve --definition release.toml` (experimental web UI) registers an existing explicit-target definition; inventory-only use requires `--kubeconfig`, `--context` and `--namespace`. Requires `piceli[ui]`; long-running loopback service needs the owner's go-ahead. Presence is not health or a deployment diff; catalog selection is not rollback. See {doc}`ui`.
 - `piceli access ui --cluster MODULE:ATTR` (or `--profile NAME`) opens the UI that `piceli cluster init` installs for `Cluster(ui=Ui(access="forward"))`: reads its launch token with the profile's explicit kubeconfig, forwards 127.0.0.1:8790 to the ClusterIP Service in `piceli-system` and prints the one launch URL (show it only to the owner; long-running, needs the owner's go-ahead). Composition sessions open infrastructure topology with component inspection, version comparison and reported attention; compact Sources and Environments link to workloads, and Cluster shows nodes and services. A Sync button writes the `piceli gitops sync` request. Operations → Logs (`/logs`) merges redacted, bounded logs of every readable scope with URL filters; Operations → Port forwards (`/forwards`) lists and starts forwards; in this UI a forward is a ticket for `piceli ui connect --server http://127.0.0.1:8790 …` on your machine. `piceli access ENV --cluster infra.py:CLUSTER [--ui]` forwards a composition environment's declared forwards and other Service ports (and with `--ui` the UI too); every kubectl stops with it, also when piceli is killed. Named environments have Stop/Start (as `piceli env stop|start ENV --cluster infra.py:CLUSTER`) and show their last checks. Refusals `access-ui-*`, `ui-sync-*`, `ui-controller-absent`. See {doc}`ui`.
 - The web workspace's Deployment history (`/delivery`) has Plans, Runs & logs and Compare revisions. The application's Plans tab also lists saved plans, including expired reviews and plans with no recorded run. Opening history never evaluates source or renews approval. Exact app/plan/digest identities connect recorded runs; captured logs require a separate logs grant. Revision comparison reads stored desired configurations, not proof of successful deployment; missing/redacted history remains explicit. Arbitrary CLI plan files and uncaptured terminal output are not imported.
 - `piceli ui connect` (experimental, unsupported, disabled unless `--experimental` or `PICELI_UI_EXPERIMENTAL=1`, else `ui-experimental-disabled`; the same gate applies to `ui cluster-serve` deploy grants and `--authorized-access-sub`) uses a one-time scoped ticket from an authenticated cluster UI, prompts for its secret, and supervises one local port forward using an explicit kubeconfig and context. `--authorized-access-sub` is a separate opt-in cluster-service grant; no remote service port is a laptop port. See {doc}`ui`.
@@ -398,7 +395,6 @@ ones under **Needs the owner's approval**, and show what will happen first.
 
 | Command | Changes | Approve with |
 | --- | --- | --- |
-| `piceli operator approve`, `piceli operator promote`, `piceli operator restore` | Operator state, catalog or files | The owner's go-ahead |
 | `piceli ui cluster-observe`, `piceli ui cluster-serve`, `piceli ui forward-serve` (runs only in the pod `piceli cluster init` installs; its Sync button writes GitOps sync requests) | A long-running authenticated service in a named Kubernetes namespace; configured grants permit reviewed deployment and cluster build operations | The owner's approval of the installation, target and grants |
 
 (agents-contract-changes)=

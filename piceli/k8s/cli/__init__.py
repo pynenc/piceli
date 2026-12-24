@@ -19,7 +19,6 @@ from piceli.k8s.cli.deploy_pipeline import deploy
 from piceli.k8s.cli.dev import register as register_dev_commands
 from piceli.k8s.cli.env import register as register_env_commands
 from piceli.k8s.cli.gitops import register as register_gitops_commands
-from piceli.k8s.cli.heavy import register as register_heavy_commands
 from piceli.k8s.cli.host import register as register_host_commands
 from piceli.k8s.cli.importing import app as import_app
 from piceli.k8s.cli.infra import register as register_infra_commands
@@ -27,7 +26,6 @@ from piceli.k8s.cli.inputs import app as inputs_app
 from piceli.k8s.cli.maintenance import register as register_maintenance_commands
 from piceli.k8s.cli.mcp import register as register_mcp_command
 from piceli.k8s.cli.observe import app as observe_app
-from piceli.k8s.cli.operator import app as operator_app
 from piceli.k8s.cli.profiles import register as register_profile_commands
 from piceli.k8s.cli.publish import publish
 from piceli.k8s.cli.registry import register as register_registry_commands
@@ -71,7 +69,6 @@ app.add_typer(import_app, name="import")
 app.command("deploy")(deploy)
 app.add_typer(inputs_app, name="inputs")
 app.add_typer(observe_app, name="observe")
-app.add_typer(operator_app, name="operator")
 app.command("publish")(publish)
 app.add_typer(release_app, name="release")
 app.command("render")(render)
@@ -83,7 +80,6 @@ register_approve_command(app)
 register_mcp_command(app)
 register_access_commands(app)
 register_maintenance_commands(app)
-register_heavy_commands(app)
 register_watch_command(app)
 register_restore_commands(app)
 register_env_commands(app)

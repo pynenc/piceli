@@ -1,0 +1,47 @@
+# Example access profile: port forwards that Piceli starts and keeps healthy.
+#
+#   piceli observe forwards apply --profile examples/access-profile.toml \
+#     --kubeconfig ./my-cluster.kubeconfig --context my-cluster --namespace my-app
+#   piceli observe forwards status --profile examples/access-profile.toml
+#
+# Shortcut namespaces are left unset so they follow --namespace. Pin one with
+# `namespace = "..."`.
+
+[[shortcuts]]
+id = "web"
+label = "Web UI"
+description = "Browser front end"
+target = "service/my-app-web"
+local_port = 3000
+remote_port = 8080
+path = "/login"
+health_path = "/"
+# Not required: `forwards apply` skips it (instead of refusing to start) when
+# another process already serves local port 3000.
+required = false
+
+[[shortcuts]]
+id = "api"
+label = "HTTP API"
+description = "Public REST API"
+target = "service/my-app-api"
+local_port = 18080
+remote_port = 8000
+path = "/docs"
+
+  # Optional connection health probe. Without it a shortcut gets a TCP probe
+  # (or, with `health_path = "/x"`, an HTTP probe accepting any status < 500).
+  [shortcuts.health]
+  type = "http"               # "tcp" or "http"
+  path = "/healthz"
+  expect_status = [200, 399]  # inclusive range
+  interval = 5.0              # seconds between probes
+  timeout = 2.0
+  failure_threshold = 3       # consecutive failures before a restart
+  startup_grace = 3.0         # failures right after a (re)start don't count
+
+  # Optional bounded restart policy (these are the defaults).
+  [shortcuts.restart]
+  backoff_initial = 1.0
+  backoff_max = 30.0
+  max_restarts = 10           # consecutive restarts without a healthy probe

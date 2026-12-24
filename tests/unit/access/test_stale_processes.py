@@ -107,23 +107,13 @@ def test_anything_else_is_foreign_and_named_by_pid_only(
 def test_piceli_servers_for_the_same_target(tmp_path: Path) -> None:
     spec = tmp_path / "release.toml"
     spec.write_text("")
-    access = PortOwner(9000, 11, f"piceli access {spec} --dashboard 9000")
+    access = PortOwner(9000, 11, f"piceli access {spec}")
     holder = _check(access, targets=("release.toml", str(spec)))
     assert (holder.kind, holder.stop) == (PICELI_SERVER, 11)
     assert _check(access, targets=("other.toml",)).kind == OTHER
-    serve = PortOwner(
-        9000,
-        12,
-        f"python -m piceli observe serve --kubeconfig {KUBECONFIG} --context demo",
-    )
-    assert _check(serve).kind == PICELI_SERVER
-    operator = PortOwner(
-        9000,
-        13,
-        f"piceli operator serve --kubeconfig {KUBECONFIG} --context prod",
-    )
-    assert _check(operator).kind == OTHER
-    assert _check(PortOwner(9000, 14, "piceli observe serve")).kind == OTHER
+    # Another piceli command is not this app's server, whatever its arguments.
+    other = f"python -m piceli observe status --kubeconfig {KUBECONFIG} --context demo"
+    assert _check(PortOwner(9000, 12, other)).kind == OTHER
     assert _check(None).kind == "unknown"
 
 
@@ -131,24 +121,16 @@ def test_piceli_servers_for_the_same_target(tmp_path: Path) -> None:
 def test_framework_python_is_recognized_only_for_the_exact_piceli_target(
     interpreter: str,
 ) -> None:
-    command = f"/framework/MacOS/{interpreter} -m piceli observe serve --kubeconfig {KUBECONFIG} --context demo"
-    assert _check(PortOwner(9000, 42, command)).kind == PICELI_SERVER
-    assert (
-        _check(
-            PortOwner(9000, 42, command.replace("--context demo", "--context other"))
-        ).kind
-        == OTHER
-    )
-    assert (
-        _check(
-            PortOwner(
-                9000,
-                42,
-                command.replace(interpreter + " -m", interpreter + "-unrelated -m"),
-            )
-        ).kind
-        == OTHER
-    )
+    command = f"/framework/MacOS/{interpreter} -m piceli access /work/app.py:pipeline"
+    targets = ("/work/app.py:pipeline",)
+
+    def kind(shown: str) -> str:
+        return _check(PortOwner(9000, 42, shown), targets=targets).kind
+
+    assert kind(command) == PICELI_SERVER
+    assert kind(command.replace("app.py", "other.py")) == OTHER
+    unrelated = command.replace(f"{interpreter} -m", f"{interpreter}-unrelated -m")
+    assert kind(unrelated) == OTHER
 
 
 def test_conflicts_keep_the_command_of_piceli_processes_only() -> None:
@@ -317,7 +299,7 @@ def test_cli_access_stop_stale_stops_a_leftover_piceli_access(
     tmp_path: Path, fake_kubectl: Path, upstream: int
 ) -> None:
     try:
-        local, dashboard = worker_port(), worker_port()
+        local = worker_port()
         spec = write_spec(tmp_path, local=local, upstream=upstream)
         process = subprocess.Popen(
             [
@@ -333,21 +315,18 @@ def test_cli_access_stop_stale_stops_a_leftover_piceli_access(
                 str(fake_kubectl),
                 "--poll",
                 "0.2",
-                "--dashboard",
-                str(dashboard),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             cwd=REPO,
-            env={**os.environ, "PICELI__UI_CONFIG": ""},
         )
         try:
             events = _read_events(
                 process, lambda event: event.get("health") == "healthy"
             )
             assert events and events[-1].get("health") == "healthy", events
-            # A second access sees the dashboard port held by piceli for this app.
+            # A second access sees the port held by piceli for this app.
             second = CliRunner().invoke(
                 app,
                 [
@@ -357,8 +336,6 @@ def test_cli_access_stop_stale_stops_a_leftover_piceli_access(
                     "api",
                     "--kubectl",
                     str(fake_kubectl),
-                    "--dashboard",
-                    str(dashboard),
                 ],
             )
             assert second.exit_code == 2
@@ -368,16 +345,13 @@ def test_cli_access_stop_stale_stops_a_leftover_piceli_access(
             conflict = json.loads(second.stdout)["conflicts"][0]
             assert conflict["holder"] == "piceli-server"
             assert conflict["owner"]["pid"] == process.pid
-            stop = CliRunner().invoke(
-                app, ["access", "stop", "--stale", str(spec), "--port", str(dashboard)]
-            )
+            stop = CliRunner().invoke(app, ["access", "stop", "--stale", str(spec)])
             assert stop.exit_code == 0, stop.stdout + stop.stderr
             body = json.loads(stop.stdout)
-            # 0.19: the leftover access holds both its relay's port and the
-            # dashboard's; both are attributed to it before one SIGTERM.
+            # 0.19: the leftover access holds its relay's port.
             assert {item["pid"] for item in body["stopped"]} == {process.pid}
             assert {item["holder"] for item in body["stopped"]} == {"piceli-server"}
-            assert {local, dashboard} <= {item["port"] for item in body["stopped"]}
+            assert {local} <= {item["port"] for item in body["stopped"]}
             assert body["left"] == [] and body["failed"] == []
             process.wait(timeout=60)
             assert process.returncode is not None
@@ -389,7 +363,6 @@ def test_cli_access_stop_stale_stops_a_leftover_piceli_access(
         while time.monotonic() < deadline and access_module.local_port_in_use(local):
             time.sleep(0.05)
         assert not access_module.local_port_in_use(local)
-        assert not access_module.local_port_in_use(dashboard)
     finally:
         # A failure above must not leave the fake kubectl (started in its own
         # session by piceli access) holding the port for later runs.
@@ -414,7 +387,6 @@ def test_status_counts_a_running_access_relay_as_piceli_forward(
             "--json", "--kubectl", str(fake_kubectl), "--poll", "0.2",
         ],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=REPO,
-        env={**os.environ, "PICELI__UI_CONFIG": ""},
     )  # fmt: skip
     try:
         events = _read_events(process, lambda event: event.get("health") == "healthy")

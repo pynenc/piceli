@@ -57,12 +57,6 @@ See {doc}`../operations_lens` for examples.
 | `forward-save` / `forward-list` | Save or list a user's loopback port-forward preferences. |
 | `forward-command` / `forward-run` | Print, or run, one saved loopback-only port forward. |
 | `forwards apply` / `forwards status` | Start and health-supervise every forward in an access profile, or probe them once. |
-| `serve` | Removed in 0.127.0: use `piceli ui serve`. Open the local operations dashboard. |
-
-## Operator Command
-
-Removed in 0.127.0. {doc}`../operator_workflow` says what to use instead of each
-command.
 
 ## Artifacts Command
 

@@ -1,4 +1,4 @@
-"""observe/operator reach a cluster only through an explicit, named context.
+"""`piceli observe` reaches a cluster only through an explicit, named context.
 
 No test reaches a cluster: the dynamic client is replaced by a recorder, and
 kubectl is a path that does not exist (it must never be started).
@@ -19,7 +19,6 @@ import pytest
 from typer.testing import CliRunner
 
 from piceli.k8s.cli.observe import app as observe_app
-from piceli.k8s.cli.operator import app as operator_app
 from piceli.k8s.ops.provider_factory import api_client_from_kubeconfig
 
 runner = CliRunner()
@@ -59,13 +58,10 @@ def kubeconfig(path: Path, *, lab_user: str = "{token: lab-token}", extra="") ->
     ("app", "argv"),
     [
         (observe_app, ["status", "--archive", "{archive}"]),
-        (observe_app, ["serve", "--archive", "{archive}"]),
         (observe_app, ["logs-run", "--namespace", "d", "--target", "pod/a"]),
         (observe_app, ["logs-command", "--namespace", "d", "--target", "pod/a"]),
         (observe_app, ["forward-run", "--user", "u", "--name", "n"]),
         (observe_app, ["forwards", "apply", "--profile", "{archive}"]),
-        (operator_app, ["status"]),
-        (operator_app, ["serve"]),
     ],
 )
 def test_context_is_required(tmp_path, app, argv):
@@ -110,11 +106,18 @@ def test_named_context_is_used_never_current_context(tmp_path):
     assert client.configuration.refresh_api_key_hook is None
 
 
-def test_operator_status_uses_the_factory(tmp_path):
+def test_observe_status_uses_the_factory(tmp_path):
     path = kubeconfig(tmp_path / "kc", extra=", proxy-url: 'http://proxy.test'")
-    with patch("kubernetes.dynamic.DynamicClient") as dynamic:
+    archive = tmp_path / "archive.json"
+    archive.write_text("{}")
+    with (
+        patch("kubernetes.dynamic.DynamicClient") as dynamic,
+        patch("piceli.k8s.cli.observe._archive", return_value=object()),
+    ):
         result = runner.invoke(
-            operator_app, ["status", "--kubeconfig", str(path), "--context", "lab"]
+            observe_app,
+            ["status", "--archive", str(archive)]
+            + ["--kubeconfig", str(path), "--context", "lab"],
         )
     assert result.exit_code == 2
     refusal = json.loads(result.stdout)

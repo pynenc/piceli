@@ -140,8 +140,6 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops suspects`](#cli-gitops-suspects) | List the deployed images a build host (or node) built, in every environment. | reads | no |
 | [`piceli gitops sync`](#cli-gitops-sync) | Ask the controller to deploy ENV now at its revision (--component: rebuild one). | writes | no |
 | [`piceli gitops wait`](#cli-gitops-wait) | Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed out. Slow is not stuck: with ``--timeout 0`` only a state or a stall (``controller-not-live``, ``build-host-silent``, ``api-unreachable``) ends it. | reads | no |
-| [`piceli heavy run`](#cli-heavy-run) | Run COMMAND once the lock is free; exit with its exit code. | none | no |
-| [`piceli heavy status`](#cli-heavy-status) | Show who holds the lock and the most recent receipts. | none | no |
 | [`piceli host module`](#cli-host-module) | Render the NixOS module that installs the host agent (commit it, import it). | none | no |
 | [`piceli host pin`](#cli-host-pin) | Deploy a tag's build (an older one too) and hold it: no newer build until unpin. | none | no |
 | [`piceli host rollback`](#cli-host-rollback) | Switch back to the previous system (in the store) and hold it until unpin. | none | no |
@@ -167,14 +165,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli observe forwards status`](#cli-observe-forwards-status) | Probe each declared forward's loopback endpoint once and print JSON. | none | no |
 | [`piceli observe logs-command`](#cli-observe-logs-command) | Print JSON argv for a bounded, explicit workload-log request. | none | no |
 | [`piceli observe logs-run`](#cli-observe-logs-run) | Run a bounded workload-log request in the caller's foreground terminal. | reads | no |
-| [`piceli observe serve`](#cli-observe-serve) | Removed in 0.127.0 (use `piceli ui serve`). Open the local operations dashboard. | reads | no |
 | [`piceli observe status`](#cli-observe-status) | Print declared resources, live state, and objects absent from the archive. | reads | no |
-| [`piceli operator approve`](#cli-operator-approve) | Record an explicit operator approval for a pull request rollout. | none | yes |
-| [`piceli operator backup`](#cli-operator-backup) | Create a verified, mode-restricted backup archive of operator state. | none | no |
-| [`piceli operator promote`](#cli-operator-promote) | Promote an existing built digest to a new tag without rebuilding. | none | no |
-| [`piceli operator restore`](#cli-operator-restore) | Safely verify and restore operator state into empty destination. | none | no |
-| [`piceli operator serve`](#cli-operator-serve) | Launch the Piceli Operator dashboard and unified REST API. | reads | no |
-| [`piceli operator status`](#cli-operator-status) | Print classified operator inventory: managed, unmanaged, unknown, and releases. | reads | no |
 | [`piceli promote`](#cli-promote) | Ask the GitOps controller to deploy BRANCH@SHA to main, or to environment ENV; with --from, pin a verified commit in a NixRelease's flake and tag it. | writes | yes |
 | [`piceli publish`](#cli-publish) | Push the rendered manifests as a Flux OCI artifact (needs --approve DIGEST). | none | yes |
 | [`piceli registry forward`](#cli-registry-forward) | Keep a loopback port-forward to the registry open for pushes from here. | reads | no |
@@ -231,8 +222,6 @@ Forward the app's declared ports to 127.0.0.1 and keep them healthy.
 | `--json` | boolean | `False` | Print JSON lines: started, status, stopped |
 | `--kubectl` | text | `kubectl` | kubectl executable |
 | `--poll` | float | `1.0` | Status report cadence (seconds) |
-| `--dashboard` | integer |  | Removed in 0.127.0. Also serve the local dashboard on this loopback port, with these forwards as its shortcuts |
-| `--ui-config` | path | env `PICELI__UI_CONFIG` | Optional dashboard TOML (badges, tiers, extra shortcuts) |
 | `--pipeline` | text | env `PICELI_PIPELINE` | With a branch name as TARGET: the pipeline declaring envs=EnvConfig(...) (MODULE:ATTR; default $PICELI_PIPELINE). A branch's forwards get free local ports |
 | `--cluster` | text |  | With an environment name as TARGET: the composition's Cluster (infra.py:ATTR). Forwards the environment's declared forwards and every other Service port of it on free local ports, with the cluster's credentials profile |
 | `--ui` | boolean | `False` | With --cluster: also forward the in-cluster UI (127.0.0.1:8790) and print its launch URL, as `piceli access ui` does |
@@ -259,7 +248,7 @@ Stop Piceli's stale forwards and servers for the app; never another process.
 | --- | --- | --- | --- |
 | `TARGET` | text |  |  |
 | `--stale` | boolean | `False` | Stop Piceli's own processes for this app that hold its ports (required: the only mode) |
-| `--port` | integer (repeatable) |  | Also check this loopback port (a dashboard, observe serve or operator serve port); repeatable |
+| `--port` | integer (repeatable) |  | Also check this loopback port; repeatable |
 | `--cluster` | text |  | Instead of TARGET: the Cluster (MODULE:ATTR) whose `piceli access ui` forward to stop |
 | `--profile` | text |  | Instead of TARGET: the credential profile whose `piceli access ui` forward to stop |
 
@@ -272,7 +261,7 @@ Stop Piceli's stale forwards and servers for the app; never another process.
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** Only with --stale. Checks the app's declared forward ports and each --port; stops a port's holder only when it is Piceli's own process for this target (its kubectl port-forward, orphaned or supervised, or piceli access / observe serve / operator serve with the same target), never another process, which is reported by pid only. Local only: never contacts the cluster.
+- **Notes:** Only with --stale. Checks the app's declared forward ports and each --port; stops a port's holder only when it is Piceli's own process for this target (its kubectl port-forward, orphaned or supervised, or piceli access with the same target), never another process, which is reported by pid only. Local only: never contacts the cluster.
 
 (cli-access-ui)=
 ### `piceli access ui`
@@ -2618,49 +2607,6 @@ Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed ou
 - **Output contract:** conforms
 - **Notes:** Read-only; safe to run and to retry. Polls the status ConfigMap every --interval seconds (default 10) for at most --timeout seconds (default 1800; 0: no total limit). Ends as stalled when the controller, or the build host that claimed the build, reports nothing new for --stall seconds (default 600; 0: off). Retries of the controller are waited through. Exit 0 deployed, 1 failed, superseded, stopped, stalled or timed out, 3 approval-required (the plan hash is in the output). COMMIT is a commit of any source of the environment.
 
-(cli-heavy-run)=
-### `piceli heavy run`
-
-Run COMMAND once the lock is free; exit with its exit code.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `COMMAND` | text |  |  |
-| `--name` | text |  | A label for the holder record and receipt |
-| `--wait` | float | `3600.0` | Seconds to wait for the lock (0: do not wait) |
-
-**Contract**
-
-- **Reads:** the given command's working directory, git (HEAD, status)
-- **Writes:** the per-user heavy state directory (lock, holder record, receipts, bounded)
-- **Cluster:** none
-- **Approval required:** no
-- **Safe to retry:** no
-- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. Use your system's own lock tool, such as `flock` (Linux) or `lockf` (macOS). Runs exactly the command given after --, without a shell and with the caller's own authority (like time or flock); Piceli executes nothing else, so there is no plan or approval. The command's exit code is the exit code (128+N for signal N), so 2 may also be the command's own; stdout holds the receipt JSON only (the child's stdout goes to stderr). Crash-safe OS lock (flock): a killed holder releases it. Receipts hold the redacted command, cwd, git commit, times, exit code and peak memory; never the environment. Rejected: heavy-lock-timeout after --wait.
-
-(cli-heavy-status)=
-### `piceli heavy status`
-
-Show who holds the lock and the most recent receipts.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--json` | boolean | `False` | Print one JSON object on stdout |
-| `--limit` | integer | `10` | Receipts to list |
-
-**Contract**
-
-- **Reads:** the per-user heavy state directory
-- **Writes:** nothing (read-only)
-- **Cluster:** none
-- **Approval required:** no
-- **Safe to retry:** yes
-- **Exit codes:** `0` success
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. Use your system's own lock tool, such as `flock` (Linux) or `lockf` (macOS). Read-only; never contacts a cluster.
-
 (cli-help-json)=
 ### `piceli help-json`
 
@@ -3286,7 +3232,7 @@ Persist one harmless port-forward preference for a local user.
 | `--local-port` | integer | required |  |
 | `--remote-port` | integer | required |  |
 | `--preferences` | path |  |  |
-| `--kubeconfig` | path |  | With --context: the cluster this forward is for (needed for --restore-forwards) |
+| `--kubeconfig` | path |  | With --context: the cluster this forward is for |
 | `--context` | text |  | With --kubeconfig: the context this forward is for |
 
 **Contract**
@@ -3306,7 +3252,7 @@ Start every declared forward and supervise it in the foreground.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--profile` | path | required | Access profile: the --ui-config TOML format ([[shortcuts]] with optional [shortcuts.health] and [shortcuts.restart]) |
+| `--profile` | path | required | Access profile: a TOML file ([[shortcuts]] with optional [shortcuts.health] and [shortcuts.restart]) |
 | `--kubeconfig` | path | required |  |
 | `--context` | text | required | Kubeconfig context to use (required; current-context is never used) |
 | `--namespace` | text |  | Namespace for shortcuts that pin none |
@@ -3403,37 +3349,6 @@ Run a bounded workload-log request in the caller's foreground terminal.
 - **Output contract:** conforms
 - **Notes:** `--context` is required (current-context is never used, also not by the kubectl processes it starts); exec credential plugins need `--allow-exec` (optionally `--exec-sha256`). After the checks, output and exit status are kubectl's own.
 
-(cli-observe-serve)=
-### `piceli observe serve`
-
-Removed in 0.127.0 (use `piceli ui serve`). Open the local operations dashboard.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--archive` | path | required |  |
-| `--kubeconfig` | path | required |  |
-| `--context` | text | required | Kubeconfig context to use (required; current-context is never used) |
-| `--namespace` | text |  | Namespace for shortcuts and pods (default: the archive's) |
-| `--preferences` | path |  |  |
-| `--user` | text |  | Local user whose saved forwards the dashboard manages |
-| `--restore-forwards` | boolean | `False` | Start the user's saved forwards that were saved for this cluster, context and namespace (off by default; forwards saved elsewhere or without a scope are never started) |
-| `--port` | integer | `9876` |  |
-| `--ui-config` | path | env `PICELI__UI_CONFIG` | TOML file with dashboard shortcuts, topology tiers, and badges (also $PICELI__UI_CONFIG) |
-| `--start-shortcuts`, `--no-start-shortcuts` | boolean | `False` | Start and health-supervise every configured shortcut (port-conflict preflight first) |
-| `--allow-exec` | boolean | `False` | Allow the context's exec credential plugin (GKE, EKS, AKS, OIDC) |
-| `--exec-sha256` | text |  | Expected sha256:<hex> of the resolved exec plugin file |
-
-**Contract**
-
-- **Reads:** session archive, kubeconfig, preferences file
-- **Writes:** preferences file
-- **Cluster:** reads
-- **Approval required:** no
-- **Safe to retry:** yes
-- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. Use `piceli ui serve` (it needs `pip install 'piceli[ui]'`). `--context` is required (current-context is never used, also not by the kubectl processes it starts); exec credential plugins need `--allow-exec` (optionally `--exec-sha256`). Saved forwards start only with --restore-forwards, and only those saved for this cluster, context and namespace.
-
 (cli-observe-status)=
 ### `piceli observe status`
 
@@ -3458,155 +3373,6 @@ Print declared resources, live state, and objects absent from the archive.
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** `--context` is required (current-context is never used, also not by the kubectl processes it starts); exec credential plugins need `--allow-exec` (optionally `--exec-sha256`).
-
-(cli-operator-approve)=
-### `piceli operator approve`
-
-Record an explicit operator approval for a pull request rollout.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--state-dir` | path | required |  |
-| `--pr-id` | integer | required |  |
-| `--commit` | text | required |  |
-| `--namespace` | text | required |  |
-| `--approved-by` | text | required |  |
-
-**Contract**
-
-- **Reads:** nothing
-- **Writes:** state_dir
-- **Cluster:** none
-- **Approval required:** yes
-- **Safe to retry:** yes
-- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. It has no replacement: it only handles files of `piceli operator` itself.
-
-(cli-operator-backup)=
-### `piceli operator backup`
-
-Create a verified, mode-restricted backup archive of operator state.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--state-dir` | path | required |  |
-| `--output` | path | required | Target .tar.gz archive path |
-
-**Contract**
-
-- **Reads:** state_dir
-- **Writes:** backup archive
-- **Cluster:** none
-- **Approval required:** no
-- **Safe to retry:** yes
-- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. It has no replacement: it only handles files of `piceli operator` itself.
-
-(cli-operator-promote)=
-### `piceli operator promote`
-
-Promote an existing built digest to a new tag without rebuilding.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--catalog` | path | required |  |
-| `--source` | text | required | Source release name to promote |
-| `--target` | text | required | Target tag/release name |
-
-**Contract**
-
-- **Reads:** catalog
-- **Writes:** catalog
-- **Cluster:** none
-- **Approval required:** no
-- **Safe to retry:** no
-- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. Use `piceli promote` (it needs the GitOps controller).
-
-(cli-operator-restore)=
-### `piceli operator restore`
-
-Safely verify and restore operator state into empty destination.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--archive-file` | path | required |  |
-| `--destination` | path | required | Target directory to restore into |
-
-**Contract**
-
-- **Reads:** backup archive
-- **Writes:** destination directory
-- **Cluster:** none
-- **Approval required:** no
-- **Safe to retry:** no
-- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. It has no replacement: it only handles files of `piceli operator` itself.
-
-(cli-operator-serve)=
-### `piceli operator serve`
-
-Launch the Piceli Operator dashboard and unified REST API.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--kubeconfig` | path | required |  |
-| `--context` | text | required | Kubeconfig context to use (required; current-context is never used) |
-| `--namespace` | text | `default` |  |
-| `--archive` | path |  |  |
-| `--catalog` | path |  |  |
-| `--preferences` | path |  |  |
-| `--state-dir` | path |  |  |
-| `--user` | text |  |  |
-| `--port` | integer | `9876` |  |
-| `--ui-config` | path | env `PICELI__UI_CONFIG` | TOML file with dashboard shortcuts, topology tiers, and badges (also $PICELI__UI_CONFIG) |
-| `--access` | text |  | release.toml or module:attr whose model access declarations become the dashboard shortcuts (--ui-config entries win by id) |
-| `--start-access`, `--no-start-access` | boolean | `True` | With --access: start the model's declared forwards at launch, like `piceli access TARGET --dashboard` |
-| `--restore-forwards` | boolean | `False` | Start the user's saved forwards that were saved for this cluster, context and namespace (off by default; forwards saved elsewhere or without a scope are never started) |
-| `--allow-exec` | boolean | `False` | Allow the context's exec credential plugin (GKE, EKS, AKS, OIDC) |
-| `--exec-sha256` | text |  | Expected sha256:<hex> of the resolved exec plugin file |
-
-**Contract**
-
-- **Reads:** kubeconfig, catalog, archive, preferences file
-- **Writes:** preferences file, state_dir
-- **Cluster:** reads
-- **Approval required:** no
-- **Safe to retry:** yes
-- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. Use `piceli ui serve` (it needs `pip install 'piceli[ui]'`). `--context` is required (current-context is never used, also not by the kubectl processes it starts); exec credential plugins need `--allow-exec` (optionally `--exec-sha256`). --access starts the model's declared forwards; saved forwards start only with --restore-forwards, and only those saved for this cluster, context and namespace.
-
-(cli-operator-status)=
-### `piceli operator status`
-
-Print classified operator inventory: managed, unmanaged, unknown, and releases.
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--kubeconfig` | path | required |  |
-| `--context` | text | required | Kubeconfig context to use (required; current-context is never used) |
-| `--namespace` | text | `default` |  |
-| `--archive` | path |  |  |
-| `--catalog` | path |  |  |
-| `--include-common-types`, `--no-include-common-types` | boolean | `True` |  |
-| `--allow-exec` | boolean | `False` | Allow the context's exec credential plugin (GKE, EKS, AKS, OIDC) |
-| `--exec-sha256` | text |  | Expected sha256:<hex> of the resolved exec plugin file |
-
-**Contract**
-
-- **Reads:** kubeconfig, archive, catalog
-- **Writes:** nothing (read-only)
-- **Cluster:** reads
-- **Approval required:** no
-- **Safe to retry:** yes
-- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
-- **Output contract:** conforms
-- **Notes:** Removed in 0.127.0. Use `piceli status TARGET`, and `piceli release orphans` for the objects that no release declares any more. `--context` is required (current-context is never used, also not by the kubectl processes it starts); exec credential plugins need `--allow-exec` (optionally `--exec-sha256`).
 
 (cli-profiles)=
 ### `piceli profiles`

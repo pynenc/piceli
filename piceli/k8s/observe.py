@@ -235,7 +235,7 @@ def observe_session(
                 # Dynamic Kubernetes readers can defer decoding until iteration.
                 # Materialize inside this boundary so one malformed or
                 # cluster-scoped object becomes an honest scan warning rather
-                # than taking down the complete local dashboard.
+                # than taking down the complete report.
                 objects = tuple(reader.list(api_version, kind, namespace))
             except Exception as error:  # Access boundaries remain visible to callers.
                 errors.append(f"{api_version}/{kind}: {type(error).__name__}")
@@ -393,9 +393,7 @@ class ForwardScope:
     ``cluster`` is ``sha256:`` plus the first 16 hex characters of the digest
     of the context's API server URL, so two kubeconfig files naming the same
     cluster and context match while the file path (private) is never stored.
-    A saved forward is restored only by a supervisor with an equal scope (and,
-    when the supervisor has one, the same namespace): a preference saved for
-    one cluster never starts against another.
+    It says which cluster a forward was saved for; nothing starts one by itself.
     """
 
     context: str
@@ -453,7 +451,7 @@ class PortForward:
 
     ``scope`` records the cluster and context it was saved for; an unscoped
     forward (saved by an older Piceli or without ``--kubeconfig/--context``)
-    is listed and can be run explicitly, but is never restored automatically.
+    is listed and run the same way.
     """
 
     name: str
@@ -476,12 +474,6 @@ class PortForward:
                 raise ValueError("invalid Piceli forward scope")
             fields["scope"] = ForwardScope(**scope)
         return cls(**fields)
-
-    def matches(self, scope: ForwardScope | None, namespace: str | None) -> bool:
-        """Whether this preference was saved for ``scope`` (and ``namespace``)."""
-        if self.scope is None or scope is None or self.scope != scope:
-            return False
-        return not namespace or self.namespace == namespace
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name) or not _NAME.fullmatch(self.namespace):
@@ -813,7 +805,7 @@ PodResolver = Callable[[str, str], Sequence[str]]
 
 
 class ForwardSupervisor:
-    """Restore and supervise explicitly requested loopback ``kubectl port-forward`` s.
+    """Supervise explicitly requested loopback ``kubectl port-forward`` s.
 
     The supervisor owns only processes it starts in a fresh process group. It
     never discovers, adopts, or kills an ambient ``kubectl`` process. A
@@ -826,7 +818,7 @@ class ForwardSupervisor:
     owning process (pid and command) and never spawns a process. A conflict
     is final until the forward is started again explicitly: the supervisor
     never waits for a declared port to become free and silently takes it back
-    from whoever holds it (for example another dashboard or ``piceli access``).
+    from whoever holds it (for example another ``piceli access``).
     """
 
     def __init__(
@@ -875,54 +867,6 @@ class ForwardSupervisor:
     def scope(self) -> ForwardScope | None:
         """The cluster and context this supervisor forwards to (for saved forwards)."""
         return self._scope
-
-    def saved_forwards(self) -> tuple[tuple[PortForward, ...], tuple[PortForward, ...]]:
-        """``(matching, other)``: the user's saved forwards split by scope.
-
-        ``matching`` were saved for this supervisor's cluster, context and
-        namespace; ``other`` were saved for another cluster, context or
-        namespace, or without a scope, and are never restored here.
-        """
-        if self._preferences is None or not self._user:
-            return (), ()
-        preference = self._preferences.load().get(
-            self._user, UserPreferences(self._user)
-        )
-        matching = tuple(
-            item
-            for item in preference.forwards
-            if item.matches(self._scope, self._namespace)
-        )
-        other = tuple(item for item in preference.forwards if item not in matching)
-        return matching, other
-
-    def restore(self) -> tuple[str, ...]:
-        """Start the user's saved forwards that were saved for this cluster.
-
-        Only forwards whose :class:`ForwardScope` equals this supervisor's
-        scope (and whose namespace equals its namespace, when it has one) are
-        started; forwards saved for another cluster, context or namespace, or
-        without a scope, are left alone. Callers restore only on an explicit
-        request (``--restore-forwards``). Returns the restored names.
-        """
-        if self._preferences is None or not self._user:
-            raise ValueError(
-                "restoring saved forwards needs a preference store and user"
-            )
-        matching, _ = self.saved_forwards()
-        with self._lock:
-            configured = {forward.name: forward for forward in matching}
-            for name in set(self._forwards) - set(configured):
-                self._stop_locked(name)
-            for name, forward in configured.items():
-                managed = self._forwards.get(name)
-                if managed is None or managed.forward != forward:
-                    if managed is not None:
-                        self._stop_locked(name)
-                    self._forwards[name] = self._managed(forward)
-            self._ensure_locked()
-            self._ensure_thread_locked()
-        return tuple(sorted(configured))
 
     def _managed(self, forward: PortForward) -> _ManagedForward:
         """Wrap ``forward`` with its shortcut's probe/policy, or the legacy probe."""
@@ -1044,8 +988,7 @@ class ForwardSupervisor:
     def add_or_update(self, forward: PortForward, persist: bool = True) -> None:
         """Add or update a forward preference and optionally persist it.
 
-        A forward without a scope is saved with this supervisor's scope, so it
-        is only ever restored against the same cluster and context.
+        A forward without a scope is saved with this supervisor's scope.
         """
         if forward.scope is None and self._scope is not None:
             forward = replace(forward, scope=self._scope)
@@ -1376,7 +1319,7 @@ class ForwardSupervisor:
             # An ambient loopback listener is not ours to adopt or terminate.
             # Leave it alone, spawn nothing, name its owner, and stop trying:
             # re-checking until the port frees up would silently take a
-            # declared port back from whoever owns it now (another dashboard,
+            # declared port back from whoever owns it now (another process,
             # or ``piceli access`` restarting its forward). Only an explicit
             # start retries.
             self._conflict_locked(managed, self._owner(managed.forward.local_port))

@@ -25,9 +25,7 @@ An access declaration is part of the model, but not part of the cluster:
   probes it (TCP or HTTP) and restarts it when it stops answering, but never
   while it is moving bytes (see [Busy forwards](#busy-forwards-and-restarts));
 - `piceli status` reads the release state, the live workloads and the
-  declared forwards, and prints whether the app is up and each URL;
-- the local dashboard shows the same forwards as its shortcuts, so a separate
-  `--ui-config` TOML file becomes optional.
+  declared forwards, and prints whether the app is up and each URL.
 
 Everything uses the target's explicit kubeconfig file and context. Piceli never
 reads `KUBECONFIG`, `~/.kube/config` or the current context.
@@ -125,7 +123,7 @@ New to Piceli? Start with {doc}`getting_started/index`.
 
    `up` means the port is held by the `kubectl port-forward` that Piceli
    started for this declaration (same context, namespace, target and ports,
-   started by `piceli access` or a dashboard), or since 0.19.0 by the
+   started by `piceli access`), or since 0.19.0 by the
    `piceli access` for this TARGET itself (its relay, with `kubectl` behind
    it), and its health probe passes.
    If another process holds the port (another project's forward, a dev
@@ -186,7 +184,7 @@ piceli access main --cluster infra.py:my_cluster --ui
 
 | You see | Meaning | Next step |
 | --- | --- | --- |
-| `access-port-conflict` | A declared local port (or the `--dashboard` port) is held by another process. Piceli never takes a port over. When the holder is Piceli's own process for this app (`holder`: `piceli-forward` or `piceli-server`, for example a `piceli access` left running in another terminal, or a `kubectl port-forward` whose `piceli access` died), stderr says so and prints the command that stops it. Any other process is named by its pid only. | Piceli's own: `piceli access stop --stale TARGET` ({ref}`access-stop-stale`). Otherwise stop that pid yourself, or change `local=`, then run again. |
+| `access-port-conflict` | A declared local port is held by another process. Piceli never takes a port over. When the holder is Piceli's own process for this app (`holder`: `piceli-forward` or `piceli-server`, for example a `piceli access` left running in another terminal, or a `kubectl port-forward` whose `piceli access` died), stderr says so and prints the command that stops it. Any other process is named by its pid only. | Piceli's own: `piceli access stop --stale TARGET` ({ref}`access-stop-stale`). Otherwise stop that pid yourself, or change `local=`, then run again. |
 | `access-stop-needs-stale` | `piceli access stop` without `--stale`. | Add `--stale`. |
 | `access-stop-incomplete` | A stale Piceli process got SIGTERM but its port was still held 5 s later (usually the orphaned `kubectl` of a supervisor that just stopped). | Run `piceli access stop --stale TARGET` again. |
 | `access-none-declared` | No forward is declared, or the composition function returns `app.composition(ctx)`. | Add `access=` and return the App. |
@@ -517,7 +515,7 @@ JSON of `access`, `status` and the tailnet entries carries `scheme` and
 
 | | |
 | --- | --- |
-| Arguments | `TARGET` (text, required); `--only ID` (repeatable); `--json` (flag); `--kubectl PATH` (default `kubectl`); `--poll SECONDS` (0.1-60, default 1); `--dashboard PORT` (optional); `--ui-config PATH` (optional, also `$PICELI__UI_CONFIG`); with `--cluster`: `--ui`, `--forward` (0.19.0: also the services on the tailnet) |
+| Arguments | `TARGET` (text, required); `--only ID` (repeatable); `--json` (flag); `--kubectl PATH` (default `kubectl`); `--poll SECONDS` (0.1-60, default 1); with `--cluster`: `--ui`, `--forward` (0.19.0: also the services on the tailnet) |
 | Reads | `release.toml` or the target module, the kubeconfig, `kubectl` |
 | Writes | Loopback ports only: one `kubectl port-forward --address 127.0.0.1` process per forward, each in its own process group, all stopped on exit (also when `piceli` is killed: see below). Nothing in the cluster. |
 | Approval | None; it only reads the cluster. Ask the owner before starting long-running processes on their machine. |
@@ -525,7 +523,7 @@ JSON of `access`, `status` and the tailnet entries carries `scheme` and
 | Output | Human lines, or with `--json` JSON lines: one `started` event, one `status` event per change, one `stopped` event |
 
 ```json
-{"event": "started", "app": "shop", "namespace": "shop", "dashboard": null,
+{"event": "started", "app": "shop", "namespace": "shop",
  "forwards": [{"id": "web", "url": "http://127.0.0.1:18080/login", "target": "service/web",
                "local_port": 18080, "remote_port": 3000}],
  "skipped": []}
@@ -540,7 +538,7 @@ rollout a forward could keep pointing at a pod that is replaced. Since 0.8.1
 terminating for the forward's Service or Deployment, connects to the newest,
 and every ~2 seconds checks that the pod is still one of them; when it is not,
 it reconnects to the live owner without counting a restart or a failure. Each
-`status` event (and the dashboard's forwards) carries `"pod"`: the pod the
+`status` event carries `"pod"`: the pod the
 forward is connected to now (`null` for a `pod/NAME` target, when nothing is
 Ready yet, or when the API cannot be read: the forward then keeps kubectl's
 own choice, as before). A change of pod is a new `status` event.
@@ -574,16 +572,15 @@ internal loopback port:
   `failure_threshold` failed probes while idle, with the declared backoff.
   The relay keeps the local port during the restart, so your browser or
   client sees a refused request at worst, never a port taken by someone else.
-- **Every restart is reported with its reason.** The `status` events and the
-  dashboard's forwards carry `restart_reasons`: the last ten restarts, newest
+- **Every restart is reported with its reason.** The `status` events
+  carry `restart_reasons`: the last ten restarts, newest
   last, as `{"at": "2026-10-11T09:12:03Z", "reason": "health probe failed:
   …"}`. They also carry `traffic`: `{"active_connections", "bytes", "busy"}`.
 
 Because the relay is part of `piceli access`, a leftover `piceli access`
 holding a forward's port shows as `holder: piceli-server` in a port
 conflict, and `piceli access stop --stale` stops it (and its `kubectl` with
-it). The dashboard's own forwards (`observe serve`) keep the plain
-`kubectl` behaviour.
+it).
 
 `piceli access ui` (and `--ui`) keeps its forward through an API outage: a
 `kubectl port-forward` that exits is restarted with a backoff capped at 30
@@ -602,17 +599,15 @@ A required forward on a taken port rejects the command:
 `holder` is `piceli-forward` (the `kubectl port-forward` Piceli starts for one
 of this app's declared forwards: the same kubeconfig, context, namespace,
 target and ports, started by a Piceli process or orphaned), `piceli-server`
-(`piceli access` with the same TARGET, or `observe serve` / `operator serve`
-with the same `--kubeconfig` and `--context`), `other` or `unknown`. Only a
+(`piceli access` with the same TARGET), `other` or `unknown`. Only a
 Piceli process keeps its `command` and `parent`; for `other` they are `null`
 and stderr shows the pid alone (`… is held by pid 4242 (not piceli)`), as in
 `piceli status`. Since 0.8.0 the command line of another process is never
-printed, here, in the dashboard's forward conflicts or in `observe`.
+printed, here or in `observe`.
 
 A forward with `required=False` on a taken port is listed under `skipped` and
 not started. While supervising, a forward whose port another process takes is
-marked `conflict` with that owner and is **not** retried: no supervisor (the
-dashboard's or `piceli access`) waits for a declared port to free up and then
+marked `conflict` with that owner and is **not** retried: `piceli access` never waits for a declared port to free up and then
 silently takes it back. The owner is found through `/proc` on Linux and
 `lsof` on macOS; when neither works, `owner` is `null`.
 
@@ -623,10 +618,9 @@ silently takes it back. The owner is found through `/proc` on Linux and
 piceli access stop --stale TARGET [--port PORT]...
 ```
 
-Checks each declared forward's local port (and each `--port`, for a
-dashboard, `observe serve` or `operator serve` port) and frees the ones held
+Checks each declared forward's local port (and each `--port`) and frees the ones held
 by Piceli's own process for this app, as recognised above: a supervised
-forward's supervisor (`piceli access`, `observe serve`, `operator serve`) gets
+forward's supervisor (`piceli access`) gets
 SIGTERM, so it stops all of its forwards cleanly; an orphaned `kubectl` gets
 SIGTERM itself; so does a Piceli server for the same target. The holder is
 looked up twice and signalled only when it is still the same process. Any
@@ -663,34 +657,3 @@ script, `python …/bin/piceli access ui`) or orphaned, or a child that
 Its supervisor gets SIGTERM and stops the forward. The JSON has `"app":
 "ui"` and `"namespace": "piceli-system"`. Another cluster's UI forward, or
 anything else on the port, is left alone and named by its pid only.
-
-## The dashboard
-
-```{admonition} Removed in 0.127.0
-:class: warning
-
-`--dashboard` still works in 0.126 and prints a warning. Use `piceli access` for
-the forwards and `piceli ui serve` ({doc}`ui`) for a browser workspace.
-```
-
-`piceli access TARGET --dashboard 9876` serves the local operations dashboard
-(see {doc}`operations_lens`) with the model's forwards as its shortcuts and, if
-no `--ui-config` declares tiers, one tier listing the app's workloads. `piceli
-operator serve --access TARGET` does the same for the operator dashboard, and
-also starts the declared forwards at launch (same port-conflict refusal as
-`piceli access`; `--no-start-access` leaves them stopped until you click
-Start). The model's declarations are explicit, so they start; a user's
-*saved* forwards never start without `--restore-forwards` (see
-{doc}`operations_lens`).
-`--ui-config` still works: its shortcuts win over a model forward with the same
-id, and its badges and tiers are kept.
-
-```{figure} _static/img/dashboard-forwards.webp
-:alt: The Port Forwards and Shortcuts tab of the local dashboard for the shop namespace. The api shortcut forwards service/api to 127.0.0.1:13080 and the web shortcut forwards service/web to 127.0.0.1:13000; both are running and healthy. The supervised forwards table lists the same two forwards with their local and remote ports, live links, health and process state.
-:width: 100%
-
-`piceli access examples/shop/app.py:pipeline --dashboard 9876`: the shop
-example's two declared forwards (`access=app.access.forward(...)` on `api`
-and `web`, see {doc}`deploy`) as dashboard shortcuts, each probed and
-supervised on loopback.
-```

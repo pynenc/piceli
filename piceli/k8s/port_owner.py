@@ -8,8 +8,7 @@ Every lookup degrades to ``None`` when the owner cannot be determined (no
 permission, no tool, a race with the process exiting).
 
 :func:`recognise` tells Piceli's own processes for a target (its
-``kubectl port-forward`` children, ``piceli access``, ``observe serve``,
-``operator serve``) from anything else. Only their command lines are shown;
+``kubectl port-forward`` children, ``piceli access``) from anything else. Only their command lines are shown;
 another process is named by its pid alone. Importing this module is
 side-effect free.
 """
@@ -282,7 +281,7 @@ def is_piceli_forward(
 
     True only for a ``kubectl … --context CONTEXT --namespace NAMESPACE
     port-forward TARGET LOCAL:REMOTE`` process whose parent is a Piceli
-    process (``piceli access``, ``observe serve`` or ``operator serve``):
+    process (``piceli access`` or ``piceli observe forwards apply``):
     the exact argv :meth:`~piceli.k8s.observe.PortForward.command` builds.
     Anything else on the port (another project's forward, a dev server, an
     orphaned ``kubectl``) is not Piceli's, and its command line must not be
@@ -339,8 +338,7 @@ class Holder:
 
     ``kind`` is :data:`PICELI_FORWARD` (the ``kubectl port-forward`` Piceli
     starts for one of this target's declared forwards), :data:`PICELI_SERVER`
-    (``piceli access`` / ``observe serve`` / ``operator serve`` for this
-    target), :data:`OTHER` (anything else: only its pid may be shown) or
+    (``piceli access`` for this target), :data:`OTHER` (anything else: only its pid may be shown) or
     :data:`UNKNOWN` (no owner found). ``stop`` is the pid ``piceli access stop
     --stale`` would signal: the supervising Piceli process of a forward (so it
     does not restart it), else the listener itself; ``None`` for others.
@@ -449,9 +447,7 @@ def recognise(
     ``forwards`` (``(namespace, target, local, remote)``), started by a Piceli process or
     orphaned (its Piceli parent died). A **server** is a Piceli process
     (``piceli …`` or ``python -m piceli …``) running ``access`` for one of
-    ``targets`` (the TARGET argument as given, or its absolute path), or
-    ``observe serve`` / ``operator serve`` with the same ``--kubeconfig`` and
-    ``--context``. Anything else is :data:`OTHER`. Look the owner up with a
+    ``targets`` (the TARGET argument as given, or its absolute path). Anything else is :data:`OTHER`. Look the owner up with a
     generous ``limit`` so long paths are not truncated.
     """
     if owner is None:
@@ -499,31 +495,16 @@ def recognise(
         if parent is None:  # orphaned: its supervisor died
             return Holder(PICELI_FORWARD, owner, owner.pid)
         supervisor = _piceli_args(parent.command.split()) if parent.command else None
-        if supervisor and supervisor[0] in {"access", "observe", "operator"}:
+        if supervisor and supervisor[0] in {"access", "observe"}:
             return Holder(PICELI_FORWARD, owner, parent.pid)
         return Holder(OTHER, owner)
     args = _piceli_args(argv)
     if args is None:
         return Holder(OTHER, owner)
-
-    def after(flag: str) -> str | None:
-        try:
-            return args[args.index(flag) + 1]
-        except (ValueError, IndexError):
-            return None
-
     wanted = set(targets)
     if args[:1] == ["access"]:
         positional = [item for item in args[1:] if not item.startswith("-")]
         if any(_same_path(item, name) for item in positional for name in wanted):
             return Holder(PICELI_SERVER, owner, owner.pid)
         return Holder(OTHER, owner)
-    if args[:2] in (["observe", "serve"], ["operator", "serve"]):
-        config = after("--kubeconfig")
-        if (
-            after("--context") == context
-            and config is not None
-            and _same_path(config, kubeconfig)
-        ):
-            return Holder(PICELI_SERVER, owner, owner.pid)
     return Holder(OTHER, owner)

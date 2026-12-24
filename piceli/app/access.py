@@ -5,8 +5,7 @@ Maturity: **preview**.
 An access declaration is part of the typed model but never part of the
 cluster: it renders to no Kubernetes object and does not change any manifest.
 ``piceli access`` supervises exactly the declared forwards, ``piceli status``
-reports their URLs and whether each one is up, and the local dashboard shows
-them as its shortcuts. See ``docs/access.md``.
+reports their URLs and whether each one is up. See ``docs/access.md``.
 
 Example::
 
@@ -57,7 +56,7 @@ class Forward(BaseModel):
     :param name: Forward id (``piceli access --only NAME``); defaults to the
         Service or Deployment name.
     :param label: Human label; defaults to the id.
-    :param description: One line shown by the dashboard.
+    :param description: One line about it, for people.
     :param required: ``False`` lets ``piceli access`` skip this forward when its
         local port is taken, instead of refusing to start.
     :param restart: Restart backoff and budget.
@@ -99,7 +98,7 @@ class Forward(BaseModel):
         *,
         scheme: str | None = None,
     ) -> UiShortcut:
-        """The access-profile entry that the supervisor and dashboard consume."""
+        """The access-profile entry that the supervisor consumes."""
         ident = self.name or default_id
         return UiShortcut(
             scheme=self.scheme or scheme or "http",

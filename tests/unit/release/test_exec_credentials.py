@@ -345,7 +345,7 @@ def test_plugin_environment_is_minimal_and_explicit(tmp_path, monkeypatch):
 # ------------------------------------------------------ plugin outcomes
 
 
-def _attached(tmp_path, plugin, clock, *, expires_in=0.0, api_client=None):
+def _attached(tmp_path, plugin, clock, *, expires_in=0.0, api_client=None, timeout=60):
     from kubernetes.client import ApiClient, Configuration
 
     configuration = Configuration()
@@ -361,7 +361,7 @@ def _attached(tmp_path, plugin, clock, *, expires_in=0.0, api_client=None):
     return ExecCredentialSource.attach(
         client,
         resolved,
-        ExecPolicy(True, timeout_seconds=2),
+        ExecPolicy(True, timeout_seconds=timeout),
         cluster=ClusterInfo("http://127.0.0.1:1"),
         environ=environ,
         clock=clock,
@@ -381,8 +381,11 @@ def test_plugin_failures_have_codes(tmp_path, mode, code):
     plugin = make_plugin(tmp_path / "bin")
     set_mode(plugin, mode)
     _, clock = fixed_clock(datetime.now(UTC))
+    # Only the plugin that hangs needs a short limit: a busy machine can take
+    # seconds to start the others.
+    timeout = 2 if mode == "hang" else 60
     with pytest.raises(ExecAuthError) as caught:
-        _attached(tmp_path, plugin, clock)
+        _attached(tmp_path, plugin, clock, timeout=timeout)
     assert caught.value.code == code
     assert ERRORS[code].area == "target"
 

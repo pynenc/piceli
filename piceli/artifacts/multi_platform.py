@@ -29,8 +29,8 @@ and each node pulls the manifest of its own platform.
   step's ``start_seconds`` counts from the start of the whole build.
 * 0.114.0: ``run(parallel=N)`` builds up to ``N`` platforms at once
   (:func:`run_together`; default 1, one after another as before). The
-  platforms of one build form a :class:`PlatformGroup`: the stage lock and
-  the heavy-work lock are taken once for the whole build, the contexts are
+  platforms of one build form a :class:`PlatformGroup`: the stage lock
+  is taken once for the whole build, the contexts are
   staged once, toolchains are installed and images scanned one platform at
   a time, and each log line carries its platform. The first platform runs
   the shared commands; the others wait for them before their own commands
@@ -108,15 +108,12 @@ class PlatformGroup:
         self._hold_lock = threading.Lock()
 
     def hold(self, name: str, cache: Path) -> None:
-        """Take the heavy-work lock and the stage lock of build ``name``
-        once, for the whole group (the first platform to get here waits for
-        them; :meth:`release` lets them go)."""
-        from piceli.maintenance import heavy
-
+        """Take the stage lock of build ``name`` once, for the whole group
+        (the first platform to get here waits for it; :meth:`release` lets
+        it go)."""
         with self._hold_lock:
             if self._holding:
                 return
-            self._held.enter_context(heavy.section(f"host build {name}"))
             guard = lock_file(cache / "stage" / f"{name}.lock")
             self._held.enter_context(contextlib.closing(guard))
             self._holding = True

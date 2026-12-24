@@ -267,8 +267,8 @@ class App(BaseModel):
         """The declared access forwards as access-profile entries.
 
         These are the same :class:`~piceli.k8s.ui_config.UiShortcut` objects an
-        ``--ui-config`` TOML file declares, so ``piceli access``, the forward
-        supervisor and the dashboard consume them unchanged. Pure: no cluster.
+        access profile (TOML) declares, so ``piceli access``
+        consumes them unchanged. Pure: no cluster.
 
         :param namespace: Pinned on every entry (``None`` leaves it to the caller).
         """

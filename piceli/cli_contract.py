@@ -582,8 +582,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             notes="Only with --stale. Checks the app's declared forward ports and "
             "each --port; stops a port's holder only when it is Piceli's own "
             "process for this target (its kubectl port-forward, orphaned or "
-            "supervised, or piceli access / observe serve / operator serve with "
-            "the same target), never another process, which is reported by pid "
+            "supervised, or piceli access with the same target), never another process, which is reported by pid "
             "only. Local only: never contacts the cluster.",
         ),
         "status": _C(
@@ -1090,17 +1089,6 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             notes=_EXPLICIT_CONTEXT
             + " After the checks, output and exit status are kubectl's own.",
         ),
-        "observe serve": _C(
-            "Serve the local operations UI and JSON API on loopback.",
-            contract="conforms",
-            reads=("session archive", "kubeconfig", "preferences file"),
-            writes=("preferences file",),
-            cluster="reads",
-            notes=_EXPLICIT_CONTEXT
-            + " Saved forwards start only with --restore-forwards, and only"
-            " those saved for this cluster, context and namespace.",
-            long_running=True,
-        ),
         "observe forwards apply": _C(
             "Start and supervise the forwards of an access profile.",
             contract="conforms",
@@ -1115,40 +1103,6 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             contract="conforms",
             reads=("access profile",),
             exit_codes=(0, 1, 2),
-        ),
-        # ----------------------------------------------------- operator
-        "operator status": _C(
-            "Print classified operator inventory.",
-            contract="conforms",
-            reads=("kubeconfig", "archive", "catalog"),
-            cluster="reads",
-            notes=_EXPLICIT_CONTEXT,
-        ),
-        "operator promote": _C(
-            "Promote a built digest to a new catalog entry.",
-            contract="conforms",
-            reads=("catalog",),
-            writes=("catalog",),
-            safe_to_retry=False,
-        ),
-        "operator approve": _C(
-            "Record an operator approval for a pull request rollout.",
-            contract="conforms",
-            writes=("state_dir",),
-            approval_required=True,
-        ),
-        "operator backup": _C(
-            "Create a verified backup archive of operator state.",
-            contract="conforms",
-            reads=("state_dir",),
-            writes=("backup archive",),
-        ),
-        "operator restore": _C(
-            "Restore operator state into an empty directory.",
-            contract="conforms",
-            reads=("backup archive",),
-            writes=("destination directory",),
-            safe_to_retry=False,
         ),
         "ui cluster-observe": _C(
             "Serve authenticated cluster observation with optional reviewed delivery and local-client access.",
@@ -1248,18 +1202,6 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             reads=("explicit UI backup archive",),
             writes=("new private UI control directory",),
             notes="Stop the server first and restore before starting a new single replica.",
-        ),
-        "operator serve": _C(
-            "Serve the operator dashboard and REST API on loopback.",
-            contract="conforms",
-            reads=("kubeconfig", "catalog", "archive", "preferences file"),
-            writes=("preferences file", "state_dir"),
-            cluster="reads",
-            notes=_EXPLICIT_CONTEXT
-            + " --access starts the model's declared forwards; saved forwards"
-            " start only with --restore-forwards, and only those saved for this"
-            " cluster, context and namespace.",
-            long_running=True,
         ),
         # ------------------------------------------------ P5 pipeline
         "deploy": _C(
@@ -1413,34 +1355,6 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             '(state="cluster") only machine-local files are pruned. --dry-run '
             "removes nothing. Exit 1 (cache-over-budget) when a state directory "
             "is still over the budget. Always prints one JSON object.",
-        ),
-        "heavy run": _C(
-            "Run a command under the machine-wide heavy-work lock and write a receipt.",
-            reads=("the given command's working directory", "git (HEAD, status)"),
-            writes=(
-                "the per-user heavy state directory (lock, holder record, "
-                "receipts, bounded)",
-            ),
-            contract="conforms",
-            exit_codes=(0, 1, 2),
-            long_running=True,
-            safe_to_retry=False,
-            notes="Runs exactly the command given after --, without a shell and "
-            "with the caller's own authority (like time or flock); Piceli "
-            "executes nothing else, so there is no plan or approval. The "
-            "command's exit code is the exit code (128+N for signal N), so 2 "
-            "may also be the command's own; stdout holds the receipt JSON only "
-            "(the child's stdout goes to stderr). Crash-safe OS lock (flock): a "
-            "killed holder releases it. Receipts hold the redacted command, "
-            "cwd, git commit, times, exit code and peak memory; never the "
-            "environment. Rejected: heavy-lock-timeout after --wait.",
-        ),
-        "heavy status": _C(
-            "Show who holds the heavy-work lock and the recent receipts.",
-            reads=("the per-user heavy state directory",),
-            contract="conforms",
-            exit_codes=(0,),
-            notes="Read-only; never contacts a cluster.",
         ),
         "host module": _C(
             "Render the NixOS module that installs a NixHost's agent (the agent, "
@@ -3572,17 +3486,8 @@ def core_groups() -> tuple[str, ...]:
 
 
 def _contract_of(name: str) -> dict[str, Any] | None:
-    """The command's contract; its notes start with its removal, if planned."""
-    from piceli.retiring import RETIRING, notice
-
     contract = COMMANDS.get(name)
-    if contract is None:
-        return None
-    document = contract.to_dict()
-    if name in RETIRING:
-        notes = f"{notice(name)} {document.get('notes', '')}"
-        document["notes"] = notes.strip()
-    return document
+    return None if contract is None else contract.to_dict()
 
 
 def _jsonable(value: Any) -> Any:

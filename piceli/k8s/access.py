@@ -46,7 +46,7 @@ from piceli.k8s.port_owner import (
     port_owner,
     recognise,
 )
-from piceli.k8s.ui_config import UiComponent, UiConfig, UiShortcut, UiTier
+from piceli.k8s.ui_config import UiShortcut
 
 STATUS_SCHEMA = "piceli.status.v1"
 WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
@@ -508,7 +508,7 @@ def stop_stale(
     free: list[int] = []
     signalled: dict[int, bool] = {}
     # Identify every port's holder before signalling any: one process often
-    # holds several of them (its relays, its dashboard), and once it exits a
+    # holds several of them (its relays), and once it exits a
     # later port could no longer be attributed to it.
     found: list[tuple[int, Holder]] = []
     for port in dict.fromkeys(ports):
@@ -545,44 +545,6 @@ def stop_stale(
         "left": left,
         "free": free,
     }
-
-
-# ---------------------------------------------------------------- dashboard
-
-
-def access_ui_config(base: UiConfig, target: AccessTarget) -> UiConfig:
-    """Dashboard config whose shortcuts are the model's access declarations.
-
-    Entries of ``base`` (an ``--ui-config`` file) win over a model forward
-    with the same id. Without tiers in ``base``, one tier lists the app's
-    workloads and links each to the forward that reaches it.
-    """
-    explicit = {item.id for item in base.shortcuts}
-    shortcuts = (
-        *(item for item in target.shortcuts if item.id not in explicit),
-        *base.shortcuts,
-    )
-    tiers = base.tiers
-    if not tiers and target.workloads:
-        links: dict[str, str] = {}
-        for item in shortcuts:
-            links.setdefault(item.target.split("/", 1)[1], item.id)
-        tiers = (
-            UiTier(
-                name=target.name,
-                components=tuple(
-                    UiComponent(name=name, role=kind, shortcut=links.get(name))
-                    for kind, name in target.workloads
-                ),
-            ),
-        )
-    return UiConfig(
-        topology_subtitle=base.topology_subtitle,
-        badges=base.badges,
-        shortcuts=tuple(shortcuts),
-        tiers=tiers,
-        inventory=base.inventory,
-    )
 
 
 # ------------------------------------------------------------------- status

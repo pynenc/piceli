@@ -1,11 +1,9 @@
 import json
 import socket
 import stat
-import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
-from urllib.request import Request, urlopen
 
 import pytest
 
@@ -13,7 +11,6 @@ from piceli.k8s.observe import (
     ForwardScope,
     ForwardSupervisor,
     InventoryReader,
-    InventoryReport,
     ObservationRef,
     ObservedObject,
     PortForward,
@@ -24,7 +21,6 @@ from piceli.k8s.observe import (
     observe_session,
     run_port_forward,
 )
-from piceli.k8s.observe_server import LocalObserveServer
 from piceli.k8s.port_owner import PortOwner
 from piceli.k8s.ui_config import UiConfig
 from tests.ports import worker_port
@@ -159,16 +155,6 @@ def test_port_forward_runner_rejects_non_loopback_commands() -> None:
 
 def test_forward_supervisor_owns_only_saved_loopback_processes(tmp_path: Path) -> None:
     store = PreferenceStore(tmp_path / "observe.json")
-    store.replace_user(
-        UserPreferences(
-            "dev-user",
-            (
-                PortForward(
-                    "api", "demo", "service/api", worker_port(), 80, scope=SCOPE
-                ),
-            ),
-        )
-    )
     supervisor = ForwardSupervisor(
         preferences=store,
         user="dev-user",
@@ -177,7 +163,10 @@ def test_forward_supervisor_owns_only_saved_loopback_processes(tmp_path: Path) -
         kubectl="definitely-not-kubectl",
         scope=SCOPE,
     )
-    supervisor.restore()
+    supervisor.add_or_update(
+        PortForward("api", "demo", "service/api", worker_port(), 80)
+    )
+    supervisor.start("api")
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and not supervisor.statuses()[0].error:
@@ -200,12 +189,6 @@ def test_forward_supervisor_leaves_an_external_port_owner_untouched(
     listener.listen(1)
     try:
         port = listener.getsockname()[1]
-        store.replace_user(
-            UserPreferences(
-                "dev-user",
-                (PortForward("api", "demo", "service/api", port, 80, scope=SCOPE),),
-            )
-        )
         supervisor = ForwardSupervisor(
             preferences=store,
             user="dev-user",
@@ -218,7 +201,10 @@ def test_forward_supervisor_leaves_an_external_port_owner_untouched(
             patch("piceli.k8s.observe.subprocess.Popen") as spawn,
             patch("piceli.k8s.observe.port_owner", return_value=owner),
         ):
-            supervisor.restore()
+            supervisor.add_or_update(
+                PortForward("api", "demo", "service/api", port, 80)
+            )
+            supervisor.start("api")
             try:
                 status = supervisor.statuses()[0]
                 # Another process: its pid only, never its command line.
@@ -276,108 +262,6 @@ def test_log_command_is_bounded_and_shell_free() -> None:
         )
 
 
-def test_local_rest_server_exposes_only_read_only_loopback_data(tmp_path: Path) -> None:
-    store = PreferenceStore(tmp_path / "observe.json")
-    server = LocalObserveServer(
-        ("127.0.0.1", 0),
-        lambda: InventoryReport("a" * 32, (), ()),
-        store,
-    )
-    thread = threading.Thread(target=server.handle_request)
-    thread.start()
-    try:
-        with urlopen(
-            Request(
-                f"http://127.0.0.1:{server.server_port}/v1/status",
-                headers={"X-Piceli-Local-Token": server.local_token},
-            )
-        ) as response:
-            assert json.loads(response.read())["session_id"] == "a" * 32
-    finally:
-        thread.join(timeout=1)
-        server.server_close()
-
-    html_server = LocalObserveServer(
-        ("127.0.0.1", 0), lambda: InventoryReport("a" * 32, (), ()), store
-    )
-    html_thread = threading.Thread(target=html_server.handle_request)
-    html_thread.start()
-    try:
-        with urlopen(f"http://127.0.0.1:{html_server.server_port}/") as response:
-            body = response.read()
-            assert b"Piceli Observe" in body
-            assert b'data-testid="tbl-plan"' in body
-            assert b'data-testid="btn-log-smaller"' in body
-            assert b'data-testid="btn-log-larger"' in body
-            assert b'class="pod-selector-grid"' in body
-            assert b"function colorForName" in body
-    finally:
-        html_thread.join(timeout=1)
-        html_server.server_close()
-
-    store.replace_user(
-        UserPreferences(
-            "alice", (PortForward("alice-forward", "demo", "service/a", 18001, 80),)
-        )
-    )
-    other_cluster = ForwardScope(context="lab", cluster="sha256:" + "1" * 16)
-    store.replace_user(
-        UserPreferences(
-            "bob",
-            (
-                PortForward("bob-forward", "demo", "service/b", 18002, 80, scope=SCOPE),
-                PortForward("elsewhere", "demo", "service/b", 18003, 80),
-                PortForward(
-                    "other", "demo", "service/b", 18004, 80, scope=other_cluster
-                ),
-                PortForward("other-ns", "prod", "service/b", 18005, 80, scope=SCOPE),
-            ),
-        )
-    )
-    scoped_server = LocalObserveServer(
-        ("127.0.0.1", 0),
-        lambda: InventoryReport("a" * 32, (), ()),
-        store,
-        user="bob",
-        namespace="demo",
-        preference_scope=SCOPE,
-    )
-    scoped_thread = threading.Thread(target=scoped_server.handle_request)
-    scoped_thread.start()
-    try:
-        with urlopen(
-            Request(
-                f"http://127.0.0.1:{scoped_server.server_port}/v1/preferences",
-                headers={"X-Piceli-Local-Token": scoped_server.local_token},
-            )
-        ) as response:
-            assert json.loads(response.read()) == {
-                "users": [
-                    {
-                        "user": "bob",
-                        "forwards": [
-                            {
-                                "name": "bob-forward",
-                                "namespace": "demo",
-                                "target": "service/b",
-                                "local_port": 18002,
-                                "remote_port": 80,
-                                "scope": SCOPE.public_dict(),
-                            }
-                        ],
-                    }
-                ]
-            }
-    finally:
-        scoped_thread.join(timeout=1)
-        scoped_server.server_close()
-
-    with pytest.raises(ValueError, match="loopback"):
-        LocalObserveServer(
-            ("0.0.0.0", 0), lambda: InventoryReport("a" * 32, (), ()), store
-        )
-
-
 @pytest.fixture
 def ui_config() -> UiConfig:
     return UiConfig.model_validate(
@@ -429,7 +313,6 @@ def test_forward_supervisor_shortcuts_and_dynamic_management(
         shortcuts=ui_config.shortcuts,
         namespace="served-ns",
     )
-    supervisor.restore()
     try:
         # Check shortcuts status
         scs = {s["id"]: s for s in supervisor.shortcuts_status(namespace="test-ns")}
@@ -456,19 +339,3 @@ def test_forward_supervisor_shortcuts_and_dynamic_management(
         assert not any(s.name == "custom-fwd" for s in supervisor.statuses())
     finally:
         supervisor.close()
-
-
-def test_local_rest_server_favicon_returns_no_content(tmp_path: Path) -> None:
-    store = PreferenceStore(tmp_path / "observe.json")
-    server = LocalObserveServer(
-        ("127.0.0.1", 0), lambda: InventoryReport("a" * 32, (), ()), store
-    )
-    thread = threading.Thread(target=server.handle_request)
-    thread.start()
-    try:
-        req = Request(f"http://127.0.0.1:{server.server_port}/favicon.ico")
-        with urlopen(req) as response:
-            assert response.status == 204
-    finally:
-        thread.join(timeout=1)
-        server.server_close()

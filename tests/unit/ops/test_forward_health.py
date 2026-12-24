@@ -20,7 +20,6 @@ import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.request import Request, urlopen
 
 import pytest
 from pydantic import ValidationError
@@ -30,20 +29,16 @@ from piceli.k8s.cli.observe import app
 from piceli.k8s.observe import (
     ForwardStatus,
     ForwardSupervisor,
-    InventoryReport,
-    PreferenceStore,
     local_port_in_use,
     preflight_shortcuts,
     probe_endpoint,
 )
-from piceli.k8s.observe_server import LocalObserveServer
 from piceli.k8s.ui_config import (
     HealthProbe,
     RestartPolicy,
     UiShortcut,
     legacy_health,
     load_access_profile,
-    load_ui_config,
 )
 from tests.ports import worker_port
 
@@ -216,7 +211,6 @@ def test_access_profile_is_the_ui_config_format(tmp_path: Path) -> None:
         )
     )
     config = load_access_profile(profile)
-    assert config == load_ui_config(profile)
     shortcut = config.shortcuts[0]
     assert shortcut.required is False
     assert shortcut.probe.path == "/healthz"
@@ -225,7 +219,7 @@ def test_access_profile_is_the_ui_config_format(tmp_path: Path) -> None:
 
 
 def test_shipped_example_profile_loads() -> None:
-    config = load_ui_config(REPO / "examples" / "ui-config.toml")
+    config = load_access_profile(REPO / "examples" / "access-profile.toml")
     probes = {shortcut.id: shortcut.probe for shortcut in config.shortcuts}
     assert probes["api"].type == "http"
 
@@ -456,74 +450,6 @@ def test_restarts_are_bounded(tmp_path: Path) -> None:
         assert _status(supervisor, "web").state != "failed"
     finally:
         supervisor.close()
-
-
-def test_rest_status_exposes_health(
-    tmp_path: Path, fake_kubectl: Path, upstream: Upstream
-) -> None:
-    shortcut = _shortcut(
-        "api",
-        worker_port(),
-        health={"type": "tcp", "interval": 0.5, "startup_grace": 5},
-    )
-    shortcut = shortcut.model_copy(update={"remote_port": upstream.port})
-    supervisor = ForwardSupervisor(
-        preferences=PreferenceStore(tmp_path / "observe.json"),
-        user="tester",
-        kubeconfig=tmp_path / "kubeconfig",
-        context="lab",
-        kubectl=str(fake_kubectl),
-        shortcuts=[shortcut],
-        namespace="demo",
-    )
-    server = LocalObserveServer(
-        ("127.0.0.1", 0),
-        lambda: InventoryReport("a" * 32, (), ()),
-        PreferenceStore(tmp_path / "observe.json"),
-        supervisor,
-        "tester",
-    )
-    thread = threading.Thread(target=server.serve_forever)
-    thread.start()
-
-    def get(path: str) -> dict[str, list[dict[str, object]]]:
-        request = Request(
-            f"http://127.0.0.1:{server.server_port}{path}",
-            headers={"X-Piceli-Local-Token": server.local_token},
-        )
-        with urlopen(request) as response:
-            value: dict[str, list[dict[str, object]]] = json.load(response)
-            return value
-
-    try:
-        supervisor.quick_start("api")
-        assert _wait_for(lambda: _status(supervisor, "api").health == "healthy")
-        forwards = get("/v1/forwards")["forwards"]
-        assert forwards[0]["health"] == "healthy"
-        assert forwards[0]["probe"] == {
-            "type": "tcp",
-            "interval": 0.5,
-            "timeout": 2.0,
-            "failure_threshold": 3,
-        }
-        assert forwards[0]["last_probe_at"]
-        shortcuts = get("/v1/shortcuts")["shortcuts"]
-        assert shortcuts[0]["health"] == "healthy"
-        assert shortcuts[0]["required"] is True
-        assert "restarts" in shortcuts[0] and "last_error" in shortcuts[0]
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-        supervisor.close()
-
-
-def test_dashboard_page_renders_health_without_inline_handlers() -> None:
-    from piceli.k8s.observe_server import _PAGE_HTML
-
-    assert "function healthBadge" in _PAGE_HTML
-    assert "health-fwd-" in _PAGE_HTML
-    assert " onclick=" not in _PAGE_HTML
 
 
 # --------------------------------------------------------------------- CLI --
