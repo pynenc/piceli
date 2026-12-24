@@ -5050,7 +5050,7 @@ and rollback.
   status [--json]` shows the holder and recent receipts. With
   `PICELI_HEAVY_LOCK=1`, host builds and Docker `Build.spec` runs take the same
   lock. New error codes `heavy-lock-timeout`, `heavy-command-empty`,
-  `heavy-command-missing` ({doc}`heavy_work`).
+  `heavy-command-missing` (removed in 0.127.0).
 - **Web UI:** the optional `piceli[ui]` extra adds a bundled web application.
   See {doc}`ui` for local and installed setup, environment controls and the
   security model.

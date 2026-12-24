@@ -1,9 +1,10 @@
 # From kubectl scripts to Piceli
 
-This tutorial moves an application that was deployed with `kubectl` commands
-into one typed Python module that `piceli release` manages, without
-restarting anything: you import the live objects, adopt them, and from then on
-deploy with a plan you approve.
+You have an app that you made by hand with `kubectl` commands. This tutorial
+moves it into one Python file that you deploy with `piceli deploy`. Nothing
+restarts: Piceli reads the live objects, writes the Python for them, and takes
+them over as they are. From then on, you see every change as a plan and
+approve it.
 
 ```{admonition} Maturity: preview
 :class: note
@@ -13,90 +14,121 @@ the generated code, the command options and the JSON fields may change before
 1.0. The error codes listed under [If it fails](#if-it-fails) are stable.
 ```
 
-The story uses a small shop namespace made by hand:
+The example is a small shop, made by hand:
 
 ```sh
 kubectl create namespace shop
 kubectl -n shop create configmap web-settings --from-literal=greeting=hello
-kubectl -n shop create secret generic web-token --from-literal=token=…
-kubectl -n shop create -f web.yaml          # a PVC and the Deployment "web"
+kubectl -n shop create secret generic web-token --from-literal=token=made-up-value
+kubectl -n shop create -f web.yaml          # a volume claim and the Deployment "web"
 kubectl -n shop expose deployment web --port 8080 --target-port 80
 ```
 
+:::{dropdown} web.yaml, to follow along
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: web-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels:
+    app: web
+spec:
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+          ports:
+            - containerPort: 80
+          env:
+            - name: GREETING
+              valueFrom:
+                configMapKeyRef: {name: web-settings, key: greeting}
+            - name: TOKEN
+              valueFrom:
+                secretKeyRef: {name: web-token, key: token}
+          readinessProbe:
+            httpGet: {path: /, port: 80}
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: web-data
+```
+:::
+
 ## Prerequisites
 
-- Piceli installed (`pip install piceli`).
-- A kubeconfig **file** and a context with static credentials (a client
-  certificate or a token) that can `list` ConfigMaps, Secrets, Services,
-  PersistentVolumeClaims, Deployments, NetworkPolicies and Pods in the
-  namespace. Piceli never uses `~/.kube/config`, `KUBECONFIG` or the current
-  context: you always name both. For `kind`:
+- Piceli installed (`pip install piceli`), and `kubectl` on your `PATH`
+  (Piceli uses it for the check after a deploy).
+- A kubeconfig **file** (the file that says how to reach a cluster) and the
+  name of a context in it. Piceli never uses `~/.kube/config`, `KUBECONFIG` or
+  the current context: you always name both. For a
+  [kind](https://kind.sigs.k8s.io/) cluster called `my-cluster`:
   `kind get kubeconfig --name my-cluster > my-cluster.kubeconfig`.
-- To follow along without a cluster, import manifest files instead:
-  `piceli import yaml DIR` (step 1b).
+- Static credentials in that file: a client certificate or a token. To import,
+  they must be able to `list` ConfigMaps, Secrets, Services,
+  PersistentVolumeClaims, Deployments, NetworkPolicies and Pods in the
+  namespace. To deploy, they must also be able to change those objects.
+- Images named by **digest** (`nginx:1.27-alpine@sha256:…`, the exact content),
+  as in `web.yaml`. If yours have only a tag (`nginx:1.27-alpine`), the pods
+  are replaced once: read
+  [If an image has only a tag](#if-an-image-has-only-a-tag) before step 4.
+
+Work in one folder that holds `my-cluster.kubeconfig`.
 
 ## Steps
 
 ### 1. Import the namespace
 
 ```console
-$ piceli import live --kubeconfig deploy/my-cluster.kubeconfig --context kind-my-cluster \
-    --namespace shop --out deploy/app.py
+$ piceli import live --kubeconfig my-cluster.kubeconfig --context kind-my-cluster \
+    --namespace shop --out app.py
 imported 5 objects from live namespace shop: 4 typed, 0 raw, 1 existing claims; 2 untyped fields kept as overrides; 1 secret inputs to declare (listed in the module docstring)
 skipped ConfigMap/kube-root-ca.crt: created by Kubernetes in every namespace
-wrote deploy/app.py
-{"app": "shop", "images": [{"container": "nginx", "deployment": "web", "image": "nginx:1.27-alpine", "running_digest_ref": "docker.io/library/nginx@sha256:6564…2a10"}], "module_sha256": "8e4c…a973", "namespace": "shop", "objects": [...], "out": "deploy/app.py", "secret_inputs": [{"input": "web-token-token", "key": "token", "secret": "web-token"}], "skipped": [...], "source": "live", "state": "imported"}
+wrote app.py
+{"app": "shop", "images": [{"container": "nginx", "deployment": "web", "image": "nginx:1.27-alpine@sha256:6564…2a10", "running_digest_ref": "docker.io/library/nginx@sha256:6564…2a10"}], "module_sha256": "4d85…4351", "namespace": "shop", "objects": […], "out": "app.py", "secret_inputs": [{"input": "web-token-token", "key": "token", "secret": "web-token"}], "skipped": […], "source": "live", "state": "imported"}
 ```
 
-The command only reads the cluster. It writes `deploy/app.py` (refused if the
-file exists, unless `--force`) and prints a JSON summary on stdout (human
-lines go to stderr). Without `--out` it prints the module itself.
+The command only reads the cluster. It writes `app.py` (refused if the file
+exists, unless `--force`) and prints a JSON summary on stdout (human lines go
+to stderr). Without `--out` it prints the module itself.
 `--select Deployment/web` or `--select app=web` (repeatable) imports only
 matching objects; `--name` sets the app name (default: the namespace).
 
-**1b. From files.** `piceli import yaml manifests/ --out deploy/app.py` reads
-every `*.yaml`, `*.yml` and `*.json` file below `manifests/` and generates the
-same kind of module, without a cluster. The namespace is the one the files
-name (or `--namespace`).
+**1b. From files.** `piceli import yaml manifests/ --out app.py` reads every
+`*.yaml`, `*.yml` and `*.json` file below `manifests/` and generates the same
+kind of module, without a cluster. The namespace is the one the files name (or
+`--namespace`).
 
 ### 2. Read the generated module
 
-The generated module is a composition function of the release context, like
-any other typed app ({doc}`typed_apps`). This is the complete module the
-import above wrote:
+The file starts with notes: the secrets to declare, the volume claims it
+mounts, the running images and what was skipped. Then comes one function that
+declares your objects ({doc}`typed_apps` explains each call):
 
 ```python
-"""Typed app for namespace shop, imported by `piceli import live`.
-
-Generated from namespace shop (context kind-my-cluster). Review it, then release
-it with `piceli release plan --adopt-all-desired` (see "From kubectl scripts to
-Piceli" in the Piceli documentation). Fields the typed API does not cover yet
-are kept with `app.override(...)` under a "not typed" comment.
-
-Secret values were not copied. Declare these generators in release.toml; each
-imports the live value on the first release:
-
-    [secrets.web-token-token]
-    type = "import"
-    secret = { name = "web-token", key = "token" }
-
-Existing claims (mounted, never managed): web-data.
-
-Running images. To pin one by digest, add it to [images] and use
-ctx.image(name); that changes the pod template, so it rolls out:
-
-    web-nginx = "docker.io/library/nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10"
-
-Skipped: ConfigMap kube-root-ca.crt (created by Kubernetes in every namespace).
-"""
-
-from __future__ import annotations
-
-from piceli import App, ExistingClaim
-from piceli.k8s.ops import DeploymentComposition
-from piceli.k8s.release_spec import ReleaseContext
-
-
 def build(ctx: ReleaseContext) -> DeploymentComposition:
     app = App("shop", labels={})
 
@@ -107,7 +139,7 @@ def build(ctx: ReleaseContext) -> DeploymentComposition:
     web = app.deployment(
         "web",
         container="nginx",
-        image="nginx:1.27-alpine",
+        image="nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
         env={"GREETING": web_settings.key("greeting"), "TOKEN": web_token.key("token")},
         ports=[80],
         ready=app.probe.http("/", 80, period_seconds=2),
@@ -159,116 +191,293 @@ The module is deterministic (the same objects give the same file) and passes
 executes it and checks that it renders back **every** imported field; if not,
 it refuses with `import-roundtrip-mismatch` and writes nothing.
 
-Review it like any code change: rename variables, move values into
-`ctx.values`, replace an override with a typed argument when one exists.
+### 3. Turn it into a pipeline
 
-### 3. Write `release.toml`
+`piceli deploy` needs a `Pipeline`: the app, the cluster it runs on, and how to
+check it. The importer does not write one yet, so make four edits by hand:
 
-Next to the module, in `deploy/release.toml`:
+1. **Add the target**: the kubeconfig file, the context and the namespace.
+2. **Declare the secrets.** The notes at the top of the file list them as a
+   block for `release.toml`, another way to configure a release. Here they go in
+   Python: one `ImportSecretSpec` per key. The first deploy reads the value
+   from the live Secret, so it never appears in the file.
+3. **Take the declarations out of `build(ctx)`**: delete the `def` and `return`
+   lines, remove the indentation, and replace `ctx.secret("web-token-token")`
+   with `secrets.ref("web_token")`.
+4. **Add the pipeline** at the end, with a check: after each deploy, `/` must
+   answer `200`.
 
-```toml
-[target]
-kubeconfig = "my-cluster.kubeconfig"   # relative to this file
-context = "kind-my-cluster"
-namespace = "shop"
+This is the complete `app.py` afterwards:
 
-[release]
-name = "shop"
-owner = "shop"
-field_manager = "shop"
-composition = "app.py:build"
-state_dir = ".piceli-release"
+```python
+"""The shop, imported from the live namespace and deployed with Piceli."""
 
-[images]
-# the running digest from the docstring; the module keeps the tag for now
-web = "docker.io/library/nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10"
+from piceli import App, Checks, ExistingClaim, Pipeline, Secrets, Target
+from piceli.k8s.release_secret_spec import ImportSecretSpec, LiveSecretKey
 
-# from the docstring: the Secret keeps its value
-[secrets.web-token-token]
-type = "import"
-secret = { name = "web-token", key = "token" }
+target = Target.kubeconfig(
+    "my-cluster.kubeconfig",  # an explicit file, next to this one
+    context="kind-my-cluster",
+    namespace="shop",
+)
+
+# Read the value from the live Secret on the first deploy. It is not in this file.
+secrets = Secrets(
+    web_token=ImportSecretSpec(
+        type="import", secret=LiveSecretKey(name="web-token", key="token")
+    ),
+)
+
+app = App("shop", labels={})
+
+web_settings = app.config("web-settings", {"greeting": "hello"})
+
+web_token = app.secret("web-token", {"token": secrets.ref("web_token")})
+
+web = app.deployment(
+    "web",
+    container="nginx",
+    image="nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+    env={"GREETING": web_settings.key("greeting"), "TOKEN": web_token.key("token")},
+    ports=[80],
+    ready=app.probe.http("/", 80, period_seconds=2),
+    volumes={"/data": ExistingClaim("web-data", name="data")},
+    selector={"app": "web"},
+    roll_on_change=False,
+)
+# not typed: spec.template.spec.containers[nginx].securityContext
+app.override(
+    web,
+    {
+        "spec": {
+            "template": {
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "nginx",
+                            "securityContext": {"allowPrivilegeEscalation": False},
+                        }
+                    ]
+                }
+            }
+        }
+    },
+)
+
+web_service = app.service(web, 8080, target_port=80)
+# not typed: metadata.labels
+app.override(web_service, {"metadata": {"labels": {"app": "web"}}})
+
+pipeline = Pipeline(
+    app,
+    target,
+    secrets=secrets,
+    checks=Checks.http(web_service, "/", expect=200),
+)
 ```
 
-The module keeps the image string the Deployment runs today, so the first
-release does not restart it. Switching to `image=ctx.image("web")` later pins
-the digest and rolls the Deployment out once.
+Now you can print the Kubernetes objects it describes. This contacts no
+cluster, and secret values show as `<redacted>`:
 
-### 4. Plan with adoption
+```sh
+piceli render app.py:pipeline
+```
 
-The objects exist but this release does not manage them yet, so a plain
-`plan` refuses (exit `2`) and lists them:
+Review the file like any code change. You can rename variables, or replace an
+override with a typed argument when one exists.
+
+### 4. Plan, and adopt what is there
+
+A plan shows what a deploy would do, and changes nothing in the cluster. The
+first one is refused (exit `2`), because Piceli never touches objects it did
+not make unless you say so:
 
 ```console
-$ piceli release plan --spec deploy/release.toml
-refused: existing objects are not managed by this release's owner: …
-  blocking ConfigMap/web-settings: exists and is not managed by this release's owner -> --adopt ConfigMap/web-settings or --replace ConfigMap/web-settings
-  blocking Deployment/web: exists and is not managed by this release's owner -> --adopt Deployment/web or --replace Deployment/web
-  blocking Secret/web-token: exists and is not managed by this release's owner; retained: replace is never allowed -> --adopt Secret/web-token
-  blocking Service/web: exists and is not managed by this release's owner -> --adopt Service/web or --replace Service/web
+$ piceli deploy app.py:pipeline --plan
+rejected: existing objects are not managed by this release's owner: … (resource-requires-adoption)
+  blocking ConfigMap/web-settings: exists and is not managed by this release's owner -> Pipeline(adopt=["ConfigMap/web-settings"]) or Pipeline(replace=["ConfigMap/web-settings"])
+  blocking Deployment/web: exists and is not managed by this release's owner -> Pipeline(adopt=["Deployment/web"]) or Pipeline(replace=["Deployment/web"])
+  blocking Secret/web-token: exists and is not managed by this release's owner; retained: replace is never allowed -> Pipeline(adopt=["Secret/web-token"])
+  blocking Service/web: exists and is not managed by this release's owner -> Pipeline(adopt=["Service/web"]) or Pipeline(replace=["Service/web"])
 ```
 
-The module declares exactly these objects, so authorize all of them at once:
+To **adopt** an object is to take it over in place. (`replace` deletes it and
+makes it again; you do not want that here.) Name all four in the pipeline:
+
+```python
+pipeline = Pipeline(
+    app,
+    target,
+    secrets=secrets,
+    adopt=[
+        "ConfigMap/web-settings",
+        "Secret/web-token",
+        "Deployment/web",
+        "Service/web",
+    ],
+    checks=Checks.http(web_service, "/", expect=200),
+)
+```
+
+Plan again:
 
 ```console
-$ piceli release plan --spec deploy/release.toml --adopt-all-desired
-release shop-9ee3975e08b5 (create, apply): 4 adopt
-    adopt ConfigMap/web-settings  [takeover: transfers field managers: kubectl-create; fields they own that the release does not declare will be REMOVED; previous owner: none]
-    adopt Secret/web-token  [metadata-only: owner annotation only; previous owner: none]
-    adopt Deployment/web  [takeover: transfers field managers: kubectl-create; fields they own that the release does not declare will be REMOVED; previous owner: none]
-    adopt Service/web  [takeover: transfers field managers: kubectl-expose; fields they own that the release does not declare will be REMOVED; previous owner: none]
-  secret web-token-token: imported
-plan hash: fd67fee8…f667 (valid until 2026-09-24T22:36:19+00:00)
+$ piceli deploy app.py:pipeline --plan
+deploy plan for app.py:pipeline (until checks):
+  plan     release shop-f191a2ce97d3 (create): adopt ConfigMap/web-settings, adopt Secret/web-token,
+           adopt Deployment/web, adopt Service/web
+  apply    apply
+  checks   1 check(s)
+combined hash: 8ebaa2b2…7668
+approve with:
+  piceli deploy app.py:pipeline --approve 8ebaa2b2…7668
 ```
 
-A takeover removes fields that `kubectl` wrote and the module does not
-declare. The import declared every one of them, so only fields the API server
-defaults are dropped, and it puts them back with the same values. The claim is
-not in the plan at all: it is an `ExistingClaim`. To delete and recreate an
-object instead (for example a Deployment whose selector you want to change),
-use `--replace Kind/name`; see {doc}`release_cli`.
+The volume claim is not in the plan: it is an `ExistingClaim`, so Piceli mounts
+it and never changes it.
 
-### 5. Apply
+This plan names the objects, not their fields. To see the fields, run
+`piceli release plan --spec app.py:pipeline`; it does not change the cluster
+either. It lists fields that adoption removes, such as
+`progressDeadlineSeconds: 600`. Those are defaults that Kubernetes filled in,
+and it fills them in again with the same values. A line that starts with `~` is
+a real change: a changed `image`, for example, replaces the pods.
+
+### 5. Approve
+
+Look at the pods first, so you can compare:
 
 ```console
-$ piceli release apply --spec deploy/release.toml --approve fd67fee8…f667
-  adopted ConfigMap/web-settings (takeover; transferred field managers: kubectl-create)
-  adopted Secret/web-token (metadata-only)
-  adopted Deployment/web (takeover; transferred field managers: kubectl-create)
-  adopted Service/web (takeover; transferred field managers: kubectl-expose)
-apply shop-9ee3975e08b5: ready
+$ kubectl --kubeconfig my-cluster.kubeconfig --context kind-my-cluster -n shop get pods
+NAME                  READY   STATUS    RESTARTS   AGE
+web-944679f9c-vtbql   1/1     Running   0          6s
 ```
 
-Nothing restarts: the Deployment keeps its pod template, ReplicaSet and pods,
-the Service keeps its cluster IP, and the Secret keeps its value (the
-`import` generator recorded it as the release's first version). The
-Deployment's `metadata.generation` does increase, because the API server
-counts annotation changes and the adoption wrote Piceli's owner annotation.
+Then approve the plan with its full hash:
+
+```console
+$ piceli deploy app.py:pipeline --approve 8ebaa2b2…7668
+…
+[plan] release shop-f191a2ce97d3 (reapply): 4 adopt
+[plan] done
+[apply] shop-f191a2ce97d3: applying
+[apply] shop-f191a2ce97d3: applying 1/4: ConfigMap/web-settings
+[apply] done
+[checks] shop-f191a2ce97d3: passed
+[checks] done
+deploy ready: release shop-f191a2ce97d3
+```
+
+It is still the same pod, with no restart:
+
+```console
+$ kubectl --kubeconfig my-cluster.kubeconfig --context kind-my-cluster -n shop get pods
+NAME                  READY   STATUS    RESTARTS   AGE
+web-944679f9c-vtbql   1/1     Running   0          12s
+```
+
+The Service keeps its cluster IP address and the Secret keeps its value. The
+Deployment's `metadata.generation` does go up by one, because Piceli takes over
+its fields; that does not touch the pods.
+
+You can now delete the `adopt=[…]` lines: they were for this first deploy. A new
+plan says `no changes`, with or without them.
+
+Piceli keeps its history, and its copy of the secret values, in `.piceli-deploy`
+next to `app.py`. A rollback needs it, so do not delete it, and do not commit it
+to Git. To share it with other machines, see {doc}`state`.
 
 ### 6. Deploy from now on
 
-Change the module, then plan and apply:
+Delete the `kubectl` scripts. To change the app, edit `app.py`, plan and
+approve. For example, add `replicas=2,` to `app.deployment(...)` to run two
+pods:
 
 ```console
-$ piceli release plan --spec deploy/release.toml
-release shop-9ee3975e08b5 (reapply, apply): 4 no-op
+$ piceli deploy app.py:pipeline --plan
+deploy plan for app.py:pipeline (until checks):
+  plan     release shop-831071a5010c (create): apply Deployment/web
+  apply    apply
+  checks   1 check(s)
+combined hash: ef4435f8…608d
+approve with:
+  piceli deploy app.py:pipeline --approve ef4435f8…608d
+
+$ piceli deploy app.py:pipeline --approve ef4435f8…608d
+…
+[plan] release shop-831071a5010c (reapply): 1 apply, 3 no-op
+…
+deploy ready: release shop-831071a5010c
 ```
 
-A plan right after the adoption changes nothing, and it says so: every object
-is `no-op`.
+Only the Deployment changes, and the first pod keeps running beside the new one.
 
-- A **Secret** is compared privately: the resolved secret values are compared
-  with the live Secret in-process, and only the resulting `no-op`/`apply`
-  reaches the plan (see {doc}`plans_and_diffs`).
-- **API-server defaults** (a Service's allocated cluster IP, a Deployment's
-  defaulted `progressDeadlineSeconds`) never make an object look changed: the
-  plan compares the server's dry-run answer to the write with the live object.
+One line to remove when you are ready: `roll_on_change=False`. While it is there,
+a new `greeting` reaches the ConfigMap but not the running pods. Without it,
+Piceli replaces the pods whenever their configuration changes, and once when
+you remove the line ({ref}`roll-on-change`).
 
-If an object still plans `apply`, its field diff shows exactly what would
-change; `piceli render --spec deploy/release.toml` shows the fields the
-release sets.
+### 7. Go back
 
-Delete the `kubectl` scripts. From now on `plan`, `apply` and `rollback` are
-the only commands that change the namespace.
+`piceli release` works on what `piceli deploy` made. To return to the release
+before this one:
+
+```console
+$ piceli release rollback previous --spec app.py:pipeline
+release shop-f191a2ce97d3 (reapply, rollback): 1 apply, 3 no-op
+    apply Deployment/web
+            ~ /spec/replicas: 2 -> 1
+  checks after readiness: http-service-web
+plan hash: a726941d…1722 (valid until 2026-12-24T04:37:49.081529+00:00)
+approve with: piceli release rollback previous --spec app.py:pipeline --approve a726941d…1722
+
+$ piceli release rollback previous --spec app.py:pipeline --approve a726941d…1722
+  applying 1/4: ConfigMap/web-settings
+  checking release post-deploy checks
+  check http-service-web: passed GET / returned 200
+rollback shop-f191a2ce97d3: ready
+```
+
+The first command exits `3`, which means "waiting for your approval". A rollback
+does not edit `app.py`: undo the change there too, or the next deploy brings it
+back.
+
+- `piceli status app.py:pipeline` says whether the app is up.
+- `piceli release status --spec app.py:pipeline` lists the releases.
+- `piceli release stop --spec app.py:pipeline` gives up on a deploy that was
+  interrupted; `piceli deploy app.py:pipeline --resume` continues it.
+
+See {doc}`release_cli` for the rest.
+
+## If an image has only a tag
+
+A tag such as `nginx:1.27-alpine` can point to a different image tomorrow, so a
+`Pipeline` refuses it:
+
+```console
+$ piceli deploy app.py:pipeline --plan
+rejected: Deployment/web container 'nginx' uses 'nginx:1.27-alpine', which is not pinned by digest; use repository@sha256:… or a build handle (pipeline-image-not-pinned)
+```
+
+Use the digest that runs now. `piceli import live` wrote it in the notes at the
+top of the module, under "Running images":
+
+```python
+    image="docker.io/library/nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+```
+
+The new pods run the same image, but its name in the Deployment changes, and
+Kubernetes replaces the pods for that. So here the adoption in step 5 **does
+replace the pods, once**, as a normal rolling update. Choose a quiet moment. The
+plan of `piceli deploy` says only `adopt Deployment/web`;
+`piceli release plan --spec app.py:pipeline` shows the new image:
+
+```text
+    adopt Deployment/web  […]
+            ~ /spec/template/spec/containers/0/image:
+                "nginx:1.27-alpine"
+             -> "docker.io/library/nginx@sha256:65645c7bb6a0…2f2a10"
+```
 
 ## If it fails
 
@@ -287,8 +496,8 @@ prints the same entry as {doc}`reference/errors`.
 | `import-output-refused` | `--out` exists, or its directory does not. | Add `--force`, or choose another path. |
 | `import-roundtrip-mismatch` | The generated module does not render back every imported field (a bug). Nothing was written. | Report it; import the other objects with `--select`. |
 
-After the import, `release plan` refusals are covered in
-[If `plan` refuses](release_cli.md#if-plan-refuses).
+What can stop `piceli deploy` after the import is in
+[Deploy: If it fails](deploy.md#if-it-fails).
 
 ## `piceli import live` contract
 
