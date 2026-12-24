@@ -268,6 +268,15 @@ jobs:
           sh scripts/gh_fetch.sh getsops/sops v3.10.2 sops-v3.10.2.linux.amd64 /tmp/sops
           echo "79b0f844237bd4b0446e4dc884dbc1765fc7dedc3968f743d5949c6f2e701739  /tmp/sops" | sha256sum -c -
           sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+      - name: Install helm (the version the controller image ships)
+        env:
+          HELM_VERSION: v4.3.0
+          HELM_SHA256: 86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 2 -o /tmp/helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c -
+          tar -xzf /tmp/helm.tgz -C /tmp linux-amd64/helm
+          sudo install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
       - name: Integration tests
         env:
           EVENT: ${{ github.event_name }}

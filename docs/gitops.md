@@ -274,7 +274,8 @@ wheel; the [release notes](https://github.com/pynenc/piceli/releases) list
 their digests:
 
 - `ghcr.io/pynenc/piceli-controller@sha256:…` for `--image` (Piceli with the
-  `ui` extra, `git`, `openssh-client`, a pinned `sops` since 0.109.0; the UI installed in the cluster runs
+  `ui` extra, `git`, `openssh-client`, a pinned `sops` since 0.109.0 and a
+  pinned `helm` since 0.134.0; the UI installed in the cluster runs
   it too: when a composition's `Cluster` declares a `Ui`, `gitops enable`
   plans the UI's objects with the new image in the same plan, so one
   approval upgrades both, see {doc}`cluster_init`);
@@ -336,7 +337,7 @@ env push`.
 | --- | --- |
 | Namespace `piceli-system` (`--namespace`) | The controller's home (never deleted by `disable`). |
 | ServiceAccount, Role and RoleBinding `piceli-gitops` | In its namespace only: ConfigMaps (status, requests), Leases, build Jobs, their Pods and logs, cache claims, Events. |
-| ClusterRole and ClusterRoleBinding `piceli-gitops` | Read nodes; create, read and delete namespaces (one per branch); read PersistentVolumes (a branch teardown lists the volumes bound to its claims; deleting them is the `--delete-volumes` opt-in below); get the EndpointSlice `default/kubernetes` (the API server's addresses, for `allow_api`); create RoleBindings that bind **only** `piceli-gitops-deployer` (the `bind` verb is limited to that name). No Secrets, nothing else cluster-wide. `--cluster-rbac` adds ClusterRoles/ClusterRoleBindings for apps that declare them; `piceli cluster init` keeps that rule. |
+| ClusterRole and ClusterRoleBinding `piceli-gitops` | Read nodes; create, read and delete namespaces (one per branch); read PersistentVolumes (a branch teardown lists the volumes bound to its claims; deleting them is the `--delete-volumes` opt-in below); get the EndpointSlice `default/kubernetes` (the API server's addresses, for `allow_api`); create RoleBindings that bind **only** `piceli-gitops-deployer` (the `bind` verb is limited to that name). No Secrets, nothing else cluster-wide. `--cluster-rbac` adds ClusterRoles/ClusterRoleBindings for apps that declare them, and `--chart-cluster-kinds` (0.134.0) the kinds a chart environment declares ({doc}`chart_environments`); `piceli cluster init` keeps those rules. |
 | ClusterRole `piceli-gitops-deployer` | The namespaced kinds an app deploys, the `scale` subresource of Deployments and StatefulSets (restore points) and reads (`get`, `list`, `watch`) of `metrics.k8s.io` pods and nodes, so a release can grant them to its own Role without an escalation refusal, and `get` on `services/proxy` and `pods/proxy` (HTTP and metric checks use a port forward of the API, `pods/portforward`, and this proxy as a fallback); used only through a RoleBinding in each environment's namespace, so the controller can change nothing outside them. |
 | PersistentVolumeClaim `piceli-gitops-state` (`--storage`, `--storage-class`) | The Git mirror, the last-seen commits and tags, build receipts. |
 | ConfigMap `piceli-gitops-config` | The settings (pipeline, repository, globs, poll, build options); never a credential. |
@@ -583,6 +584,12 @@ the environment's usual approval (an unchanged release the owner approved
 is not asked for again). Branch environments keep their idle stop. Both
 commands only write a request (`--state-dir DIR` for a local controller);
 the UI's **Stop** and **Start** write the same ones.
+
+### Install the client's chart (0.134.0)
+
+`Environment(..., chart=ChartInstall(...))` installs the Helm chart that your
+clients get instead of the pipeline's objects, on every deploy, with the same
+plan, approval, checks and history. See {doc}`chart_environments`.
 
 ### Every platform
 

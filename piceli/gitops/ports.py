@@ -63,6 +63,8 @@ class EnvOutcome:
         :func:`piceli.pipeline.runner.pruned_objects`).
     :param expected_not_ready: The workloads the release declares with
         ``expect_ready=False``: ``{kind, name, ready, at}``.
+    :param chart: 0.134.0: for an environment that installs a Helm chart,
+        its ``release``, ``revision``, ``version`` and ``digest``.
     """
 
     state: str
@@ -76,6 +78,7 @@ class EnvOutcome:
     plan: Mapping[str, Any] | None = None
     pruned: Mapping[str, Any] | None = None
     expected_not_ready: tuple[Mapping[str, Any], ...] = ()
+    chart: Mapping[str, Any] | None = None
 
     @classmethod
     def from_result(cls, value: Any) -> EnvOutcome:
@@ -142,7 +145,24 @@ class EnvOutcome:
             )
             if state == "deployed"
             else (),
+            chart=chart_fields(get("chart")),
         )
+
+
+def chart_fields(value: Any) -> dict[str, Any] | None:
+    """The Helm release of a chart environment as statuses and the history
+    keep it (0.134.0): ``{release, revision, version, digest}``."""
+    if not isinstance(value, Mapping) or not isinstance(value.get("release"), str):
+        return None
+    revision = value.get("revision")
+    return {
+        "release": value["release"][:63],
+        "revision": revision if type(revision) is int else None,
+        **{
+            key: value[key][:128] if isinstance(value.get(key), str) else None
+            for key in ("version", "digest")
+        },
+    }
 
 
 #: Changed objects a compact plan lists (``changes_total`` is always complete).
@@ -165,7 +185,9 @@ def compact_plan(value: Any) -> dict[str, Any] | None:
     deploy = deploy if isinstance(deploy, Mapping) else {}
     stages = deploy.get("stages")
     stage = stages.get("plan") if isinstance(stages, Mapping) else None
-    stage = stage if isinstance(stage, Mapping) else {}
+    # 0.134.0: a chart's plan is ``deploy`` itself (no pipeline stages).
+    flat = deploy if isinstance(value.get("chart"), Mapping) else {}
+    stage = stage if isinstance(stage, Mapping) else flat
     source = stage.get("changes")
     if not isinstance(source, list):
         preview = stage.get("preview")
@@ -179,7 +201,7 @@ def compact_plan(value: Any) -> dict[str, Any] | None:
         for item in source or ()
         if isinstance(item, Mapping) and item.get("operation") != "no-op"
     ]
-    counts = stage.get("summary")
+    counts = stage.get("summary") or flat.get("counts")
     kept = stage.get("kept_orphaned")
     if not isinstance(kept, list) and isinstance(stage.get("preview"), Mapping):
         kept = stage["preview"].get("kept_orphaned")
@@ -223,6 +245,11 @@ def compact_plan(value: Any) -> dict[str, Any] | None:
                 ][:MAX_PLAN_CHANGES]
             }
             if isinstance(broken, list) and broken
+            else {}
+        ),
+        **(
+            {"chart": chart}
+            if (chart := chart_fields(value.get("chart"))) is not None
             else {}
         ),
         "create_namespace": value.get("create_namespace") is True,

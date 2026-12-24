@@ -204,6 +204,20 @@ def _stages(value: Any) -> list[dict[str, Any]]:
     ]
 
 
+def chart_view(value: Any) -> dict[str, Any] | None:
+    """A chart environment's Helm release, validated (0.134.0)."""
+    release = _dict(value).get("release")
+    if not isinstance(release, str) or not _NAME.fullmatch(release):
+        return None
+    revision = value.get("revision")
+    return {
+        "release": release,
+        "revision": revision if type(revision) is int else None,
+        "version": _text(value.get("version"), 64),
+        "digest": _hash(value.get("digest")),
+    }
+
+
 def run(value: Mapping[str, Any]) -> dict[str, Any] | None:
     """One run of the history document, validated field by field."""
     identity = value.get("id")
@@ -248,6 +262,8 @@ def run(value: Mapping[str, Any]) -> dict[str, Any] | None:
         "recorded_by": value.get("recorded_by")
         if value.get("recorded_by") in {"controller", "run", "controller+run"}
         else None,
+        # Added in 0.134.0: the Helm release of a chart environment (else absent).
+        **({"chart": chart} if (chart := chart_view(value.get("chart"))) else {}),
     }
 
 

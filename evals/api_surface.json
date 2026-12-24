@@ -1754,6 +1754,27 @@
     "publish": "PublishStep"
    }
   },
+  "ChartInstall": {
+   "attrs": [
+    "allow_cluster",
+    "describe",
+    "rollback_on_failure",
+    "secret_values",
+    "timeout"
+   ],
+   "init": [
+    "allow_cluster",
+    "chart",
+    "release",
+    "rollback_on_failure",
+    "secret_values",
+    "timeout",
+    "values"
+   ],
+   "methods": {
+    "describe": []
+   }
+  },
   "CheckContext": {
    "attrs": [
     "api_client",
@@ -10876,6 +10897,17 @@
    },
    "pydantic": true
   },
+  "SecretValues": {
+   "attrs": [
+    "keys",
+    "secret"
+   ],
+   "init": [
+    "keys",
+    "secret"
+   ],
+   "methods": {}
+  },
   "SecretVersionRef": {
    "attrs": [
     "store_id",
@@ -14189,6 +14221,7 @@
      "--builder-image",
      "--builder-selector",
      "--canary",
+     "--chart-cluster-kinds",
      "--cluster-rbac",
      "--context",
      "--credentials-secret",
@@ -16004,12 +16037,25 @@
    "candidate-step-timeout",
    "candidate-step-unrecorded-change",
    "chart-artifact-changed",
+   "chart-check-unknown",
+   "chart-cluster-scope",
+   "chart-controller-too-old",
    "chart-empty",
+   "chart-helm-missing",
+   "chart-interrupted",
    "chart-invalid",
+   "chart-not-ready",
    "chart-out-refused",
+   "chart-plan-failed",
    "chart-push-failed",
+   "chart-release-busy",
+   "chart-right-missing",
+   "chart-rollback-failed",
+   "chart-secret-missing",
    "chart-secret-value",
    "chart-target-invalid",
+   "chart-timeout",
+   "chart-upgrade-failed",
    "chart-values-invalid",
    "check-api-unavailable",
    "check-callable-invalid",
@@ -16251,6 +16297,7 @@
    "gitops-controller-locked",
    "gitops-empty",
    "gitops-env-stop-declared",
+   "gitops-env-stop-unsupported",
    "gitops-git-failed",
    "gitops-history-unavailable",
    "gitops-image-unpinned",
@@ -17717,6 +17764,9 @@
    "Branches": {
     "class": "Branches"
    },
+   "ChartInstall": {
+    "class": "ChartInstall"
+   },
    "EnvConfig": {
     "class": "EnvConfig"
    },
@@ -17737,6 +17787,9 @@
    },
    "Rollout": {
     "class": "Rollout"
+   },
+   "SecretValues": {
+    "class": "SecretValues"
    },
    "Stack": {
     "class": "Stack"
@@ -18794,6 +18847,7 @@
   "piceli.bounds",
   "piceli.bundle",
   "piceli.bundle.build",
+  "piceli.bundle.chart_build",
   "piceli.bundle.guides",
   "piceli.bundle.helm",
   "piceli.bundle.images",
@@ -18841,6 +18895,9 @@
   "piceli.dev.worktree",
   "piceli.envs",
   "piceli.envs.access",
+  "piceli.envs.chart",
+  "piceli.envs.chart_rules",
+  "piceli.envs.chart_run",
   "piceli.envs.cluster",
   "piceli.envs.isolation",
   "piceli.envs.model",
@@ -18891,6 +18948,7 @@
   "piceli.infra.builders",
   "piceli.infra.builds",
   "piceli.infra.candidate_step_runner",
+  "piceli.infra.chart_env",
   "piceli.infra.cluster",
   "piceli.infra.cluster_builds",
   "piceli.infra.cluster_init",
@@ -19212,5 +19270,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.133.0"
+ "version": "0.134.0"
 }

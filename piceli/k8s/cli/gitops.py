@@ -28,11 +28,12 @@ Importing this module is side-effect free.
 
 from __future__ import annotations
 
+import re
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 
@@ -428,6 +429,14 @@ def enable(
             "environment's claims (cluster-wide delete on PersistentVolumes)",
         ),
     ] = False,
+    chart_cluster_kinds: Annotated[
+        bool,
+        typer.Option(
+            "--chart-cluster-kinds",
+            help="Also allow exactly the cluster-wide kinds the composition's "
+            "charts declare (ChartInstall(allow_cluster=...))",
+        ),
+    ] = False,
     platform: Annotated[
         list[str] | None,
         typer.Option(
@@ -561,6 +570,12 @@ def enable(
             "gitops-config-invalid",
             "--canary tests a composition controller (gitops enable infra.py)",
         )
+    if chart_cluster_kinds and not composition_entry:
+        reject(
+            "gitops-config-invalid",
+            "--chart-cluster-kinds is for a composition whose environments "
+            "install charts (gitops enable infra.py)",
+        )
     if composition_entry:
         _enable_composition(
             pipeline, root=root, image=image, kubeconfig=kubeconfig, context=context,
@@ -573,7 +588,7 @@ def enable(
             main_branch=main_branch, wait=waiting,
             canary={"timeout": parse_timeout(timeout), "interval": interval}
             if canary else None,
-            force=force,
+            force=force, chart_cluster_kinds=chart_cluster_kinds,
         )  # fmt: skip
         return
     if repo is None:
@@ -677,6 +692,7 @@ def _enable_composition(
     wait: dict[str, Any] | None = None,
     canary: dict[str, Any] | None = None,
     force: bool = False,
+    chart_cluster_kinds: bool = False,
 ) -> None:
     """``gitops enable infra.py``: the controller of a composition."""
     from piceli.gitops.config import parse_duration, parse_selector
@@ -742,7 +758,12 @@ def _enable_composition(
             node=controller.on if controller is not None else None,
             delete_volumes=delete_volumes
             or (controller is not None and controller.delete_volumes),
+            chart_kinds=_chart_kinds(composition) if chart_cluster_kinds else (),
         )
+    charts = _chart_environments(composition)
+    if charts:
+        _refuse_old_image(image, charts)
+        _note_chart_kinds(composition, cluster_rbac, chart_cluster_kinds)
     if kubeconfig is None and composition.cluster is not None:
         from piceli.profiles import ProfileError
 
@@ -795,11 +816,13 @@ def _enable_composition(
         storage=storage, storage_class=storage_class, builder_image=builder_image,
         build_git_secret=build_git_secret, build_storage=build_storage,
         root=None if root == Path(".") else str(root),
-        flags={"--cluster-rbac": cluster_rbac, "--delete-volumes": delete_volumes, "--allow-exec": allow_exec},
+        flags={"--cluster-rbac": cluster_rbac, "--chart-cluster-kinds": chart_cluster_kinds, "--delete-volumes": delete_volumes, "--allow-exec": allow_exec},
         repeat={"--platform": platform or [], "--builder-selector": builder_selector or []},
         transport=transport,
     )  # fmt: skip
     with _api(kubeconfig, context, transport, allow_exec, exec_sha256) as api:
+        if charts:
+            _refuse_old_controller(api, namespace, image, charts)
         with _guard():
             plan = plan_objects(
                 api,
@@ -819,6 +842,96 @@ def _enable_composition(
             else _canary_runner(objects, namespace, canary),
             force=force,
         )
+
+
+# ------------------------------------------------ chart environments (0.134.0)
+
+_IMAGE_VERSION = re.compile(r":v?([0-9]+\.[0-9]+\.[0-9]+)[^/@]*@sha256:")
+
+
+def _chart_environments(composition: Any) -> list[str]:
+    """The environments that install a Helm chart."""
+    return [
+        item.name
+        for item in composition.environments
+        if getattr(item, "chart", None) is not None
+    ]
+
+
+def _chart_kinds(composition: Any) -> tuple[str, ...]:
+    """The kinds ``--chart-cluster-kinds`` grants: those the charts declare,
+    without the two ``--cluster-rbac`` is for."""
+    from piceli.envs.chart_rules import declared_kinds
+    from piceli.gitops.install import CHART_KINDS_BY_CLUSTER_RBAC
+
+    return tuple(
+        kind
+        for kind in declared_kinds(composition.environments)
+        if kind not in CHART_KINDS_BY_CLUSTER_RBAC
+    )
+
+
+def _note_chart_kinds(composition: Any, cluster_rbac: bool, granted: bool) -> None:
+    """Say which cluster-wide kinds of the charts this install does not allow."""
+    from piceli.envs.chart_rules import declared_kinds
+    from piceli.gitops.install import CHART_KINDS_BY_CLUSTER_RBAC
+
+    for kind in declared_kinds(composition.environments):
+        rbac = kind in CHART_KINDS_BY_CLUSTER_RBAC
+        if not (cluster_rbac if rbac else granted):
+            option = "--cluster-rbac" if rbac else "--chart-cluster-kinds"
+            say(
+                f"warning: a chart may create {kind} (allow_cluster), which this "
+                f"controller has no right to; pass {option} to allow it"
+            )
+
+
+def _too_old(version: str, charts: list[str]) -> NoReturn:
+    from piceli.envs.chart_rules import SINCE
+
+    reject(
+        "chart-controller-too-old",
+        f"environment {charts[0]} installs a chart, which needs a controller of "
+        f"piceli {SINCE} or later; --image runs {version}",
+        version=version,
+    )
+
+
+def _refuse_old_image(image: str, charts: list[str]) -> None:
+    """Refuse an ``--image`` whose tag names a version without charts."""
+    from piceli.envs.chart_rules import SINCE
+    from piceli.k8s.cli.gitops_release import _older
+
+    found = _IMAGE_VERSION.search(image)
+    if found is not None and _older(found[1], SINCE):
+        _too_old(found[1], charts)
+
+
+def _refuse_old_controller(
+    api: Any, namespace: str, image: str, charts: list[str]
+) -> None:
+    """Refuse when ``--image`` is the image that runs now (same digest) and
+    its published status says a version without charts."""
+    from piceli.envs.chart_rules import SINCE
+    from piceli.gitops import GitOpsError
+    from piceli.gitops.install import NAME
+    from piceli.gitops.state import read_status
+    from piceli.k8s.cli.gitops_release import _older
+
+    try:
+        live = api.call(
+            f"/apis/apps/v1/namespaces/{namespace}/deployments/{NAME}", "GET"
+        )
+        pod = (((live or {}).get("spec") or {}).get("template") or {}).get("spec") or {}
+        running = str(((pod.get("containers") or [{}])[0]).get("image") or "")
+        if running.rpartition("@")[2] != image.rpartition("@")[2]:
+            return
+        status = read_status(api.client, namespace) or {}
+    except GitOpsError:
+        return  # the plan's own reads report it
+    version = str((status.get("controller") or {}).get("version") or "")
+    if version and _older(version, SINCE):
+        _too_old(version, charts)
 
 
 def sops_age_secret(
@@ -1352,6 +1465,13 @@ def status(
         line = f"  {branch}: {env.get('state')} {str(env.get('commit') or '')[:12]}"
         if env.get("namespace"):
             line += f" in {env['namespace']}"
+        chart = env.get("chart")
+        if chart:  # 0.134.0: the Helm release it runs
+            line += (
+                f"; chart release {chart.get('release')} revision "
+                f"{chart.get('revision') or '?'} ({chart.get('version') or '?'} "
+                f"{str(chart.get('digest') or '')[:19]})"
+            )
         if env.get("state") == "approval-required":
             line += f"; approve: piceli gitops approve {branch} {env.get('plan_hash')}"
         elif env.get("reason"):

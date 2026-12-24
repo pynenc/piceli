@@ -184,11 +184,13 @@ def render_objects(
     *,
     cluster_rbac: bool = False,
     delete_volumes: bool = False,
+    chart_kinds: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Every object init installs, in apply order (each one once).
 
     ``cluster_rbac`` keeps the rule ``gitops enable --cluster-rbac`` added
-    to the controller's ClusterRole (:func:`plan_init` reads it live).
+    to the controller's ClusterRole (:func:`plan_init` reads it live);
+    ``chart_kinds`` (0.134.0) those of ``--chart-cluster-kinds``.
     """
     from piceli.artifacts.cluster_registry import render as render_registry
     from piceli.gitops.install import render_foundation
@@ -213,6 +215,7 @@ def render_objects(
             storage_class=cluster.storage_class,
             cluster_rbac=cluster_rbac,
             delete_volumes=delete_volumes or cluster.controller.delete_volumes,
+            chart_kinds=chart_kinds,
         )
     if cluster.ui is not None and ui is not None:
         objects += ui(cluster)
@@ -298,6 +301,7 @@ def plan_init(api: Api, cluster: Cluster, ui: UiRenderer | None) -> InitPlan:
         NAME,
         has_cluster_rbac,
         has_volume_delete,
+        live_chart_kinds,
         object_path,
         plan_objects,
     )
@@ -319,6 +323,7 @@ def plan_init(api: Api, cluster: Cluster, ui: UiRenderer | None) -> InitPlan:
             ui,
             cluster_rbac=has_cluster_rbac(live if isinstance(live, dict) else None),
             delete_volumes=has_volume_delete(live if isinstance(live, dict) else None),
+            chart_kinds=live_chart_kinds(live if isinstance(live, dict) else None),
         ),
         action="enable",
         config=described,

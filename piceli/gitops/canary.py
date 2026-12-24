@@ -208,6 +208,12 @@ class DryPorts:
             )
         )
 
+    def chart_up(self, pipeline: Any, name: str, **kwargs: Any) -> Any:
+        """0.134.0: the plan of an ``Environment(chart=)``: nothing is installed."""
+        self.progress["stage"] = "plan"
+        kwargs.update(approve=None, plan_only=True, on_run=None)
+        raise Planned(self.inner.chart_up(pipeline, name, **kwargs))
+
 
 def known_images(
     status: Mapping[str, Any] | None,

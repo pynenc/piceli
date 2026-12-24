@@ -236,6 +236,10 @@ DYNAMIC |= {
     "gitops-release-check-failed",
     "gitops-release-rollback-unavailable",
     "gitops-release-rollback-failed",
+    # envs/chart_run.py: what became of a helm call (0.134.0), chosen by its
+    # outcome in _Run._failed
+    "chart-upgrade-failed",
+    "chart-timeout",
 }
 # Registered for the CLI contract itself (piceli/cli_contract.py users).
 CONTRACT = {"unknown-error-code"}

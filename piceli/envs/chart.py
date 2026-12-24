@@ -31,6 +31,11 @@ class SecretValues:
     secret: str
     keys: Mapping[str, str]
 
+    def __post_init__(self) -> None:
+        from piceli.envs.chart_rules import check_secret
+
+        object.__setattr__(self, "keys", check_secret(self.secret, self.keys))
+
 
 @dataclass(frozen=True)
 class ChartInstall:
@@ -39,8 +44,12 @@ class ChartInstall:
     :param chart: The :class:`~piceli.bundle.helm.HelmChart` ``piceli bundle
         --helm`` takes.
     :param release: The Helm release's name.
-    :param values: Plain values, as in a ``values.yaml``.
-    :param secret_values: Values read from existing Secrets.
+    :param values: Plain values, as in a ``values.yaml``. A value that fills
+        a secret input of the chart is refused.
+    :param secret_values: Values read from existing Secrets (one
+        :class:`SecretValues` or a tuple). Helm itself keeps the values it
+        installs with in its release Secret, in the same namespace; the
+        chart's ``existing_secrets`` avoid that.
     :param timeout: The longest wait for one deploy (``"10m"``).
     :param allow_cluster: Cluster-wide kinds the chart may create
         (``("PriorityClass",)``).
@@ -55,6 +64,39 @@ class ChartInstall:
     timeout: str = "10m"
     allow_cluster: tuple[str, ...] = ()
     rollback_on_failure: bool = False
+
+    def __post_init__(self) -> None:
+        from piceli.bundle.helm import HelmChart
+        from piceli.envs import chart_rules as rules
+        from piceli.envs.model import EnvError
+
+        if not isinstance(self.chart, HelmChart):
+            raise EnvError(
+                "env-config-invalid", "chart: chart is the app's HelmChart(...)"
+            )
+        rules.check_release(self.release)
+        rules.timeout_seconds(self.timeout)
+        values = rules.checked_values(self.values)
+        rules.refuse_plain_secrets(values, rules.secret_inputs(self.chart.target))
+        object.__setattr__(self, "values", values)
+        object.__setattr__(
+            self,
+            "secret_values",
+            rules.checked_secret_values(self.secret_values, values),
+        )
+        object.__setattr__(
+            self, "allow_cluster", rules.cluster_kinds(self.allow_cluster)
+        )
+        if not isinstance(self.rollback_on_failure, bool):
+            raise EnvError(
+                "env-config-invalid", "chart: rollback_on_failure is True or False"
+            )
+
+    def describe(self) -> dict[str, Any]:
+        """The declaration as plain data (no value, plain or secret)."""
+        from piceli.envs.chart_rules import describe
+
+        return describe(self)
 
 
 @dataclass(frozen=True)
@@ -116,4 +158,14 @@ def chart_up(
 
     :raises EnvError: ``env-plan-changed`` and the ``chart-*`` codes.
     """
-    raise NotImplementedError
+    from piceli.envs.chart_run import run_chart
+
+    return run_chart(
+        request,
+        approve=approve,
+        approve_if_policy=approve_if_policy,
+        plan_only=plan_only,
+        on_event=on_event,
+        checks=checks,
+        say=say,
+    )

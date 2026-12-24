@@ -107,6 +107,13 @@ def _say_run(run: Mapping[str, Any], *, detail: bool = False) -> None:
                 for item in components
             )
         )
+    chart = run.get("chart")
+    if chart:  # 0.134.0: the Helm release of a chart environment
+        say(
+            f"    chart release {chart.get('release')} revision "
+            f"{chart.get('revision') or '?'}, version {chart.get('version') or '?'} "
+            f"{_short(chart.get('digest'), 19)}"
+        )
     checks = run.get("checks") or {}
     results = checks.get("results") or ()
     if results:

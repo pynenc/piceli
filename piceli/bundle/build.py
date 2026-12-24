@@ -124,6 +124,9 @@ class Bundle:
     storage_class: str | None
     generators: Mapping[str, Any] = field(default_factory=dict, repr=False)
     naming: Naming = field(default_factory=Naming)
+    #: 0.134.0: "Kind/name" of the workloads declared ``expect_ready=False``.
+    #: The files do not carry the mark; a chart environment reads it here.
+    expected_not_ready: tuple[str, ...] = ()
 
     @property
     def workloads(self) -> list[BundleObject]:
@@ -417,6 +420,14 @@ def build_bundle(
         storage_class=storage_class,
         generators=dict(generators),
         naming=naming,
+        expected_not_ready=tuple(
+            sorted(
+                f"{resource['manifest']['kind']}/{resource['manifest']['metadata']['name']}"
+                for component in components
+                for resource in component["resources"]
+                if resource.get("expected_not_ready")
+            )
+        ),
     )
 
 

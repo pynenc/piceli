@@ -4,6 +4,54 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.135.0
+
+- **Steps between the hosts of a release.** A `Release` can hold `Step(...)` phases between its
+  `Publish` phases: a command on a build host, for example to upload a client once the workers run.
+  It is the `Step` of a release candidate. `records` and `push` may be left out: then it commits
+  nothing. See {ref}`release runs <release-runs>`.
+- **A check after a publish.** `Publish(host, check=Step(...))` runs a command once the host reports
+  that it runs the release. The run goes on only when the command succeeds. By default a failed check
+  stops the run, the host keeps the release, and the alarm `release-failed` tells you.
+- **Going back, only if you ask for it.** With `on_failed_check="rollback"` the host returns to the
+  system it ran before, as `piceli host rollback` does. The plan names that system before you
+  approve. The run still fails, and the host stays there until `piceli host unpin`. The build host
+  needs root on that host, or `sudo` without a password. A host with `second_key=` is never taken
+  back by a run: it waits for a person.
+- **One approval covers it all.** The hash of `piceli gitops release plan` now also covers each step
+  and check in full, and what happens after a failed check. A difference stops the run before it acts.
+- **A step is not run twice by itself.** When a build host took a step and never said how it ended,
+  the run stops (`gitops-release-step-unknown`). Only `piceli gitops release resume` runs it again.
+- **To use steps or checks, upgrade the controller and the build hosts to 0.135.0.** Runs and
+  declarations made for 0.133.0 work as before, with the same hash.
+
+## Version 0.134.0
+
+- **An environment can install the Helm chart your clients get.**
+  `Environment(chart=ChartInstall(chart=HelmChart(...), release="shop"))` builds the images, builds
+  the chart with their digests and runs `helm upgrade --install` on every deploy, as a client does.
+  Piceli keeps the plan, the approval, the checks and the history. So your own cluster finds a broken
+  upgrade before a client does. Preview. See {doc}`chart_environments`.
+- **You see the changes before you approve them.** The plan lists each object that Helm would create,
+  change or delete, the hooks that run and the objects Helm keeps.
+- **Secret values stay out of sight.** `secret_values=SecretValues("shop-values", {"token":
+  "pollToken"})` reads them from a Secret in the namespace. They reach Helm through a private file in
+  memory, never through arguments, plans or errors. A plain value for a secret input is refused. Helm
+  itself keeps the values in its release Secret in that namespace.
+- **A killed deploy recovers.** The next run goes on with the approval already given. Only a first
+  install that was cut off is uninstalled first, after a new approval. A release that another `helm`
+  left busy is never touched.
+- **Failures say why.** A workload that does not start is reported with its cause.
+  `rollback_on_failure=True` goes back to the revision deployed before; it is off by default.
+- **Cluster-wide objects need the owner's yes.** `piceli gitops enable --chart-cluster-kinds` gives the
+  controller exactly the kinds listed in `allow_cluster`. A missing right stops the deploy before Helm
+  starts.
+- **To use it, run `piceli gitops enable` with the 0.134.0 controller image first.** That image contains
+  Helm 4.3.0. Then add the environment, in a new namespace, and run `gitops enable` once more.
+- **A cancelled development run is no longer sent as an error.** Its OpenTelemetry event is `INFO`
+  and the status of its root span is unset. `piceli.dev.state` is still `cancelled`, and `error.type`
+  still says why.
+
 ## Version 0.133.0
 
 - **A release as one run of the controller.** `Release("shop", candidate="staging",

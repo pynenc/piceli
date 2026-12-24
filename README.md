@@ -63,9 +63,15 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.133
+## What's new in 0.135
 
-- **Release several hosts with the laptop closed.** The controller publishes them in order, waits for
+- **A release that checks itself and can go back.** Between hosts, a release run can now run your own
+  steps. A check after each host stops the run when it fails and, if you ask for it, takes that host
+  back to the system you approved ([how](https://docs.pynenc.org/projects/piceli/en/stable/release_candidates.html)).
+- **Test your Helm chart as a client installs it** (0.134). An environment runs `helm upgrade --install` with
+  your client's chart on every deploy, with Piceli's plan, approval and checks around it
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/chart_environments.html)).
+- **Release several hosts with the laptop closed** (0.133). The controller publishes them in order, waits for
   each one to report that it is healthy, and tells you when it needs you. You approve the exact plan
   once ([how](https://docs.pynenc.org/projects/piceli/en/stable/release_candidates.html)).
 - **Alarms go to the right people** (0.132). Each target can take only some environments or events, Slack is
