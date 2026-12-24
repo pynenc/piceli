@@ -282,6 +282,68 @@ first failed reason), `items` (each with `state` `done`, `failed` or
 `pending`, `attempts`, `reason`, `receipt_digest`, `skipped` and, when it ran,
 its `receipt`) and `retries`.
 
+(artifacts-copy-append)=
+### Add files while copying: `--append` (0.131.0)
+
+A release often needs its number inside an image that was built and tested
+before the number existed. `--append <path in the image>=<local file>`
+(repeatable) copies the image and adds the files on top, as one layer.
+Nothing is built and the layers of the image stay the same:
+
+```sh
+piceli artifacts copy \
+    --from oci://registry.example.org/shop/api-base@sha256:<digest> \
+    --to oci://registry.example.org/shop/api:1.4.0 \
+    --append /opt/shop/release=dist/release
+```
+
+As always, the first run prints the plan and `--approve <digest>` runs it.
+In a `--set` file each copy may have its own files (local paths are relative
+to the set file):
+
+```toml
+[[copy]]
+from = "oci://registry.example.org/shop/api-base@sha256:<digest>"
+to = "oci://registry.example.org/shop/api:1.4.0"
+append = { "/opt/shop/release" = "dist/release" }
+```
+
+- **A new digest.** The result is another image than `--from`: every platform
+  gets a new manifest and the index is made again. The same image and files
+  always give the same digest, so a copy that stopped can run again and
+  sends only what is missing.
+- **The plan** lists each file's path in the image, sha256, size and mode, so
+  its digest covers them. Change a file and the approval no longer matches
+  (`copy-not-approved`); a file that changes while the copy runs is refused
+  too (`copy-append-changed`). A changed file is also a new copy for the
+  `--ledger`.
+- **The receipt** adds `derived_from` (`image`, `digest`), `files` (path to
+  sha256), `layer` (`digest`, `diff_id`, `size`) and `not_carried`. `digest`
+  and `platforms` are those of the new image.
+- **SBOM and provenance.** Those of the source image are attached to the
+  new one with the same content. They describe the source, so the annotation
+  `dev.piceli.describes` names its digest. One more provenance statement
+  covers the added layer: the source digest, each file's sha256 and the layer
+  digest. `--no-referrers` attaches none of them.
+- **Signatures are not carried.** A cosign signature covers one digest, and
+  this is a new one. The receipt lists what stayed behind in `not_carried`
+  (signatures, signed attestations, and attestations stored inside the source
+  index). Sign the new digest if your clients verify signatures.
+- **Paths** are absolute and normal (no `..`). Folders that are links or
+  special in most images are refused (`/bin`, `/lib`, `/tmp`, `/root`, `/run`
+  and the like), because the layer would hide or change them. The folders
+  above each file become `0755` and owned by root, so prefer a folder of your
+  own such as `/opt/shop`. A file that is already there is replaced.
+- **Modes** are `0755` for an executable file and `0644` for any other; the
+  owner is root.
+- **Limits.** 64 files and 64 MiB per image. With `--in-cluster` the files
+  reach the Job in the ConfigMap `piceli-copy-<ledger>`, so all files of the
+  set together are at most 512 KiB (`copy-append-too-large`), and the Job's
+  image must hold Piceli 0.131.0 or later (an older one refuses the set).
+- **Never add a secret**: anyone who can pull the image, or read that
+  ConfigMap, can read the file.
+- The vulnerability scan checks the source image, not the added files.
+
 ## Registries and credentials
 
 - A public registry needs no credentials to pull; pushing always does.

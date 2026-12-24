@@ -74,7 +74,8 @@ The table is part of the spec, so a new waiver changes the plan hash.
 For `piceli artifacts copy`, put the same table in a file of its own and
 pass `--scan-policy FILE` (also part of the copy plan). For mirrors, name
 that file in `PICELI_SCAN_POLICY` in the environment of `piceli deploy` (or
-of the controller).
+of the controller). A copy with `--append` scans the source image, not the
+files it adds.
 
 Turning scanning off is always explicit, and recorded:
 

@@ -703,6 +703,9 @@ contexts = ["release"]                 # only these feed its key
   (`derived-image-local-unsupported`). A `piceli deploy` outside a
   composition does not make them either: an app that uses one is refused
   (`pipeline-image-unknown`).
+- To add a file to an image that is already in a registry, for example a
+  release number at release time, use `piceli artifacts copy --append`
+  (0.131.0, {ref}`artifacts-copy-append`): the same layer, no spec.
 
 ## The toolchain the source pins
 

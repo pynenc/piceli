@@ -20,19 +20,24 @@ The base layers are never downloaded when the registry can mount them into
 the derived image's repository (the OCI Distribution cross-repository
 mount); otherwise they are streamed from the base's repository.
 
+0.131.0: the base may be on another registry than the derived image
+(``source_client``, ``piceli artifacts copy --append``), and ``push=False``
+computes the derived digests without sending anything.
+
 Importing this module runs nothing.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from piceli.artifacts.image_manifest import (
     CONFIG_TYPES,
@@ -110,6 +115,17 @@ class Derived:
     blobs: Mapping[str, str] = field(default_factory=dict)
     """How each base blob reached the repository: ``present``, ``mounted``
     or ``copied``."""
+    sources: Mapping[str, Descriptor] = field(default_factory=dict)
+    """0.131.0: each base digest (every platform's manifest, and the index) →
+    the manifest or index derived from it."""
+    omitted: Mapping[str, str] = field(default_factory=dict)
+    """0.131.0: the entries of a base index left out: digest → platform
+    (``unknown/unknown`` for an attestation manifest)."""
+    transfers: Sequence[Mapping[str, Any]] = ()
+    """0.131.0: ``{"digest", "size", "action"}`` of every blob the derived
+    image needs, the added layer and the new configs included."""
+    pushed: Sequence[str] = ()
+    """0.131.0: the manifests the repository lacked, pushed by digest."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,8 +159,16 @@ class _Append:
         created_by: str,
         created: str,
         labels: Mapping[str, str],
+        source_client: Any = None,
+        transfer: Callable[[str, int, str], None] | None = None,
+        mount: bool = True,
+        push: bool = True,
     ) -> None:
         self.client = client
+        self.origin = client if source_client is None else source_client
+        self.transfer = transfer
+        self.mount = mount
+        self.pushing = push
         self.source = source
         self.repository = repository
         self.store = store
@@ -153,18 +177,21 @@ class _Append:
         self.created = created
         self.labels = dict(labels)
         self.blobs: dict[str, str] = {}
+        self.sources: dict[str, Descriptor] = {}
+        self.transfers: list[dict[str, Any]] = []
+        self.pushed: list[str] = []
 
     def manifest(self, reference: str) -> tuple[dict[str, Any], str]:
         from piceli.artifacts.registry import RegistryError
 
         try:
-            body, media = self.client.get_manifest(self.source, reference)
+            body, media = self.origin.get_manifest(self.source, reference)
         except RegistryError as error:
             raise LayerError(
                 "derived-base-unavailable",
                 f"the base {self.source}@{reference[:19]} cannot be read "
                 f"({error.reason})",
-            ) from None
+            ) from error
         if digest(body) != reference:
             raise LayerError(
                 "derived-base-invalid", "the registry served another base manifest"
@@ -178,18 +205,38 @@ class _Append:
     def blob(self, item: Mapping[str, Any]) -> None:
         """Make the base blob ``item`` present in the derived repository."""
         value = validate_digest(str(item.get("digest")))
-        if value in self.blobs:
+        if value in self.blobs or not self.pushing:
+            return
+        self.blobs[value] = self._base_blob(value, int(item["size"]), item)
+        self.record(value, int(item["size"]), self.blobs[value])
+
+    def _base_blob(self, value: str, size: int, item: Mapping[str, Any]) -> str:
+        if self.client.has_blob(self.repository, value):
+            return "present"
+        mount = getattr(self.client, "mount_blob", None) if self.mount else None
+        if mount is not None and mount(self.repository, value, self.source):
+            return "mounted"
+        if self.transfer is not None:
+            self.transfer(value, size, str(item.get("mediaType")))
+            return "copied"
+        with self.origin.open_blob(self.source, value) as stream:
+            self.client.push_blob(self.repository, value, size, stream)
+        return "copied"
+
+    def record(self, value: str, size: int, action: str) -> None:
+        if all(item["digest"] != value for item in self.transfers):
+            self.transfers.append({"digest": value, "size": size, "action": action})
+
+    def added(self, value: str, size: int, stream: Callable[[], BinaryIO]) -> None:
+        """Push a blob of the derived image itself (its layer, a config)."""
+        if not self.pushing:
             return
         if self.client.has_blob(self.repository, value):
-            self.blobs[value] = "present"
+            self.record(value, size, "present")
             return
-        mount = getattr(self.client, "mount_blob", None)
-        if mount is not None and mount(self.repository, value, self.source):
-            self.blobs[value] = "mounted"
-            return
-        with self.client.open_blob(self.source, value) as stream:
-            self.client.push_blob(self.repository, value, int(item["size"]), stream)
-        self.blobs[value] = "copied"
+        with stream() as body:
+            self.client.push_blob(self.repository, value, size, body)
+        self.record(value, size, "copied")
 
     def config(self, item: Mapping[str, Any]) -> dict[str, Any]:
         value = validate_digest(str(item.get("digest")))
@@ -197,7 +244,7 @@ class _Append:
         if not isinstance(size, int) or not 0 < size <= MAX_CONFIG_BYTES:
             raise LayerError("derived-base-invalid", "the base config is too large")
         body = b""
-        with self.client.open_blob(self.source, value) as stream:
+        with self.origin.open_blob(self.source, value) as stream:
             while len(body) <= size and (block := stream.read(size + 1 - len(body))):
                 body += block
         if len(body) != size or digest(body) != value:
@@ -209,8 +256,12 @@ class _Append:
 
     def push(self, body: bytes, media: str) -> str:
         value = digest(body)
-        if self.client.manifest_digest(self.repository, value) != value:
+        if (
+            self.pushing
+            and self.client.manifest_digest(self.repository, value) != value
+        ):
             self.client.push_manifest(self.repository, value, body, media)
+            self.pushed.append(value)
         return value
 
     def image(self, reference: str) -> tuple[str, int, str, str]:
@@ -260,22 +311,14 @@ class _Append:
             config["config"] = runtime
         for item in layers:
             self.blob(item)
-        if not self.client.has_blob(self.repository, self.layer.digest):
-            with self.store.path(self.layer.digest).open("rb") as stream:
-                self.client.push_blob(
-                    self.repository, self.layer.digest, self.layer.size, stream
-                )
+        self.added(
+            self.layer.digest,
+            self.layer.size,
+            lambda: self.store.path(self.layer.digest).open("rb"),
+        )
         config_body = canonical(config)
         config_digest = digest(config_body)
-        if not self.client.has_blob(self.repository, config_digest):
-            import io
-
-            self.client.push_blob(
-                self.repository,
-                config_digest,
-                len(config_body),
-                io.BytesIO(config_body),
-            )
+        self.added(config_digest, len(config_body), lambda: io.BytesIO(config_body))
         layer_type = DOCKER_LAYER_GZIP if media == DOCKER_MANIFEST else OCI_LAYER_GZIP
         manifest = {key: value for key, value in document.items() if key != "subject"}
         manifest["config"] = {
@@ -293,7 +336,9 @@ class _Append:
         ]
         body = canonical(manifest)
         platform = f"{config.get('os')}/{config.get('architecture')}"
-        return self.push(body, media), len(body), media, platform
+        found = self.push(body, media)
+        self.sources[reference] = Descriptor(media, found, len(body))
+        return found, len(body), media, platform
 
 
 def append(
@@ -307,6 +352,10 @@ def append(
     epoch: int = 0,
     created_by: str = "piceli derive",
     labels: Mapping[str, str] | None = None,
+    source_client: Any = None,
+    mount: bool = True,
+    transfer: Callable[[str, int, str], None] | None = None,
+    push: bool = True,
 ) -> Derived:
     """Push ``source_repository@base_digest`` plus ``layer`` (in ``store``)
     to ``repository``; return the derived manifest or index.
@@ -314,6 +363,11 @@ def append(
     ``client`` speaks OCI Distribution
     (:class:`~piceli.artifacts.registry.StreamedOciRegistryClient`): both
     repositories are on its registry. The base is read by digest only.
+
+    0.131.0: ``source_client`` reads the base from another registry (then
+    pass ``mount=False``); ``transfer(digest, size, media type)`` copies one
+    base blob instead of a plain stream; ``push=False`` reads the base's
+    manifests and configs and returns the digests, sending nothing.
 
     :raises LayerError: ``derived-base-unavailable``, ``derived-base-invalid``,
         ``base-layer-unsupported``.
@@ -330,14 +384,30 @@ def append(
         created_by,
         _created(epoch),
         labels or {},
+        source_client,
+        transfer,
+        mount,
+        push,
     )
     client.authenticate(repository)
     document, media = work.manifest(base_digest)
     if media not in INDEX_TYPES and "manifests" not in document:
         found, size, kind, platform = work.image(base_digest)
-        return Derived(found, kind, size, {platform: found}, layer, work.blobs)
+        return Derived(
+            found,
+            kind,
+            size,
+            {platform: found},
+            layer,
+            work.blobs,
+            work.sources,
+            {},
+            work.transfers,
+            work.pushed,
+        )
     entries: list[dict[str, Any]] = []
     platforms: dict[str, str] = {}
+    omitted: dict[str, str] = {}
     for entry in document.get("manifests") or []:
         if not isinstance(entry, dict):
             continue
@@ -349,6 +419,10 @@ def append(
         ):
             # An attestation manifest (``unknown/unknown``) describes the
             # base, not the derived image: it is left out.
+            named = platform if isinstance(platform, dict) else {}
+            omitted[str(entry.get("digest"))] = (
+                f"{named.get('os')}/{named.get('architecture')}"
+            )
             continue
         found, size, kind, _ = work.image(validate_digest(str(entry.get("digest"))))
         entries.append({**entry, "mediaType": kind, "digest": found, "size": size})
@@ -359,6 +433,17 @@ def append(
     index = {key: value for key, value in document.items() if key != "subject"}
     index["manifests"] = entries
     body = canonical(index)
+    found = work.push(body, media)
+    work.sources[base_digest] = Descriptor(media, found, len(body))
     return Derived(
-        work.push(body, media), media, len(body), platforms, layer, work.blobs
+        found,
+        media,
+        len(body),
+        platforms,
+        layer,
+        work.blobs,
+        work.sources,
+        omitted,
+        work.transfers,
+        work.pushed,
     )

@@ -952,6 +952,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             reads=(
                 "source OCI registry (manifests, blobs, referrers)",
                 "credentials files or Docker configs",
+                "--append files",
             ),
             writes=(
                 "target OCI registry (blobs, manifests, index, referrers, tag)",
@@ -968,7 +969,11 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "another digest is refused unless --move-tag. Never prints a credential. "
             "0.83.0: --attempts retries a whole copy on transient reasons; --set FILE "
             "copies a list under one plan digest; --ledger NAME resumes at the first "
-            "copy not done; --in-cluster runs the copy as a Job next to the registry.",
+            "copy not done; --in-cluster runs the copy as a Job next to the registry. "
+            "0.131.0: --append PATH=FILE (repeatable) adds local files as one layer; "
+            "the target gets a new digest, the plan names each file's sha256, and a "
+            "file that changed since is refused. The base's SBOM and provenance are "
+            "attached to it, its signatures are not (they do not cover it).",
         ),
         "artifacts copy-job-run": _C(
             "What the in-cluster copy Job runs: copy the mounted set, record each result.",
