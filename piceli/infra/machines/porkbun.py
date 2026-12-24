@@ -16,8 +16,9 @@ with several servers renders one resource per server.
 
 Ownership: Porkbun records carry no labels (the OpenTofu provider cannot set
 a record's notes), so the ledger alone says Piceli created one. Porkbun
-refuses a second record with the same name, type and content, so Piceli
-never adopts a record it did not create. Each domain needs API access turned
+refuses a second record with the same name, type and content. Piceli takes
+over a record it did not create only when ``DnsRecord(adopt=)`` says so
+(below). Each domain needs API access turned
 on in Porkbun's console; a refusal for that is ``infra-dns-api-disabled``.
 
 Plan-time check: a plan that changes records at Porkbun asks Porkbun's API
@@ -37,10 +38,19 @@ or ALIAS at the same name, any record at a name where Piceli creates a
 CNAME, or a record of the same name and type (for TXT, which may hold
 several values, the same content: Porkbun refuses that). The plan fails
 with ``infra-dns-record-conflict`` and lists them (type, name, content):
-the owner removes or changes them at the registrar. A wildcard does not
+the owner removes or changes them at the registrar, or declares their
+adoption. A wildcard does not
 answer a name that has records of its own, so it is a warning in the
 plan's ``checks`` (``porkbun-record-conflicts``), as is a TXT record with
-other content beside one Piceli creates.
+other content beside one Piceli creates (CAA, which also holds several
+values, is treated the same way).
+
+Adoption (0.131.0): for a declared ``DnsRecord(adopt=)`` the plan would
+create, :meth:`Porkbun.find_adoptions` finds the existing record in the
+zone's list by name, type and content, and the plan imports it by its id
+(``DOMAIN:ID``) instead: OpenTofu then changes that one record and no other.
+A record the declaration names that is not there is
+``infra-dns-adopt-mismatch``.
 
 Importing this module is side-effect free.
 """
@@ -63,6 +73,7 @@ from piceli.infra.machines.model import (
     InfraError,
     PrimaryIp,
     Server,
+    canonical_content,
 )
 from piceli.infra.machines.provider import Pin, Provider, Resource
 
@@ -115,6 +126,8 @@ CHECK = "porkbun-api-access"
 CONFLICTS = "porkbun-record-conflicts"
 #: Record types that allow no other record at their name.
 _EXCLUSIVE = ("CNAME", "ALIAS")
+#: Record types that hold several independent values at one name.
+_SETS = ("TXT", "CAA")
 #: Porkbun's answer for a domain without API access (its code, or its message).
 _API_DISABLED = re.compile(
     r"API_ACCESS_DISABLED|opted in to API access|API access (?:is )?(?:disabled|not enabled)",
@@ -251,17 +264,19 @@ def record_conflicts(
                     why = f"a {'CNAME or ALIAS' if other != type_ else other} allows no other record at its name"
                 elif type_ in _EXCLUSIVE:
                     why = f"a {type_} allows no other record at its name"
-                elif other == type_ == "TXT":
-                    if record["content"] == create.get("content"):
+                elif other == type_ and type_ in _SETS:
+                    if canonical_content(type_, record["content"]) == canonical_content(
+                        type_, str(create.get("content"))
+                    ):
                         why = (
                             "Porkbun refuses a second record with the same name, "
                             "type and content"
                         )
                     else:
                         warnings.append(
-                            {"kind": "txt-beside", "record": _shown(record),
-                             "planned": wanted,
-                             "why": "TXT records with other content answer "
+                            {"kind": f"{type_.lower()}-beside",
+                             "record": _shown(record), "planned": wanted,
+                             "why": f"{type_} records with other content answer "
                              "beside Piceli's; no conflict"}
                         )  # fmt: skip
                 elif other == type_:
@@ -316,6 +331,7 @@ class Porkbun(Provider):
 
     name = "porkbun"
     supports_servers = False
+    supports_dns_adoption = True
     #: Porkbun's minimum (and default) TTL.
     default_ttl = 600
     min_ttl = 600
@@ -378,26 +394,30 @@ class Porkbun(Provider):
         creates: list[dict[str, Any]] = []
         owned_ids: set[str] = set()
         owned: set[tuple[str, str, str]] = set()
+        adopts = 0
         for item in document.get("resource_changes") or ():
             if not isinstance(item, dict) or item.get("type") != RECORD_TYPE:
                 continue
             change = item.get("change") or {}
             actions = tuple(change.get("actions") or ())
             before = change.get("before")
+            # Only Piceli writes import blocks: a record declared adopt=.
+            adopted = isinstance(change.get("importing"), dict)
+            adopts += adopted
             if isinstance(before, dict) and (
-                ledger is None or item.get("address") in ledger
+                adopted or ledger is None or item.get("address") in ledger
             ):
-                # In the state and the ledger: Piceli's record.
+                # In the state and the ledger, or adopted by this plan.
                 owned_ids.add(str(before.get("id") or ""))
                 owned.add(_key(before))
-            if not actions or actions in (("no-op",), ("read",)):
+            if not actions or (actions in (("no-op",), ("read",)) and not adopted):
                 continue
             for side in ("after", "before"):
                 domain = (change.get(side) or {}).get("domain")
                 if isinstance(domain, str) and domain:
                     domains.add(domain)
             after = change.get("after")
-            if "create" in actions and isinstance(after, dict):
+            if ("create" in actions or adopted) and isinstance(after, dict):
                 content = after.get("content")
                 creates.append(
                     {"domain": str(after.get("domain") or ""),
@@ -443,15 +463,94 @@ class Porkbun(Provider):
                 "infra-dns-record-conflict",
                 "records Piceli did not create sit where this plan creates "
                 f"records: {listed}. Piceli never touches them: remove or change "
-                "them at the registrar (Porkbun: Domain Management → DNS), then "
-                "plan again",
+                "them at the registrar (Porkbun: Domain Management → DNS), or take "
+                "over one of the same type with DnsRecord(adopt=), then plan again",
                 fields={"conflicts": conflicts, "warnings": warnings},
             )
         return [
             access,
-            {"check": CONFLICTS, "ran": True, "creates": len(creates),
-             "foreign": foreign, "conflicts": [], "warnings": warnings},
+            {"check": CONFLICTS, "ran": True, "creates": len(creates) - adopts,
+             **({"adopts": adopts} if adopts else {}), "foreign": foreign, "conflicts": [], "warnings": warnings},
         ]  # fmt: skip
+
+    # ------------------------------------------------------------ adoption
+    def find_adoptions(
+        self,
+        document: Mapping[str, Any],
+        wanted: Mapping[str, str | None],
+        credential: str | None,
+        *,
+        post: Any = None,
+    ) -> dict[str, dict[str, str]]:
+        creates: dict[str, Mapping[str, Any]] = {}
+        taken: set[str] = set()  # ids of the records the state holds
+        for item in document.get("resource_changes") or ():
+            if not isinstance(item, dict) or item.get("type") != RECORD_TYPE:
+                continue
+            change = item.get("change") or {}
+            before, after = change.get("before"), change.get("after")
+            if isinstance(before, dict):
+                taken.add(str(before.get("id") or ""))
+            elif item.get("address") in wanted and isinstance(after, dict):
+                creates[str(item["address"])] = after
+        if not creates:
+            return {}
+        zones = retrieve(
+            {str(v.get("domain") or "") for v in creates.values()},
+            credential,
+            post=post,
+        )
+        found: dict[str, dict[str, str]] = {}
+        for address, after in sorted(creates.items()):
+            domain = str(after.get("domain") or "")
+            name, type_, _ = _key(after)
+            content = after.get("content")
+            here = [
+                r for r in zones[domain]
+                if r["name"] == name and r["type"] == type_ and r["id"] not in taken
+            ]  # fmt: skip
+            current = wanted[address]
+            matches: list[dict[str, str]] = []
+            # The named content first, then the declared one: already right.
+            for text in (current, content):
+                if isinstance(text, str) and not matches:
+                    text = canonical_content(type_, text)
+                    matches = [
+                        r for r in here
+                        if canonical_content(type_, r["content"]) == text
+                    ]  # fmt: skip
+            if not matches and current is None:
+                continue  # adopt=True and nothing holds the value: created
+            if len(matches) != 1 or not matches[0]["id"].isdigit():
+                listed = "; ".join(r["content"] for r in here) or "none"
+                raise InfraError(
+                    "infra-dns-adopt-mismatch",
+                    f"the {type_} record to adopt at {name} is not there as declared: "
+                    f"{current if current is not None else content!s}. The {type_} "
+                    f"records Piceli did not create at that name: {listed}. Declare "
+                    "the current content in adopt=, or remove the entry",
+                    fields={"adopt": {"type": type_, "name": name,
+                                      "content": current or content},
+                            "records": [_shown(r) for r in here]},
+                )  # fmt: skip
+            record = matches[0]
+            taken.add(record["id"])
+            found[address] = {
+                "import_id": f"{domain}:{record['id']}",
+                "id": record["id"],
+                "zone": domain,
+                "name": str(after.get("subdomain") or "") or "@",
+                "type": type_,
+                "content": record["content"],
+            }
+        return found
+
+    def record_answer(self, resource: Resource) -> str | None:
+        return str(resource.body["content"])
+
+    def record_content(self, values: Mapping[str, Any]) -> str | None:
+        content = values.get("content")
+        return content if isinstance(content, str) else None
 
     # ------------------------------------------------------------ rendering
     def _no_servers(self) -> NoReturn:

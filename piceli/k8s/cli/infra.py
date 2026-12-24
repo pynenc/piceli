@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
@@ -172,9 +172,32 @@ def load_infra(ref: str) -> Infrastructure:
     return value
 
 
+def _say_adopt(item: Mapping[str, Any]) -> None:
+    current, new = item["current"], item["new"]
+    content = new["content"]
+    say(
+        f"  adopt existing {item['type']} {item['name']} in {item['zone']} "
+        f"(record {item['id']}, {item['address']})"
+    )
+    say(f"    current: {current['content']} (ttl {current['ttl']})")
+    say(
+        "    new:     "
+        + (
+            "unchanged"
+            if current == new
+            else f"{'known after apply' if content is None else content} "
+            f"(ttl {new['ttl']})"
+        )
+    )
+
+
 def _say_plan(result: InfraPlan) -> None:
     say(f"infrastructure {result.infra} {result.operation} plan (tofu {result.tofu}):")
+    adopted = {item["address"]: item for item in result.adopt}
     for change in result.changes:
+        if change.address in adopted:
+            _say_adopt(adopted[change.address])
+            continue
         say(f"  {change.action:8} {change.kind} {change.name} ({change.address})")
     if not result.changes:
         say("  nothing to change")

@@ -74,7 +74,11 @@ _PINNED_IMAGE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 IMAGE_FORMATS = ("qcow2", "raw", "vmdk", "vdi", "vhd", "vhdx", "iso")
 #: Placeholders a :class:`Hook` may use, filled from the server's outputs.
 HOOK_FIELDS = ("name", "id", "ipv4", "ipv6", "address")
-RECORD_TYPES = ("A", "AAAA", "CNAME", "TXT")
+RECORD_TYPES = ("A", "AAAA", "CNAME", "TXT", "CAA")
+#: A CAA record as zone files write it: flags, tag, value (0.131.0).
+_CAA = re.compile(r"\s*(\d{1,3})\s+([A-Za-z0-9]+)\s+(?:\"([^\"\\]*)\"|([^\s\"\\]+))\s*")
+CAA_TAGS = ("issue", "issuewild", "iodef")
+_CAA_PARAMETER = re.compile(r"[A-Za-z0-9][-A-Za-z0-9]*\s*=\s*[\x21-\x3a\x3c-\x7e]*")
 #: Labels on every resource Piceli renders (ownership; destroy checks them).
 MANAGED_BY = "piceli.io/managed-by"
 INFRA_LABEL = "piceli.io/infra"
@@ -895,6 +899,49 @@ class Server:
         }
 
 
+def _caa(text: str) -> str:
+    """``text`` as ``<flags> <tag> "<value>"`` (raises ``ValueError``, saying
+    what is wrong)."""
+    match = _CAA.fullmatch(text)
+    if match is None:
+        raise ValueError("is not '<flags> <tag> \"<value>\"'")
+    flags, tag = int(match[1]), match[2].lower()
+    value = (match[3] if match[3] is not None else match[4]).strip()
+    if flags not in (0, 128):
+        raise ValueError("has flags other than 0 or 128 (critical)")
+    if tag not in CAA_TAGS:
+        raise ValueError(f"has a tag other than {', '.join(CAA_TAGS)}")
+    if not value.isascii() or not value.isprintable():
+        raise ValueError("has a value that is not printable ASCII")
+    if tag == "iodef":
+        if not re.fullmatch(r"(?:mailto:[^\s@]+@[^\s@]+|https?://\S+)", value):
+            raise ValueError("needs a mailto: or http(s):// URL after iodef")
+    else:
+        issuer, *parameters = (part.strip() for part in value.split(";"))
+        if not value or (issuer and not _ZONE.fullmatch(issuer.lower())):
+            raise ValueError(
+                f"needs a certificate authority's domain after {tag} "
+                '(";": no authority may issue)'
+            )
+        if any(p and not _CAA_PARAMETER.fullmatch(p) for p in parameters):
+            raise ValueError("has a parameter that is not name=value")
+    return f'{flags} {tag} "{value}"'
+
+
+def canonical_content(type_: str, text: str) -> str:
+    """A record's content in the one spelling Piceli compares: an address or
+    a CAA record normalised, a CNAME in lower case without its final dot, a
+    TXT as it is. Content that does not parse stays as it is."""
+    try:
+        if type_ in ("A", "AAAA"):
+            return str(ipaddress.ip_address(text.strip()))
+        if type_ == "CAA":
+            return _caa(text)
+    except ValueError:
+        return text
+    return text.strip().rstrip(".").lower() if type_ == "CNAME" else text
+
+
 @dataclass(frozen=True)
 class DnsRecord:
     """One record set in a zone the owner already has at the provider.
@@ -910,16 +957,29 @@ class DnsRecord:
     OpenStack server): each address is a reference through the server's own
     provider, so the record follows a replaced server. ``ttl`` defaults to
     the provider's (300 s; Porkbun's 600 s).
+
+    A ``CAA`` value (0.131.0) is written as in a zone file, ``<flags> <tag>
+    "<value>"``: ``0 issue "letsencrypt.org"``; the tag is ``issue``,
+    ``issuewild`` or ``iodef``.
+
+    ``adopt`` (0.131.0) takes over records that already exist at the provider
+    and that Piceli did not create (Porkbun). ``True``: those of this name
+    and type that already hold a declared value. ``{current: declared}``:
+    also the record that now holds ``current``, which gets the declared value
+    (or, for ``servers``, the address of the server of that name). The plan
+    lists each one with its current and new value; nothing else at the name
+    is adopted, changed or removed.
     """
 
     zone: str
     name: str
-    type: Literal["A", "AAAA", "CNAME", "TXT"]
+    type: Literal["A", "AAAA", "CNAME", "TXT", "CAA"]
     value: str | Sequence[str] | None = None
     server: Server | None = None
     servers: Sequence[Server] = ()
     ttl: int | None = None
     provider: Provider | None = None
+    adopt: bool | Mapping[str, str] = False
 
     def __post_init__(self) -> None:
         from piceli.infra.machines.provider import Provider
@@ -979,6 +1039,17 @@ class DnsRecord:
                     raise _invalid(
                         f"DnsRecord {self.key}: {text!r} does not fit type {self.type}"
                     )
+        if isinstance(self.value, tuple) and self.type == "CAA":
+            found = set()
+            for text in self.value:
+                try:
+                    found.add(_caa(text))
+                except ValueError as error:
+                    raise _invalid(
+                        f"DnsRecord {self.key}: {text!r} {error}; write it like "
+                        '0 issue "letsencrypt.org"'
+                    ) from None
+            object.__setattr__(self, "value", tuple(sorted(found)))
         provider = self.provider
         if provider is None and servers:
             provider = servers[0].provider
@@ -1001,6 +1072,61 @@ class DnsRecord:
             )
         object.__setattr__(self, "ttl", ttl)
         object.__setattr__(self, "provider", provider)
+        self._check_adopt(provider)
+
+    def _check_adopt(self, provider: Provider) -> None:
+        """``adopt`` as ``False``, ``True`` or sorted ``(current, declared)`` pairs."""
+        adopt: Any = self.adopt
+        if isinstance(adopt, tuple):  # normalised already (dataclasses.replace)
+            adopt = dict(adopt)
+        if adopt is False:
+            return
+        what = f"DnsRecord {self.key}: adopt="
+        if not provider.supports_dns_adoption:
+            raise _invalid(f"{what} is not available at {provider.name}")
+        if adopt is True:
+            return
+        if not isinstance(adopt, Mapping) or not adopt:
+            raise _invalid(f"{what} is True or {{current content: declared value}}")
+        declared: set[str] = (
+            {item.name for item in self.servers}
+            if self.servers
+            else set(self.value or ())
+        )
+        pairs: dict[str, str] = {}
+        for current, target in adopt.items():
+            if not all(isinstance(t, str) and t for t in (current, target)):
+                raise _invalid(f"{what} maps text to text")
+            if not self.servers:
+                target = canonical_content(self.type, target)
+                target = next(
+                    (v for v in declared if canonical_content(self.type, v) == target),
+                    target,
+                )
+            if target not in declared:
+                raise _invalid(
+                    f"{what} gives a record to {target!r}, which is not one of its "
+                    + ("servers" if self.servers else "values")
+                )
+            current = canonical_content(self.type, current)
+            if not self.servers and current != target and current in declared:
+                raise _invalid(
+                    f"{what} changes the record that holds {current!r}, which is "
+                    "also declared"
+                )
+            pairs[current] = target
+        if len(pairs) != len(adopt) or len(set(pairs.values())) != len(pairs):
+            raise _invalid(f"{what} names a record or a declared value twice")
+        object.__setattr__(self, "adopt", tuple(sorted(pairs.items())))
+
+    @property
+    def adopts(self) -> dict[str, str]:
+        """Declared value (or server name) -> the content of the existing
+        record it takes over, for the pairs ``adopt`` names."""
+        pairs: Any = self.adopt
+        if not isinstance(pairs, tuple):
+            return {}
+        return {declared: current for current, declared in pairs}
 
     @property
     def key(self) -> str:
@@ -1022,6 +1148,11 @@ class DnsRecord:
             "ttl": self.ttl,
             "value": list(self.value) if isinstance(self.value, tuple) else None,
             "servers": [item.name for item in self.servers],
+            **(
+                {"adopt": dict(self.adopt) if isinstance(self.adopt, tuple) else True}
+                if self.adopt
+                else {}
+            ),
         }
 
 
