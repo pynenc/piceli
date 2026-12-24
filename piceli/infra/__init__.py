@@ -72,6 +72,8 @@ __all__ = [
     "PrimaryIp",
     "Promotion",
     "Provided",
+    "Publish",
+    "Release",
     "Rule",
     "S3Key",
     "Server",
@@ -490,6 +492,8 @@ _LAZY = {
     "NixRelease": "piceli.infra.nix_releases",
     "Promotion": "piceli.infra.promotion",
     "Step": "piceli.gitops.candidate_steps",  # 0.99.0
+    "Publish": "piceli.gitops.release_runs",  # 0.133.0
+    "Release": "piceli.gitops.release_runs",  # 0.133.0
     "Provided": "piceli.infra.machines.provided",  # 0.109.0
 }
 __getattr__, __dir__ = lazy_exports(__name__, _LAZY, globals())
@@ -498,6 +502,7 @@ if TYPE_CHECKING:
     from piceli.gitops.alarms import Alarms
     from piceli.gitops.candidate_steps import Step
     from piceli.gitops.candidates import Candidate, CandidateCopy
+    from piceli.gitops.release_runs import Publish, Release
     from piceli.infra.machines.provided import Provided
     from piceli.infra.multicluster import register_cluster
     from piceli.infra.nix_releases import NixRelease

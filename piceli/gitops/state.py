@@ -84,6 +84,9 @@ REQUEST_KINDS = (
     "build-platform",
     # 0.132.0: piceli gitops alarms test
     "alarm-test",
+    # 0.133.0: piceli gitops release start|resume; a build host read a
+    # host's report for a release run
+    "release-start", "release-resume", "nix-awaited",
 )  # fmt: skip
 #: Env states a status may carry.
 ENV_STATES = (
@@ -464,8 +467,54 @@ def nix_rehearsed_request(
     pointer's, ``waited_seconds`` how long it waited."""
     if outcome not in REHEARSAL_OUTCOMES:
         raise GitOpsError("gitops-request-invalid", "not a rehearsal outcome")
+    return _host_request(
+        "nix-rehearsed", build, host, outcome, reason, message, attempt,
+        published_at, waited_seconds,
+    )  # fmt: skip
+
+
+def nix_awaited_request(
+    build: str,
+    host: str,
+    outcome: str,
+    *,
+    reason: str | None = None,
+    message: str | None = None,
+    attempt: Mapping[str, Any] | None = None,
+    published_at: str | None = None,
+    waited_seconds: float | None = None,
+    store_path: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """0.133.0: the build host read a host's report for a release run (the
+    wanted ``nix-await`` build ``build``): the fields of
+    :func:`nix_rehearsed_request`, the outcome ``unsigned`` too (the host
+    waits for its second signature) and ``store_path``, what it runs."""
+    from piceli.gitops.release_runs import OUTCOMES
+
+    if outcome not in OUTCOMES:
+        raise GitOpsError("gitops-request-invalid", "not an outcome of a report")
+    return _host_request(
+        "nix-awaited", build, host, outcome, reason, message, attempt,
+        published_at, waited_seconds,
+        store_path=str(store_path)[:300] if store_path else None,
+    )  # fmt: skip
+
+
+def _host_request(
+    kind: str,
+    build: str,
+    host: str,
+    outcome: str,
+    reason: str | None,
+    message: str | None,
+    attempt: Mapping[str, Any] | None,
+    published_at: str | None,
+    waited_seconds: float | None,
+    **more: Any,
+) -> tuple[str, dict[str, Any]]:
+    """What a build host read of a host, as a request."""
     return request(
-        "nix-rehearsed",
+        kind,
         id=_build_id(build),
         host=str(host)[:64],
         outcome=outcome,
@@ -476,6 +525,7 @@ def nix_rehearsed_request(
         waited_seconds=None
         if waited_seconds is None
         else round(max(0.0, float(waited_seconds)), 1),
+        **more,
     )
 
 
@@ -869,6 +919,51 @@ def candidate_request(
         commit=text,
         **({"env": env} if env else {}),
         at=at,
+    )
+
+
+def release_run_request(
+    action: str,
+    name: str,
+    *,
+    commit: str | None = None,
+    approve: str | None = None,
+    by: str | None = None,
+    via: str = "cli",
+) -> tuple[str, dict[str, Any]]:
+    """Start (``start``) or go on with (``resume``) the run of the Release
+    ``name`` (``piceli gitops release``, 0.133.0). ``approve`` is the hash of
+    the run's plan: always for a start, for a resume only when what is left
+    changed. Each request is its own (``at``, ``nonce``), and its key names
+    the run it starts.
+
+    :raises GitOpsError: ``gitops-request-invalid``."""
+    import re
+    from datetime import UTC, datetime
+
+    if action not in ("start", "resume"):
+        raise GitOpsError("gitops-request-invalid", "a release run starts or resumes")
+    if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", str(name)):
+        raise GitOpsError("gitops-request-invalid", "NAME is a Release's name")
+    if action == "start" and not re.fullmatch(r"[0-9a-f]{40}", str(commit)):
+        raise GitOpsError("gitops-request-invalid", "a start names a full commit")
+    if (approve is not None or action == "start") and not re.fullmatch(
+        r"sha256:[0-9a-f]{64}", str(approve)
+    ):
+        raise GitOpsError(
+            "gitops-request-invalid", "the plan hash must be sha256:<64 hex>"
+        )
+    if via not in APPROVAL_VIA:
+        raise GitOpsError("gitops-request-invalid", "unknown approval origin")
+    return request(
+        f"release-{action}",
+        name=name,
+        **({"commit": commit} if action == "start" else {}),
+        **({"approve": approve} if approve else {}),
+        **({"by": str(by)[:120]} if by else {}),
+        via=via,
+        at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        nonce=os.urandom(4).hex(),
     )
 
 

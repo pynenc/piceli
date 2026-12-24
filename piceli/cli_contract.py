@@ -1790,6 +1790,72 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "piceli-gitops-requests; a candidate that is not ready is refused "
             "(gitops-request-invalid).",
         ),
+        "gitops release plan": _C(
+            "Show what a run of a Release would publish: the hosts in "
+            "order, each one's commit and prebuilt system, and one hash to "
+            "approve.",
+            reads=("kubeconfig or --state-dir", "the controller's status"),
+            cluster="reads",
+            contract="conforms",
+            exit_codes=(0, 2),
+            notes="0.133.0. Read-only. Uses the newest release candidate that is "
+            "ready, or --commit. --json prints piceli.gitops-release.v1 "
+            "with plan, hash and approve_command.",
+        ),
+        "gitops release start": _C(
+            "Start a run of a Release: the controller publishes its hosts "
+            "one after the other and waits for each host's own report. "
+            "Returns at once.",
+            reads=("kubeconfig or --state-dir", "the controller's status"),
+            writes=("--state-dir requests (local controller)",),
+            cluster="writes",
+            approval_required=True,
+            contract="conforms",
+            exit_codes=(0, 2, 3),
+            notes="0.133.0. --approve HASH is the owner's approval of every "
+            "publish of the run: use only the hash the owner approved. "
+            "Without it the plan and the command are printed (exit 3). "
+            "Writes a request to the ConfigMap piceli-gitops-requests; "
+            "prints the run's id and the wait command. The run needs no "
+            "caller after that.",
+        ),
+        "gitops release status": _C(
+            "Show the run of a Release: its phase, how long each phase "
+            "took, and what it waits for.",
+            reads=("kubeconfig or --state-dir", "the controller's status"),
+            cluster="reads",
+            contract="conforms",
+            exit_codes=(0, 2),
+            notes="0.133.0. Read-only. --json prints piceli.gitops-release.v1 "
+            "with run and requested.",
+        ),
+        "gitops release wait": _C(
+            "Follow the run of a Release to its end: done, failed, or "
+            "stopped until a person approves.",
+            reads=("kubeconfig or --state-dir", "the controller's status"),
+            cluster="reads",
+            contract="conforms",
+            exit_codes=(0, 1, 2, 3),
+            notes="0.133.0. Read-only; stopping it does not stop the run. Exit 0 "
+            "done, 1 failed, timed out or the controller silent for --stall "
+            "seconds, 2 rejected, 3 the run stopped and needs a decision. A "
+            "wait for a second signature prints the piceli host countersign "
+            "command and goes on.",
+        ),
+        "gitops release resume": _C(
+            "Go on with a run of a Release that failed or stopped, at that "
+            "phase; finished phases are not run again.",
+            reads=("kubeconfig or --state-dir", "the controller's status"),
+            writes=("--state-dir requests (local controller)",),
+            cluster="writes",
+            approval_required=True,
+            contract="conforms",
+            exit_codes=(0, 2, 3),
+            notes="0.133.0. Needs no approval when what is left is what was "
+            "approved; otherwise prints the new plan and hash (exit 3), and "
+            "--approve HASH is the owner's approval of it. Writes a request "
+            "to the ConfigMap piceli-gitops-requests.",
+        ),
         "gitops candidate list": _C(
             "List the release candidates the GitOps controller holds, newest "
             "first: candidate COMMIT: ready, or not ready with its reason.",

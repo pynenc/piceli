@@ -1150,6 +1150,12 @@ class CompositionController:
         self.nix = Releases(
             self.state, clock=self.clock, log=self.log, telemetry=self.telemetry
         )
+        # 0.133.0: the release runs it moves on (piceli gitops release).
+        from piceli.gitops.release_runs import ReleaseRuns
+
+        self.release_runs = ReleaseRuns(
+            self.state, self.nix, clock=self.clock, log=self.log
+        )
 
     # ------------------------------------------------------------ helpers
     @property
@@ -2314,6 +2320,11 @@ class CompositionController:
                         self.nix.published(body)
                 elif kind == "nix-rehearsed":  # 0.99.0: a candidate's rehearsal
                     self._candidate_answer(body, rehearsal=True)
+                elif kind == "nix-awaited":  # 0.133.0: a release run's host
+                    self._refuse_undeclared(body)
+                    self.release_runs.reported(body)
+                elif kind in ("release-start", "release-resume"):  # 0.133.0
+                    self.release_runs.request(key, body)
                 elif kind == "candidate-step-done":  # 0.99.0
                     self._refuse_undeclared(body)
                     self._candidate_step_done(body)
@@ -2404,6 +2415,12 @@ class CompositionController:
                 )
                 self.log(f"request {key}: {error} ({error.code})")
         if handled:
+            # 0.133.0: what they changed is on the volume before they go, so a
+            # crash here loses no approval and no answer of a build host.
+            save_state(self.state_dir, self.state)
+            kinds = {str(body.get("kind")) for body in pending.values()}
+            if kinds & {"release-start", "release-resume"}:
+                self._publish()  # a wait finds it queued or in the status
             try:
                 self.channel.remove_requests(handled)
             except GitOpsError as error:
@@ -4990,6 +5007,7 @@ class CompositionController:
             lock=self._flake_lock,
             sources=[(source.key, source.url) for source in self.composition.sources],
         )
+        self._release_poll()
         if not self.swept and not failed:  # only on a complete view of the sources
             self.swept = True
             try:
@@ -5038,6 +5056,23 @@ class CompositionController:
         self._candidate_poll()
         self._alarms()
         return self._publish()
+
+    def _release_poll(self) -> None:
+        """Move the release runs on (0.133.0); never fails a poll."""
+        from piceli.gitops.release_runs import GAP_SECONDS, RunView
+
+        try:
+            self.release_runs.poll(
+                RunView(
+                    releases=self.composition.releases,
+                    targets={item.name: item for item in self.composition.nix_releases},
+                    refs=self.refs,
+                    module=self.repo.settings.entry if self.repo is not None else None,
+                    gap=max(3 * float(self.config.poll_seconds), GAP_SECONDS),
+                )
+            )
+        except Exception as error:  # never fail a poll on it
+            self.log(f"release runs not evaluated ({type(error).__name__})")
 
     def _alarms(self) -> None:
         """Send this poll's alarms (0.28.0); never fails a poll."""
@@ -5827,6 +5862,8 @@ class CompositionController:
             # Added in 0.25.0, only when declared: each NixRelease's latest
             # tag, publish state, timings and manifest digest.
             **({"nix_releases": releases} if (releases := self.nix.status()) else {}),
+            # Added in 0.133.0, only when declared: each Release's run.
+            **({"release_runs": runs} if (runs := self.release_runs.status()) else {}),
             # Added in 0.83.0, once a commit passed: each release candidate
             # (``commit``, ``state``, ``since``, ``reason``, ``copies``).
             **({"candidates": found} if (found := self._candidate_status()) else {}),
@@ -6364,6 +6401,9 @@ class CompositionController:
         releases = self.nix.history()
         if releases:  # 0.25.0: each NixRelease's attempts, newest first
             document["nix_releases"] = releases
+        runs = self.release_runs.history()
+        if runs:  # 0.133.0: each Release's runs, newest first
+            document["release_runs"] = runs
         return history.bounded(document) if merged else document
 
     def _publish_history(self) -> None:

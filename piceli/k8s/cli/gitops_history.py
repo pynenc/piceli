@@ -5,8 +5,9 @@
   checks, stage and cycle times, and the run's and release's time windows;
 - ``piceli gitops show RUN [--logs] [--artifacts]``: one run (its ``id`` or
   ``run_id``, or a unique prefix), with the log tail the controller kept on
-  ``--logs``; ``--artifacts`` (0.83.0) prints what it built instead: commits,
-  and per component its digest, image reference, platform digests and the
+  ``--logs``; a release run (``piceli gitops release``) is listed and shown
+  the same way (0.133.0); ``--artifacts`` (0.83.0) prints what it built
+  instead: commits, and per component its digest, image reference, platform digests and the
   layer of each file mapping (``piceli.gitops-artifacts.v1``);
 - ``piceli gitops compare ENV [A] [B]``: two runs, by default the running
   release and the one before it: source commits, components whose image
@@ -79,6 +80,12 @@ def _say_run(run: Mapping[str, Any], *, detail: bool = False) -> None:
         f"{window.get('started_at') or '?'} .. {window.get('finished_at') or '?'} "
         f"({_seconds(window.get('seconds'))})"
     )
+    if run.get("kind") == "release-run":  # 0.133.0
+        from piceli.gitops.release_runs import describe
+
+        for line in describe(run)[1:]:
+            say(f"    {line}")
+        return
     if run.get("trigger"):
         say(f"    trigger {run['trigger']}")
     sources = run.get("sources") or {}
@@ -158,7 +165,8 @@ def _say_artifacts(body: Mapping[str, Any]) -> None:
 @app.command("history")
 def history(
     env: Annotated[
-        str | None, typer.Argument(help="One environment (default: all)")
+        str | None,
+        typer.Argument(help="One environment or Release (default: all)"),
     ] = None,
     limit: Annotated[
         int, typer.Option("--limit", min=1, help="Runs per environment (newest)")
@@ -178,6 +186,10 @@ def history(
         body = releases.history(document, env, limit)
     for item in body["environments"]:
         say(f"{item['name']}: {len(item['runs'])} run(s)")
+        for run in item["runs"]:
+            _say_run(run)
+    for item in body.get("releases") or ():  # 0.133.0
+        say(f"release {item['name']}: {len(item['runs'])} run(s)")
         for run in item["runs"]:
             _say_run(run)
     if body["truncated"]:

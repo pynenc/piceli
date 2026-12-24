@@ -72,11 +72,18 @@ def cluster(tmp_path: Path) -> Iterator[tuple[FakeAPI, Path]]:
 
 
 def start(
-    root: Path, runner: str, *args: str, readiness: float = 2, lease: int = 30
+    root: Path,
+    runner: str,
+    *args: str,
+    readiness: float = 2,
+    lease: int = 30,
+    scratch: Path | None = None,
 ) -> subprocess.Popen[str]:
     """A ``piceli deploy`` runner. The 30 s lease outlasts a starved process on
     a busy runner (a 5 s one expired there and the holder gave the lock up);
-    only the takeover test waits for a lease to expire, with its own."""
+    only the takeover test waits for a lease to expire, with its own.
+    ``scratch``: its own folder for temporary files, for a runner that is
+    killed: it may be writing one then, and cannot remove it."""
     env = {
         key: value
         for key, value in os.environ.items()
@@ -88,6 +95,9 @@ def start(
         LEASE=str(lease),
         PYTHONPATH=str(Path(__file__).resolve().parents[2]),
     )
+    if scratch is not None:
+        scratch.mkdir()
+        env["TMPDIR"] = str(scratch)
     return subprocess.Popen(
         [sys.executable, "-m", "piceli", "deploy", "app.py:pipeline", *args, "--json"],
         cwd=root,
@@ -159,7 +169,9 @@ def test_a_killed_holder_is_taken_over_after_its_lease_expires(cluster) -> None:
     api.ready = False
     # 45 s: the second runner must start (a busy runner takes many seconds)
     # while the killed holder's lease is still valid.
-    victim = start(root, "a", "--auto-approve", readiness=90, lease=45)
+    victim = start(
+        root, "a", "--auto-approve", readiness=90, lease=45, scratch=root / "scratch"
+    )
     wait_for(lambda: applying(api, victim))
     time.sleep(0.5)
     victim.kill()  # SIGKILL, no cleanup: the lease stays held

@@ -82,6 +82,8 @@ class Composition:
         (0.25.0, :class:`~piceli.infra.nix_releases.ReleaseTarget` of each
         :class:`~piceli.infra.NixRelease`); a composition of releases only
         needs no environment.
+    :param releases: The :class:`~piceli.gitops.release_runs.Release` s
+        (0.133.0): hosts published in order by one run of the controller.
     """
 
     name: str
@@ -90,6 +92,7 @@ class Composition:
     cluster: Cluster | None = None
     clusters: tuple[Cluster, ...] = ()
     nix_releases: tuple[Any, ...] = ()
+    releases: tuple[Any, ...] = ()
 
     def __post_init__(self) -> None:
         self._check_clusters()
@@ -149,6 +152,12 @@ class Composition:
             why = steps_declared(candidate, self)
             if why is not None:
                 raise _invalid(why)
+        if self.releases:  # 0.133.0: release runs
+            from piceli.gitops.release_runs import check_declared as runs_declared
+
+            why = runs_declared(self.releases, self)
+            if why is not None:
+                raise _invalid(why)
         alarms: Any = getattr(controller, "alarms", None)
         if alarms is not None:  # 0.132.0: an alarm that no target would get
             from piceli.gitops.alarms import unreached
@@ -160,7 +169,7 @@ class Composition:
                     if isinstance(item, BranchEnvironments)
                     else [item.name]
                 )
-            why = unreached(alarms, subjects)
+            why = unreached(alarms, subjects, releases=bool(self.releases))
             if why is not None:
                 raise _invalid(why)
         spaces = [item.namespace for item in named]
@@ -354,6 +363,12 @@ class Composition:
                 if self.nix_releases
                 else {}
             ),
+            # 0.133.0, the same.
+            **(
+                {"releases": [item.to_dict() for item in self.releases]}
+                if self.releases
+                else {}
+            ),
         }
 
     @classmethod
@@ -390,6 +405,7 @@ class Composition:
                 _env_from(item, sources, components, cluster, named)
                 for item in value.get("environments") or ()
             )
+            from piceli.gitops.release_runs import Release as RunRelease
             from piceli.infra.nix_releases import ReleaseTarget
 
             releases = tuple(
@@ -403,6 +419,9 @@ class Composition:
                 cluster=cluster,
                 clusters=tuple(named.values()),
                 nix_releases=releases,
+                releases=tuple(
+                    RunRelease.from_dict(item) for item in value.get("releases") or ()
+                ),
             )
         except (KeyError, TypeError, ValueError, EnvError) as error:
             if isinstance(error, CompositionError):
@@ -875,6 +894,7 @@ def load_composition(entry: str | Path, root: Path | None = None) -> Composition
 
 def composition_from(module: Any, *, default_name: str = "composition") -> Composition:
     """The :class:`Composition` of an imported module (or any namespace object)."""
+    from piceli.gitops.release_runs import Release as RunRelease
     from piceli.infra.nix_releases import NixRelease
 
     values = vars(module) if not isinstance(module, Mapping) else dict(module)
@@ -929,6 +949,7 @@ def composition_from(module: Any, *, default_name: str = "composition") -> Compo
         name = (
             re.sub(r"[^a-z0-9]+", "-", default_name.lower()).strip("-") or "composition"
         )
+    file = values.get("__file__")
     return Composition(
         name=name,
         environments=items,
@@ -936,6 +957,14 @@ def composition_from(module: Any, *, default_name: str = "composition") -> Compo
         cluster=home,
         clusters=tuple(clusters.values()),
         nix_releases=tuple(item.target() for item in releases),
+        releases=tuple(
+            item.resolved(releases, Path(file).name if file else None)
+            for item in {
+                id(value): value
+                for value in values.values()
+                if isinstance(value, RunRelease)
+            }.values()
+        ),
     )
 
 

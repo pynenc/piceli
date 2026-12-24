@@ -40,6 +40,8 @@ KEEP_SERVED = 50
 WAKE_KINDS = frozenset(
     {
         "preview",
+        "release-start",
+        "release-resume",
         "sync",
         "approve",
         "promote",

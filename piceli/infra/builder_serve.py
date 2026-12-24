@@ -98,6 +98,10 @@ publish, and only for a release this host's own composition declares in
 writes the rehearsal host's branch pointer to the prebuild, reads that
 host's status over SSH until it runs the commit with its checks passed,
 fails it or times out, and answers ``nix-rehearsed``.
+0.133.0: a ``nix-await`` build (:meth:`BuilderServe.await_host`) only reads the
+status of a host that a ``Release(...)`` of this host's own composition
+publishes (:attr:`BuilderServe.run_hosts`), for a couple of minutes at a time,
+and answers ``nix-awaited``.
 
 0.103.0: a docker host held with ``piceli dev hold`` (its hold marker,
 :mod:`piceli.dev.hosts`) claims nothing new while held: no image build,
@@ -164,8 +168,9 @@ TAIL_CHARS_LINES = 120
 #: from one build to the next.
 SOURCES = "/cache/builder-src"
 #: 0.99.0: the wanted builds a ``--publish`` host serves: a NixRelease's
-#: publish and a candidate's rehearsal.
-NIX_KINDS = ("nix-publish", "nix-rehearse")
+#: publish and a candidate's rehearsal; 0.133.0: a release run's read of a
+#: host's report.
+NIX_KINDS = ("nix-publish", "nix-rehearse", "nix-await")
 #: 0.99.0: seconds between two status reads of a rehearsal host (as
 #: ``piceli host wait --interval``), and the wait when the plan names none.
 REHEARSE_POLL_SECONDS = 10.0
@@ -992,6 +997,11 @@ class BuilderServe:
     #: infrastructure).
     host_status: Callable[[Any], Mapping[str, Any]] | None = None
     rehearse_poll: float = REHEARSE_POLL_SECONDS
+    #: 0.133.0: the hosts the ``Release(...)`` s of this host's own
+    #: composition publish, ``{release: NixHost}``
+    #: (:func:`piceli.gitops.release_runs.report_hosts`); a ``nix-await`` of
+    #: any other is refused.
+    run_hosts: Mapping[str, Any] = field(default_factory=dict)
     #: 0.100.0: where the symbol files of a build are kept by GNU build id
     #: (:class:`piceli.artifacts.symbol_store.SymbolStore`); ``None``: kept
     #: nowhere (``--symbols-port`` not given).
@@ -1217,7 +1227,7 @@ class BuilderServe:
                     continue
                 # 0.99.0: a rehearsal only of a release this host's own
                 # composition declares as one.
-                why = self._undeclared_rehearsal(entry)
+                why = self._undeclared_rehearsal(entry) or self._undeclared_await(entry)
                 if why is not None:
                     self._skip(str(entry.get("id")), why)
                     continue
@@ -1311,6 +1321,28 @@ class BuilderServe:
                 "not claimed"
             )
         return False
+
+    def _undeclared_await(self, entry: Mapping[str, Any]) -> str | None:
+        """0.133.0: why this host refuses the ``nix-await`` ``entry``, or
+        ``None`` (also for any other kind): it logs in only to a host that a
+        ``Release(...)`` of its own composition publishes."""
+        if entry.get("kind") != "nix-await":
+            return None
+        release = str(entry.get("release") or "")
+        host = self.run_hosts.get(release)
+        plan = entry.get("plan") or {}
+        wait = plan.get("await")
+        if (
+            host is None
+            or not isinstance(wait, Mapping)
+            or wait.get("host") != host.name
+            or plan.get("name") != str(host.build)
+        ):
+            return (
+                f"this host's composition declares no Release(...) that publishes "
+                f"{release} as the controller asks; it reads no host for it"
+            )
+        return None
 
     def _undeclared_rehearsal(self, entry: Mapping[str, Any]) -> str | None:
         """0.99.0: why this host refuses the ``nix-rehearse`` ``entry``, or
@@ -1588,6 +1620,8 @@ class BuilderServe:
             return self.release(entry)
         if entry.get("kind") == "nix-rehearse":  # 0.99.0
             return self.rehearse(entry)
+        if entry.get("kind") == "nix-await":  # 0.133.0
+            return self.await_host(entry)
         if entry.get("kind") == "candidate-step":  # 0.99.0
             return self.candidate_step(entry)
         build = str(entry["id"])
@@ -1872,6 +1906,58 @@ class BuilderServe:
         )
         return build
 
+    def await_host(self, entry: Mapping[str, Any]) -> str:
+        """0.133.0: read the report of a host a release run published, until
+        it runs the release's system with its checks passed, failed it, waits
+        for its second signature, or the plan's (short) timeout: the
+        controller asks again. Nothing is built, signed or written. Answers
+        ``nix-awaited``."""
+        from piceli.gitops.state import nix_awaited_request
+
+        build = str(entry["id"])
+        plan = entry.get("plan") or {}
+        self.say(f"builder: reading the report of {entry.get('release')} ({build})")
+        tail: deque[str] = deque(maxlen=TAIL_CHARS_LINES)
+
+        def line(text: str) -> None:
+            tail.append(text)
+            self.say(text)
+            self._report()
+
+        self._progress = self._reporter(build, tail)
+        with self._progress.alive():
+            try:
+                why = self._undeclared_await(entry)
+                if why is not None:
+                    raise BuildFailed(why)
+                self._stage("wait")
+                wait = plan["await"]
+                found = self._await_rehearsal(
+                    self.run_hosts[str(entry.get("release"))],
+                    str(plan["commit"]), str(wait["published_at"]),
+                    min(float(wait["timeout"]), REHEARSE_TIMEOUT_SECONDS), line,
+                    store_path=str(wait["store_path"]),
+                )  # fmt: skip
+            except builds.Cancelled:
+                self.answered.add(build)
+                self.say(f"builder: {build} was cancelled; stopped")
+                return build
+            except Exception as error:  # every refusal answers, with its tail
+                self._publish_failed(build, error, tail)
+                return build
+        self.channel.add_request(
+            *nix_awaited_request(
+                build, self.host, found["outcome"], reason=found.get("reason"),
+                message=found.get("message"), attempt=found.get("attempt"),
+                published_at=str(wait["published_at"]),
+                waited_seconds=found.get("waited_seconds"),
+                store_path=found.get("store_path"),
+            )
+        )  # fmt: skip
+        self.answered.add(build)
+        self.say(f"builder: {build} report read: {found['outcome']}")
+        return build
+
     def candidate_step(self, entry: Mapping[str, Any]) -> str:
         """0.99.0: run a candidate's step as this host's own composition
         declares it (:func:`piceli.infra.candidate_step_runner.run_step`):
@@ -1938,14 +2024,18 @@ class BuilderServe:
         published_at: str,
         timeout: float,
         say: Callable[[str], None],
+        *,
+        store_path: str | None = None,
     ) -> dict[str, Any]:
         """0.99.0: wait for ``host`` to deploy ``commit`` (the publication at
         ``published_at`` or later), as ``piceli host wait`` judges it
         (:func:`piceli.hosts.remote.outcome`). ``{outcome, reason, message,
-        attempt, waited_seconds}``.
+        attempt, waited_seconds}``. ``store_path`` (0.133.0, a release run):
+        only that very system counts as deployed, and a host that waits for
+        its second signature ends the wait (``unsigned``).
 
         :raises Cancelled: the controller no longer wants the rehearsal."""
-        from piceli.hosts.remote import matches, outcome
+        from piceli.hosts.remote import matches, outcome, unsigned
 
         read = self.host_status or host_status_reader(())
         started = self.clock()
@@ -1969,10 +2059,20 @@ class BuilderServe:
             attempt = attempt if matches(attempt, commit) else None
             waited = round(self.clock() - started, 1)
             self._report()
+            runs = (status.get("current") or {}).get("store_path")
+            if store_path is not None and state != "failed":
+                if unsigned(status, commit):
+                    return {"outcome": "unsigned",
+                            "reason": "host-second-signature-missing",
+                            "message": f"{host.name} waits for its second signature",
+                            "attempt": None, "waited_seconds": waited}  # fmt: skip
+                if state == "deployed" and runs != store_path:
+                    state = "waiting"  # the commit, built or published before
             if state == "deployed":
                 say(f"  {host.name} runs {commit[:12]} with its checks passed")
                 return {"outcome": "passed", "reason": None, "message": None,
-                        "attempt": attempt, "waited_seconds": waited}  # fmt: skip
+                        "attempt": attempt, "waited_seconds": waited,
+                        "store_path": runs}  # fmt: skip
             if state == "failed":
                 say(f"  {host.name} did not deploy {commit[:12]}: {reason}")
                 return {"outcome": "failed", "reason": reason,

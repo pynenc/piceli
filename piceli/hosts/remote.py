@@ -36,6 +36,7 @@ __all__ = [
     "rewrap",
     "ssh_argv",
     "ssh_message",
+    "unsigned",
     "write_age_key",
 ]
 
@@ -380,6 +381,17 @@ def matches(entry: Mapping[str, Any] | None, rev: str) -> bool:
     if _HEX.fullmatch(rev) and commit.startswith(rev):
         return True
     return entry.get("tag") == rev
+
+
+def unsigned(status: Mapping[str, Any], rev: str) -> bool:
+    """Whether the host's last poll refused ``rev`` only because its second
+    signature is missing (``piceli host countersign``, 0.131.0)."""
+    poll = status.get("poll")
+    return (
+        isinstance(poll, Mapping)
+        and poll.get("reason") == "host-second-signature-missing"
+        and matches(poll, rev)
+    )
 
 
 def _published(entry: Any) -> str:

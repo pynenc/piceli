@@ -747,6 +747,26 @@ CASES: dict[str, tuple[Argv, str]] = {
         lambda p: ["gitops", "candidate", "list"],
         "gitops-target-required",
     ),
+    "gitops release plan": (
+        lambda p: ["gitops", "release", "plan", "shop"],
+        "gitops-target-required",
+    ),
+    "gitops release start": (
+        lambda p: ["gitops", "release", "start", "shop"],
+        "gitops-target-required",
+    ),
+    "gitops release status": (
+        lambda p: ["gitops", "release", "status", "shop"],
+        "gitops-target-required",
+    ),
+    "gitops release wait": (
+        lambda p: ["gitops", "release", "wait", "shop"],
+        "gitops-target-required",
+    ),
+    "gitops release resume": (
+        lambda p: ["gitops", "release", "resume", "shop"],
+        "gitops-target-required",
+    ),
     "gitops hosts": (lambda p: ["gitops", "hosts"], "gitops-target-required"),
     "gitops alarms": (lambda p: ["gitops", "alarms"], "gitops-target-required"),
     "gitops alarms test": (

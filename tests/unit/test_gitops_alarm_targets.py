@@ -16,6 +16,7 @@ from piceli.gitops.alarms import (
     CONTROLLER,
     ENVIRONMENT,
     EVENTS,
+    RUN_EVENTS,
     Alarm,
     Alarms,
     AlarmSender,
@@ -161,6 +162,15 @@ def test_an_alarm_that_would_reach_nobody_is_named() -> None:
     ):
         why = unreached(Alarms(targets=targets), envs)
         assert why is not None and words in why, why
+
+
+def test_events_of_release_runs_need_a_target_only_with_a_release() -> None:
+    """A list of every event written before 0.133.0 stays valid."""
+    known = [event for event in EVENTS if event not in RUN_EVENTS]
+    alarms = Alarms(targets=[Notify.webhook(OPS, events=known)])
+    assert unreached(alarms, ["production"]) is None
+    why = unreached(alarms, ["production"], releases=True)
+    assert why is not None and "release-failed" in why and "release-waiting" in why
 
 
 def test_the_composition_is_checked_where_its_environments_are_known(

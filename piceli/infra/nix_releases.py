@@ -91,7 +91,8 @@ CLAIM_SCHEMA = "piceli.nix-publish-claim.v1"
 KIND = "nix-publish"
 #: 0.99.0: the kinds of wanted build a NixRelease's build host takes (a
 #: publish, a candidate's rehearsal): never an image build.
-NIX_KINDS = ("nix-publish", "nix-rehearse")
+#: 0.133.0: and a release run's read of a host's own report.
+NIX_KINDS = ("nix-publish", "nix-rehearse", "nix-await")
 #: Where the controller's state keeps the releases and their events.
 STATE_KEY = "nix_releases"
 HISTORY_KEY = "nix_release_history"
@@ -961,24 +962,42 @@ class Releases:
         """Plan ``latest`` (``(tag, commit)``). ``traceparent`` (0.52.0): the
         trace the publish joins, else a new one; beside the plan, never in
         it or its digest (the owner approves the digest)."""
-        from piceli.dev.nix import new_traceparent
-        from piceli.dev.nix_verify import traceparent_ids
+        from piceli.infra.promotion import PromotionError
 
+        try:
+            plan = self.plan(target, latest, branch=branch, before=record)
+        except PromotionError as error:
+            self._refuse(target, record, latest, trigger, error)
+            return
+        self._planned(
+            target, record, plan, trigger,
+            kind=kind, by=by, traceparent=traceparent,
+        )  # fmt: skip
+
+    def plan(
+        self,
+        target: ReleaseTarget,
+        latest: tuple[str | None, str],
+        *,
+        branch: str | None = None,
+        before: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """The publish plan of ``latest`` (``(tag, commit)``) as the
+        controller makes it now: the gate checked, the private inputs, the
+        candidate's prebuild. It changes nothing. ``before``: the record of
+        a live plan, whose ``pinned`` stays (:func:`_kept_pin`).
+
+        :raises PromotionError: the gate refused the commit."""
         tag, commit = latest
         pinned = None
         if target.gate is not None:
             from piceli.infra.promotion import PromotionError
 
-            try:
-                if self._gate is None:
-                    raise PromotionError(
-                        "promotion-history-unreachable", "no history to check"
-                    )
-                pinned = _kept_pin(record, self._gate(target, commit))
-            except PromotionError as error:
-                self._refuse(target, record, latest, trigger, error)
-                return
-        self._drop_wanted(record)
+            if self._gate is None:
+                raise PromotionError(
+                    "promotion-history-unreachable", "no history to check"
+                )
+            pinned = _kept_pin(before or {}, self._gate(target, commit))
         inputs = self._inputs(target, commit)
         hosts = None
         if target.credentials == "controller":
@@ -992,12 +1011,71 @@ class Releases:
         found = prebuilt_for(self.state, target, plan)
         if found is not None:  # 0.99.0: a candidate prebuilt it: a pointer move
             plan["prebuilt"] = found
+        return plan
+
+    def publish_approved(
+        self,
+        target: ReleaseTarget,
+        latest: tuple[str | None, str],
+        approved: Mapping[str, Any],
+        *,
+        approval: Mapping[str, Any],
+        by: Any = None,
+    ) -> dict[str, Any] | None:
+        """0.133.0: publish ``latest`` for a release run
+        (:mod:`piceli.gitops.release_runs`), whose owner approved exactly the
+        plan ``approved``. The plan is made again now, and asked for only
+        when its digest is the approved plan's; otherwise nothing changes
+        and the plan found is returned (``None``: asked for).
+
+        :raises PromotionError: the gate refused the commit now."""
+        plan = self.plan(
+            target,
+            latest,
+            branch=approved.get("branch"),
+            # The approved pin stays when it is still the same commit of the
+            # same environment: a newer run that verified it changes nothing.
+            before={"state": "pending", "pinned": approved.get("pinned")},
+        )
+        if digest(plan) != digest(approved):
+            return plan
+        record = self.records()[target.name]
+        since = record.get("approval_required_since")
+        self._planned(
+            target, record, plan, f"release {approval.get('release')}",
+            kind="release", by=by,
+        )  # fmt: skip
+        record.pop("approve_command", None)
+        record.pop("approval_required_since", None)
+        record["approved_digest"] = digest(approved)
+        record["approval"] = {**approval, "at": _iso(self.clock()),
+                              "requested_at": since}  # fmt: skip
+        self._advance(target, record)
+        return None
+
+    def _planned(
+        self,
+        target: ReleaseTarget,
+        record: dict[str, Any],
+        plan: dict[str, Any],
+        trigger: str,
+        *,
+        kind: str | None = None,
+        by: Any = None,
+        traceparent: Any = None,
+    ) -> None:
+        """``plan`` becomes the release's plan (``pending``)."""
+        from piceli.dev.nix import new_traceparent
+        from piceli.dev.nix_verify import traceparent_ids
+
+        self._drop_wanted(record)
+        tag, commit, branch = plan["tag"], plan["commit"], plan.get("branch")
         approved = record.get("approved_digest")
         for key in ("failure", "claimed", "published_now", "approval", "stages",
                     "refusal"):  # fmt: skip
             record.pop(key, None)
         record.update(
-            pinned=pinned,
+            pinned=plan.get("pinned"),
             state="pending",
             tag=tag,
             commit=commit,
