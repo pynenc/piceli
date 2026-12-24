@@ -815,6 +815,11 @@ class ReleaseRuns:
         """The phase, and with it the run, ``failed`` or ``stopped``."""
         name = run["release"]
         self._drop_report(run)
+        record = self.nix.records().get(phase["release"]) or {}
+        if (record.get("approval") or {}).get("run") == run["id"]:
+            # The run's approval ends with it: ``piceli gitops sync`` of the
+            # same plan asks a person. A resume compares the plan again.
+            record.pop("approved_digest", None)
         phase.update(state=state, reason=reason, detail=detail[:TEXT_CHARS])
         _finished(phase, self.clock())
         self._set(

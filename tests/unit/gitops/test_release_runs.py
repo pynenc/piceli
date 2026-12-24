@@ -618,6 +618,36 @@ def test_a_host_that_rolled_back_is_published_again_on_resume() -> None:
     rig.finish()
 
 
+@pytest.mark.parametrize("how", ["publish", "host", "limit"])
+@pytest.mark.parametrize("name", [None, "worker-1"])
+def test_the_approval_of_a_run_ends_with_the_run(how: str, name: str | None) -> None:
+    """A later ``gitops sync`` of the same plan asks a person again."""
+    rig = Rig(shop(time_limit="1m"))
+    rig.send()
+    if how == "publish":
+        entry = rig.wanted(KIND)
+        assert entry is not None
+        claim(rig.state, {"id": entry["id"], "host": "builder-1"}, rig.now)
+        failed(rig.state, {"id": entry["id"], "host": "builder-1",
+                           "reason": "nix-prebuilt-missing", "log_tail": "x"}, rig.now)  # fmt: skip
+    elif how == "host":
+        rig.publish()
+        rig.poll()
+        rig.report("failed", reason="host-rolled-back")
+    rig.poll(10 if how != "limit" else 120)
+    assert rig.run["state"] == "failed"
+    asked = len(rig.asked)
+    rig.nix.sync(name)
+    rig.poll()
+    assert rig.wanted(KIND) is None and len(rig.asked) == asked
+    if how != "host" or name:  # a sync without a name retries failed ones only
+        found = rig.nix.records()["worker-1"]["state"]
+        assert found == ("cancelled" if how == "limit" and not name
+                         else "approval-required")  # fmt: skip
+    rig.send("resume")  # the run's own approval still covers its resume
+    assert rig.phases[0] == "publishing"
+
+
 def test_resume_needs_the_new_hash_when_what_is_left_changed() -> None:
     rig = Rig()
     rig.send()
