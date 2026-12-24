@@ -13,7 +13,8 @@ Convention (see ``docs/agents.md``):
   :data:`piceli.errors.ERRORS` (``piceli explain <code>``).
 - Exit codes: ``0`` success, ``1`` the operation ran but did not succeed (not
   ready, drift, build failed), ``2`` rejected before any change, ``3`` approval
-  required (nothing was executed); ``75`` (``builder serve`` only) the
+  required (nothing was executed); ``4`` (``promote --from --wait`` only) the
+  promotion was made and its publish waits for an approval; ``75`` (``builder serve`` only) the
   controller runs another Piceli version.
 
 :data:`COMMANDS` records, for every command, what it touches and whether it
@@ -40,6 +41,9 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REJECTED = 2
 EXIT_APPROVAL = 3
+#: 0.131.0: ``promote --from --wait`` only. Not 3: there the promotion's own
+#: plan waits and nothing was executed.
+EXIT_WAIT_APPROVAL = 4
 #: 0.33.0: ``builder serve`` only (``EX_TEMPFAIL``).
 EXIT_VERSION_MISMATCH = 75
 
@@ -49,6 +53,8 @@ EXIT_CODES: Mapping[int, str] = MappingProxyType(
         EXIT_FAILED: "the operation ran but did not succeed (not ready, drift, build failed)",
         EXIT_REJECTED: "rejected before any change (stdout: the rejection object)",
         EXIT_APPROVAL: "approval required; nothing was executed",
+        EXIT_WAIT_APPROVAL: "promote --wait: the promotion was made, its publish "
+        "waits for an approval (run the approve_command)",
         EXIT_VERSION_MISMATCH: "builder serve: the controller runs another Piceli "
         "version; install it and start again (nothing was claimed)",
     }
@@ -2614,7 +2620,10 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "nothing changes. Refuses a plan that would change or delete a resource "
             "Piceli did not create (infra-foreign-resource). A plan that changes "
             "Porkbun records checks API access for each domain (infra-dns-api-disabled; "
-            "infra-dns-check-failed when it cannot) and records it in checks. Tokens and "
+            "infra-dns-check-failed when it cannot) and records it in checks. 0.131.0: "
+            "an existing DNS record is taken over only when declared "
+            "(DnsRecord(adopt=)); adopt lists each with its current and new value "
+            "(infra-dns-adopt-mismatch when it is not there as declared). Tokens and "
             "the state passphrase reach tofu through its environment only; its output "
             "is redacted. 0.25.3: a Bucket(keys=[S3Key(...)]) at a provider that "
             "cannot create S3 keys (the Infomaniak preset) is refused before "
@@ -3174,7 +3183,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "build, reports nothing new for --stall seconds (default 600; 0: "
             "off). Retries of the controller are waited through. Exit 0 "
             "deployed, 1 failed, superseded, stopped, stalled or timed out, "
-            "3 approval-required (the plan hash is in the output). COMMIT is "
+            "3 approval-required, at once (the plan hash and, 0.131.0, the "
+            "approve_command to run are in the output). COMMIT is "
             "a commit of any source of the environment.",
         ),
         "gitops approve": _C(
@@ -3245,7 +3255,7 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             cluster="writes",
             approval_required=True,
             contract="conforms",
-            exit_codes=(0, 1, 2, 3),
+            exit_codes=(0, 1, 2, 3, 4),
             notes="Writes a request; the controller accepts only a commit it "
             "saw on that branch (gitops-promote-unknown otherwise), a named "
             "environment only when it follows Promote() "
@@ -3279,7 +3289,12 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "(a failed publish of the tag in the controller's status, or the "
             "host's failed or rolled-back attempt over SSH; exit 1) or the "
             "timeout (gitops-wait-timeout, exit 2); progress lines on stderr, "
-            "the result under wait in the JSON.",
+            "the result under wait in the JSON. 0.131.0: when the publish "
+            "waits for an approval nobody sent yet, the wait ends at once "
+            "(gitops-wait-approval-required, exit 4) with the command to run "
+            "in wait.approve_command; run it, then the same promote command "
+            "again to follow the release. --keep-waiting waits through it, for "
+            "an approval given elsewhere.",
         ),
         "doctor": _C(
             "Check free disk and memory against the next build's needs, and "

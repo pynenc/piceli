@@ -92,7 +92,7 @@ declaration fails at import, never halfway through a plan.
 | `Server(name, provider=, type=, image=, location=, ipv4=, ipv6=, firewall=, ssh_keys=, install=, ssh=, cluster=, labels=, user_data=, on_image_change="rebuild")` | One machine. `ipv4`/`ipv6`: `True` (an address that goes with the server), `False`, or a `PrimaryIp`. `location` defaults to the provider's. `image` is an image name, or an `Image` where the provider uploads them. Without `cluster=` it is a plain host (`register` does not apply). `on_image_change` (0.26.2): what a new image does, `"rebuild"` in place or `"replace"` ({ref}`below <server-image-change>`). |
 | `PrimaryIp(name, kind="ipv4", protect=False)` | A fixed address, created in the server's location and assigned to it; it stays when the server is replaced. `protect=True` turns on delete protection (destroy then fails until it is off). |
 | `Firewall(name, rules=[...])`, `Rule.tcp(port, sources=, name=)`, `Rule.udp(...)`, `Rule.icmp(...)` | Inbound rules; a port or a range `(low, high)`; sources default to every address. Everything else is dropped. Outbound is not filtered. |
-| `DnsRecord(zone, name, type, value=… \| server=… \| servers=[…], ttl=, provider=)` | One record set (`A`, `AAAA`, `CNAME`, `TXT`; `@` is the apex) in a zone you already have at the provider (default: the first server's). Several servers give one record set with every address; the servers may be at another provider than the record. `ttl` defaults to the provider's (300 s; Porkbun 600 s). Piceli never creates or deletes the zone. |
+| `DnsRecord(zone, name, type, value=… \| server=… \| servers=[…], ttl=, provider=, adopt=)` | One record set (`A`, `AAAA`, `CNAME`, `TXT`, `CAA`; `@` is the apex) in a zone you already have at the provider (default: the first server's). Several servers give one record set with every address; the servers may be at another provider than the record. `ttl` defaults to the provider's (300 s; Porkbun 600 s). `adopt=` takes over existing records ({ref}`dns-adopt`). Piceli never creates or deletes the zone. |
 | `Hook(argv, timeout=3600)` | The command that installs the OS. Placeholders `{name}`, `{id}`, `{ipv4}`, `{ipv6}`, `{address}`. |
 | `Ssh(user="root", address=None, port=22, kubeconfig_path="/etc/rancher/k3s/k3s.yaml")` | How Piceli reaches the server to read its k3s kubeconfig. |
 | `Image(name, file= \| url=, sha256=, format="qcow2", min_disk_gb=, properties=)` | A disk image to upload (OpenStack). `sha256` is required and checked before the upload (`infra-image-checksum`). `Image.from_build(name, sidecar, upload="host")` reads `piceli dev nix build --image`'s sidecar and (0.25.3) uploads from the build host that built it; `ImageHost` is that host. |
@@ -489,12 +489,13 @@ infra = Infrastructure(
   defaults), `NS`, records added by hand. For each record the plan
   creates, one of them is a conflict when it is a `CNAME` or `ALIAS` at the
   same name, any record at a name where Piceli creates a `CNAME`, or a
-  record of the same name and type (for `TXT`, which holds several values,
-  the same content: Porkbun refuses that). A record in the ledger is
+  record of the same name and type (for `TXT` and `CAA`, which hold several
+  values, the same content: Porkbun refuses that). A record in the ledger is
   Piceli's, so replacing its own record is no conflict. A conflict fails
   the plan with `infra-dns-record-conflict`; its `conflicts` lists each one
   and stderr says the fix: remove or change those records at the registrar
-  (Domain Management → DNS), then plan again.
+  (Domain Management → DNS), or take over one of the same type
+  ({ref}`dns-adopt`), then plan again.
 
   ```json
   {"state": "rejected", "reason": "infra-dns-record-conflict",
@@ -522,12 +523,74 @@ infra = Infrastructure(
   ```
 - **Ownership.** Porkbun records carry no labels (the OpenTofu provider
   cannot set their notes), so the ledger alone marks what Piceli created; a
-  destroy or update of any other record is `infra-foreign-resource`. Porkbun
-  refuses a second record with the same name, type and content, so Piceli
-  never takes over one it did not create.
+  destroy or update of any other record is `infra-foreign-resource`. Piceli
+  takes over a record it did not create only when you declare it
+  ({ref}`dns-adopt`).
 - **TTL and values.** At least 600 s (Porkbun's minimum and default). `TXT`
   values are given without quotes. DNS at the registrar is free: no estimate
   lines.
+- **CAA** (0.131.0) says which certificate authorities may issue for the
+  domain. A value is written as in a zone file, `<flags> <tag> "<value>"`:
+  flags `0` (or `128`, critical), the tag `issue`, `issuewild` or `iodef`.
+  Several values at one name are one set, so list every authority you use:
+
+  ```python
+  DnsRecord(
+      "example.com",
+      "@",
+      "CAA",
+      value=['0 issue "letsencrypt.org"', '0 iodef "mailto:security@example.com"'],
+      provider=dns,
+  )
+  ```
+
+(dns-adopt)=
+### Take over existing DNS records: `adopt=` (0.131.0)
+
+A domain in use already has records: a mail service's verification, an SPF
+policy (who may send mail for the domain). Piceli refuses to touch them
+until you say which ones it may take over. This keeps the verification as
+it is and makes the SPF policy stricter:
+
+```python
+DnsRecord(
+    "example.com",
+    "@",
+    "TXT",
+    value=["mail-verification=abc123", "v=spf1 -all"],
+    provider=dns,
+    # the record's content today -> the declared value it gets
+    adopt={"v=spf1 include:_spf.example.net ~all": "v=spf1 -all"},
+)
+```
+
+- `adopt=True` takes over the records of that name and type that already
+  hold a declared value. `adopt={current: declared}` does that too, and
+  also takes over each record you name by its current content. With
+  `server=`, name the server: `adopt={"192.0.2.10": "web-1"}`.
+- The plan lists each one, and the plan hash covers it:
+
+  ```text
+  adopt existing TXT @ in example.com (record 902, porkbun_dns_record.…)
+    current: v=spf1 include:_spf.example.net ~all (ttl 600)
+    new:     v=spf1 -all (ttl 600)
+  ```
+
+  In the JSON they are under `adopt` (`address`, `zone`, `name`, `type`,
+  `id`, `current`, `new`), and their `changes` have `"adopt": true`.
+- **Nothing else changes.** Piceli changes the one record with that id.
+  Every other record at the name (another service's verification) stays,
+  listed as a warning in `checks`.
+- A named record that is not there, or that changed since the plan, is
+  refused before anything runs (`infra-dns-adopt-mismatch`, with what the
+  name holds now, or `infra-plan-changed`).
+- **After the apply Piceli owns them**: removing the value from the
+  declaration, or `piceli infra destroy`, deletes the record. You can then
+  remove `adopt=`; the plan does not change.
+- An apply that stops half way is repeated as always: plan again, and the
+  plan shows what remains.
+
+Adoption works at Porkbun; another provider refuses `adopt=`.
 
 ## Plans and approval
 

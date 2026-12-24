@@ -63,7 +63,7 @@ ones under **Needs the owner's approval**, and show what will happen first.
   `state`: `deployed` (exit 0), `failed` with `stage` and `cause`,
   `superseded` (a newer revision replaced it), `stopped`, `stalled` (0.102.0:
   `cause` `controller-not-live`, `build-host-silent` or `api-unreachable`; `--timeout 0` waits
-  without a total limit) or `timed-out` (exit 1), or `approval-required` with `plan_hash` (exit 3: ask the owner).
+  without a total limit) or `timed-out` (exit 1), or `approval-required` with `plan_hash` and `approve_command` (exit 3: ask the owner).
   Controller retries are waited through. Read-only; end an integration
   round with it instead of polling `gitops status` yourself.
 - `piceli gitops enable infra.py --approve HASH --wait [--timeout 15m]`
@@ -71,7 +71,11 @@ ones under **Needs the owner's approval**, and show what will happen first.
   after the install or the push, wait until every environment (or the
   host) runs the expected revision with its checks passed. Exit 0: done;
   1: the first failure (JSON `wait.failure`: `env`, `reason`, `stage`,
-  `detail`, `log_tail`); 2: timeout (`gitops-wait-timeout`). 0.31.0:
+  `detail`, `log_tail`); 2: timeout (`gitops-wait-timeout`). 0.131.0,
+  `promote` only: 4, at once: the promotion is done and its publish waits
+  for an approval; show the owner `wait.plan_hash`, run
+  `wait.approve_command` after the yes, then the same command again
+  (`--keep-waiting`: wait while someone else approves). 0.31.0:
   `--machines MODULE[:ATTR]` names the module declaring the host's
   `Infrastructure` when the composition does not import it (`--infra` is
   `--composition`).

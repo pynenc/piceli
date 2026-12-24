@@ -20,6 +20,17 @@ delete a resource that is not in the ledger, or whose labels are not
 carries no labels (``Provider.ledger_owned``: Porkbun records) is owned by
 the ledger alone.
 
+Adopted DNS records (0.131.0): a record declared with ``DnsRecord(adopt=)``
+that already exists is imported instead of created. The plan runs once
+without it; for the records the provider finds
+(:meth:`Provider.find_adoptions`) it runs again with an OpenTofu ``import``
+block each, so importing and changing them is part of the plan that is
+approved and applied. The plan's ``adopt`` lists each with its current and
+new value, and the plan hash covers it. The ledger owns them only after the
+apply: until then ``inventory.json`` names them under ``adopting`` with
+their ids, so an apply that died half way leaves records the next plan still
+recognises (same address, same id), and nothing else.
+
 Checks: after ``tofu plan``, each provider may check what the plan needs and
 OpenTofu cannot see (:meth:`Provider.plan_check`: Porkbun's API access for
 each domain the plan changes). A check that fails fails the plan; whether
@@ -64,8 +75,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from dataclasses import replace as with_fields
 from pathlib import Path
@@ -92,6 +103,8 @@ from piceli.infra.machines.tofu import Tofu, TofuResult, locate
 __all__ = ["InfraPlan", "Workspace", "apply", "plan", "workspace"]
 
 INVENTORY = "inventory.json"
+#: ``inventory.json``: the records an apply is taking over, address -> id.
+ADOPTING = "adopting"
 BACKEND = "backend.json"
 CONFIG = "main.tf.json"
 LOCK = ".terraform.lock.hcl"
@@ -286,6 +299,8 @@ class Change:
     provider: str | None
     kind: str
     name: str
+    #: An existing DNS record this plan takes over (0.131.0).
+    adopt: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -294,10 +309,13 @@ class Change:
             "provider": self.provider,
             "kind": self.kind,
             "name": self.name,
+            **({"adopt": True} if self.adopt else {}),
         }
 
     @property
     def action(self) -> str:
+        if self.adopt:
+            return "adopt"
         if self.actions in (("delete", "create"), ("create", "delete")):
             return "replace"
         return self.actions[0] if len(self.actions) == 1 else "+".join(self.actions)
@@ -327,6 +345,9 @@ class InfraPlan:
     stale_images: tuple[dict[str, Any], ...] = ()
     #: Servers replaced on request or for a new image: server, why (0.26.2).
     replaced: tuple[dict[str, str], ...] = ()
+    #: Existing DNS records the plan takes over: address, zone, name, type,
+    #: id, current and new (content, ttl) (0.131.0).
+    adopt: tuple[dict[str, Any], ...] = ()
     #: What the owner should know and that does not block the plan (not hashed).
     warnings: tuple[dict[str, str], ...] = ()
     #: The ``tofu show -json`` of a kept ``file`` (0.26.2; apply reads it
@@ -356,6 +377,8 @@ class InfraPlan:
             body["stale_images"] = [dict(item) for item in self.stale_images]
         if self.replaced:
             body["replaced"] = [dict(item) for item in self.replaced]
+        if self.adopt:
+            body["adopt"] = [dict(item) for item in self.adopt]
         if self.warnings:
             body["warnings"] = [dict(item) for item in self.warnings]
         return body
@@ -375,6 +398,7 @@ def plan_hash(
     user_data: Sequence[Mapping[str, str]] = (),
     images: Sequence[Mapping[str, Any]] = (),
     replaced: Sequence[Mapping[str, str]] = (),
+    adopt: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """The approval hash: configuration, operation, plan JSON (no timestamp),
     the digests of the user data it passes and the image uploads (0.25.3:
@@ -397,6 +421,8 @@ def plan_hash(
         hashed["images"] = [dict(item) for item in images]
     if replaced:
         hashed["replaced"] = [dict(item) for item in replaced]
+    if adopt:
+        hashed["adopt"] = [dict(item) for item in adopt]
     body = json.dumps(
         hashed,
         sort_keys=True,
@@ -435,11 +461,91 @@ def owned(
     return found.get(MANAGED_BY) == "piceli" and found.get(INFRA_LABEL) == ws.infra.name
 
 
-def changes_of(
-    ws: Workspace, document: Mapping[str, Any]
-) -> tuple[tuple[Change, ...], tuple[str, ...]]:
-    """The plan's changes (no-ops left out) and the foreign resources it touches."""
+def _ledger(ws: Workspace, document: Mapping[str, Any]) -> set[str]:
+    """What Piceli owns: the ledger, and the adopted records an apply that
+    died left in the state (``adopting``: same address and same id)."""
     ledger = ws.ledger()
+    pending = read_record(ws.directory, INVENTORY).get(ADOPTING) or {}
+    for item in document.get("resource_changes") or () if pending else ():
+        change = item.get("change") or {}
+        before = change.get("before")
+        if (
+            isinstance(before, Mapping)
+            and "importing" not in change
+            and str(before.get("id")) == pending.get(item.get("address"))
+        ):
+            ledger.add(str(item["address"]))
+    return ledger
+
+
+def _find_adoptions(
+    ws: Workspace, document: Mapping[str, Any]
+) -> dict[str, dict[str, str]]:
+    """The existing records this plan takes over, by address."""
+    found: dict[str, dict[str, str]] = {}
+    for provider in ws.infra.providers():
+        wanted = {
+            address: current
+            for address, current in ws.rendered.adopt.items()
+            if ws.rendered.resources[address][0] == provider.name
+        }
+        if wanted:
+            found.update(
+                provider.find_adoptions(document, wanted, ws.tokens.get(provider.name))
+            )
+    return found
+
+
+def _adopt_entries(
+    ws: Workspace, document: Mapping[str, Any], found: Mapping[str, Mapping[str, str]]
+) -> tuple[dict[str, Any], ...]:
+    """The plan's ``adopt``: each record as OpenTofu read it, and as it will be.
+
+    Refuses (``infra-dns-adopt-mismatch``) when OpenTofu read another content
+    than the zone's list showed: the record changed in between."""
+    changes = {
+        str(item.get("address")): item.get("change") or {}
+        for item in document.get("resource_changes") or ()
+        if isinstance(item, dict)
+    }
+    entries: list[dict[str, Any]] = []
+    for address, record in sorted(found.items()):
+        provider = _provider_of(ws, address)
+        assert provider is not None
+        change = changes.get(address, {})
+        before, after = change.get("before"), change.get("after")
+        if (
+            (change.get("importing") or {}).get("id") != record["import_id"]
+            or not isinstance(before, Mapping)
+            or not isinstance(after, Mapping)
+            or provider.record_content(before) != record["content"]
+        ):
+            raise InfraError(
+                "infra-dns-adopt-mismatch",
+                f"the {record['type']} record to adopt at {record['name']} "
+                f"({record['zone']}) changed while it was planned; plan again",
+            )
+        entries.append(
+            {
+                "address": address,
+                **{key: record[key] for key in ("zone", "name", "type", "id")},
+                "current": {"content": record["content"], "ttl": before.get("ttl")},
+                # ``None``: an address known after the apply.
+                "new": {
+                    "content": provider.record_content(after),
+                    "ttl": after.get("ttl"),
+                },
+            }
+        )
+    return tuple(entries)
+
+
+def changes_of(
+    ws: Workspace, document: Mapping[str, Any], adopting: Collection[str] = ()
+) -> tuple[tuple[Change, ...], tuple[str, ...]]:
+    """The plan's changes (no-ops left out) and the foreign resources it
+    touches. ``adopting``: the addresses this plan adopts as declared."""
+    ledger = _ledger(ws, document)
     changes: list[Change] = []
     foreign: list[str] = []
     for item in document.get("resource_changes") or ():
@@ -447,9 +553,11 @@ def changes_of(
             continue
         change = item.get("change") or {}
         actions = tuple(change.get("actions") or ())
-        if not actions or actions == ("no-op",) or actions == ("read",):
-            continue
         address = str(item.get("address"))
+        # Only ever kept or changed in place: anything else stays foreign.
+        adopted = address in adopting and actions in (("no-op",), ("update",))
+        if not adopted and actions in ((), ("no-op",), ("read",)):
+            continue
         owner = ws.rendered.resources.get(address)
         provider = _provider_of(ws, address)
         changes.append(
@@ -459,10 +567,13 @@ def changes_of(
                 provider.name if provider else None,
                 owner[1] if owner else "unknown",
                 owner[2] if owner else address,
+                adopt=adopted,
             )
         )
-        if actions != ("create",) and not owned(
-            ws, address, change.get("before"), ledger
+        if (
+            actions != ("create",)
+            and not adopted
+            and not owned(ws, address, change.get("before"), ledger)
         ):
             foreign.append(address)
     changes.sort(key=lambda c: c.address)
@@ -633,9 +744,12 @@ def plan(
     requested = _replace_args(ws, replace)
     from piceli import tempfiles
 
-    with tempfiles.temporary_directory(
-        "infra-plan", dir=ws.directory, hidden=True
-    ) as work:
+    with (
+        tempfiles.temporary_directory(
+            "infra-plan", dir=ws.directory, hidden=True
+        ) as work,
+        ExitStack() as cleanup,
+    ):
         file = work / "plan.tfplan"
         args = ["plan", "-input=false", "-json", "-out=" + str(file)]
         if destroy:
@@ -644,6 +758,16 @@ def plan(
         document = _plan_document(ws, args, file)
         from piceli.infra.machines import image_upload
 
+        found = {} if destroy else _find_adoptions(ws, document)
+        if found:
+            # Existing records declared adopt=: imported, not created. Every
+            # later plan below reads this configuration too.
+            cleanup.callback(_write, ws.directory / CONFIG, ws.rendered.config_text)
+            _write(
+                ws.directory / CONFIG,
+                ws.rendered.importing({a: r["import_id"] for a, r in found.items()}),
+            )
+            document = _plan_document(ws, args, file)
         if not destroy:
             # A half-made upload or a new sha256: the image is uploaded again.
             again = image_upload.replacements(ws, document)
@@ -684,7 +808,8 @@ def plan(
             }
             for address in creates
         )
-        changes, foreign = changes_of(ws, document)
+        adopt = _adopt_entries(ws, document, found)
+        changes, foreign = changes_of(ws, document, found)
         images = () if destroy else image_upload.image_entries(ws, document)
         from piceli.infra.machines.keys import plan_entries
 
@@ -699,13 +824,13 @@ def plan(
             # Hashed as the approving run will see it: with them redacted.
             document = json.loads(redact(json.dumps(document), fresh_values))
             s3_keys = plan_entries(ws, changes)
-        ledger = frozenset(ws.ledger())
+        ledger = frozenset(_ledger(ws, document))
         checks: list[dict[str, Any]] = []
         for provider in ws.infra.providers():
-            found = provider.plan_check(
+            check_ = provider.plan_check(
                 document, ws.tokens.get(provider.name), ledger=ledger
             )
-            checks += [found] if isinstance(found, dict) else list(found or ())
+            checks += [check_] if isinstance(check_, dict) else list(check_ or ())
         warnings = [
             {
                 "server": name,
@@ -722,7 +847,9 @@ def plan(
         result = InfraPlan(
             ws.infra.name,
             operation,
-            plan_hash(operation, ws.rendered, document, user_data, images, replaced),
+            plan_hash(
+                operation, ws.rendered, document, user_data, images, replaced, adopt
+            ),
             ws.rendered.digest,
             changes,
             foreign,
@@ -734,6 +861,7 @@ def plan(
             images=images,
             stale_images=tuple(stale),
             replaced=tuple(replaced),
+            adopt=adopt,
             warnings=tuple(warnings),
         )
         if keep is not None:
@@ -812,8 +940,22 @@ def apply(
                     "the plan would change or delete resources Piceli did not "
                     "create: " + ", ".join(second.foreign),
                 )
+            if second.adopt != fresh.adopt:
+                raise InfraError(
+                    "infra-plan-changed",
+                    "a DNS record to adopt changed during the image upload; "
+                    "review the new plan",
+                )
             assert second.file is not None
             file = second.file
+        if fresh.adopt:
+            # Not owned yet: what the state holds after the apply is.
+            record = read_record(ws.directory, INVENTORY)
+            record[ADOPTING] = {
+                **(record.get(ADOPTING) or {}),
+                **{item["address"]: item["id"] for item in fresh.adopt},
+            }
+            write_record(ws.directory, INVENTORY, record)
         say(f"applying {len(fresh.changes)} change(s) with tofu {ws.tofu.version_text}")
         result = ws.run("apply", "-input=false", "-json", str(file), timeout=3600)
         # 0.26.2: one read of the state for the S3 keys, the inventory and
@@ -836,6 +978,7 @@ def apply(
             result, "infra-apply-failed", "apply", ws, secrets=fresh_values
         )
         partial = progress_of(result, fresh.changes, hidden=lambda a: _hides_id(ws, a))
+        _kept_adoptions(partial, fresh, _document_of(state))
         if uploaded:
             adopted = _adopted(uploaded, fresh.changes)
             if partial:
@@ -849,6 +992,34 @@ def apply(
             if not partial:
                 raise
         raise error
+
+
+def _kept_adoptions(
+    partial: dict[str, Any], plan: InfraPlan, state: Mapping[str, Any]
+) -> None:
+    """Count a record adopted as it is as applied once the state holds it:
+    OpenTofu prints no line for it (in place, for a partial apply)."""
+    held = {
+        item.get("address")
+        for item in ((state.get("values") or {}).get("root_module") or {}).get(
+            "resources"
+        )
+        or ()
+    }
+    ids = {item["address"]: item["id"] for item in plan.adopt}
+    kept = [
+        c.address
+        for c in plan.changes
+        if c.adopt and c.actions == ("no-op",) and c.address in held
+    ]
+    if not partial or not kept:
+        return
+    partial["applied"] += [
+        {"address": a, "action": "adopt", "id": ids[a]} for a in kept
+    ]
+    partial["not_applied"] = [
+        item for item in partial["not_applied"] if item["address"] not in kept
+    ]
 
 
 def _adopted(
@@ -989,6 +1160,9 @@ def refresh_inventory(
     except ValueError:
         document = {}
     values = document.get("values") or {}
+    previous = read_record(ws.directory, INVENTORY)
+    pending = previous.get(ADOPTING) or {}
+    owned_now = set(previous.get("created") or ())
     resources: list[dict[str, Any]] = []
     addresses: set[str] = set()
     for item in (values.get("root_module") or {}).get("resources") or ():
@@ -996,6 +1170,10 @@ def refresh_inventory(
             continue
         address = str(item.get("address"))
         addresses.add(address)
+        if address in pending and pending[address] == str(
+            (item.get("values") or {}).get("id")
+        ):
+            owned_now.add(address)  # adopted by this apply
         owner = ws.rendered.resources.get(address)
         provider = _provider_of(ws, address)
         resources.append(
@@ -1024,8 +1202,7 @@ def refresh_inventory(
                     for k in ("id", "ipv4", "ipv6", "status")
                     if k in value
                 }
-    previous = read_record(ws.directory, INVENTORY)
-    created = sorted(a for a in previous.get("created") or () if a in addresses)
+    created = sorted(owned_now & addresses)
     inventory = {
         "schema": INVENTORY_SCHEMA,
         "infra": ws.infra.name,

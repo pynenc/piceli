@@ -135,6 +135,10 @@ still queued for a host.
 piceli gitops wait main 3f2a91c --timeout 0 --stall 600 --json
 ```
 
+An environment that waits for an approval ends the wait at once (exit 3); since
+0.131.0 the output has the exact `piceli gitops approve` line
+(`approve_command`).
+
 Two more cases end or hold the wait (0.102.0): a commit the controller never
 names because a newer push arrived inside one poll ends `superseded` with
 `cause: not-named` after two completed polls; and right after `piceli gitops
@@ -1997,9 +2001,31 @@ piceli promote web-1 --from main --composition infra.py --repo ../hosts \
 It reads the controller's publish of the tag (a failed publish is the
 first failure, with the build host's log tail) and the host's own status
 over SSH, as `piceli host wait` does (a failed or rolled-back attempt is a
-failure). Exit 0: the host runs the tag with its checks passed; 1: a
-failure; 2: the time ran out (`gitops-wait-timeout`). The JSON carries the
-result under `wait`.
+failure). The JSON carries the result under `wait`. Exit codes:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | the host runs the tag, checks passed |
+| 1 | a failure (`wait.failure`) |
+| 2 | the time ran out (`gitops-wait-timeout`); also a refusal, before any wait |
+| 3 | no `--approve`: the promotion plan was printed, nothing done |
+| 4 | the promotion is done and its publish waits for an approval (0.131.0) |
+
+Exit 4 (`gitops-wait-approval-required`) comes at once, not after the
+timeout: a `NixRelease` without `auto_approve=True` publishes nothing until
+someone approves it. The output has the exact command
+(`wait.approve_command`):
+
+```text
+web-1: the publish of web-v1.4.1 waits for approval [gitops-wait-approval-required]; approve with:
+  piceli gitops approve web-1 sha256:<digest> --kubeconfig cluster.kubeconfig --context my-cluster
+then run the same promote command again to follow the release
+```
+
+Until 0.130 the wait went on until its timeout. If someone else approves
+while your command waits (in the UI, in another terminal), add
+`--keep-waiting` to get that back. An approval already sent is waited for
+in both cases.
 
 The host is the `NixRelease`'s own `NixHost`. Its server's applied address
 and pinned host keys come from the `Infrastructure` that declares the

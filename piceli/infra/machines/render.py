@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,10 +77,23 @@ class Rendered:
     user_data: dict[str, tuple[str, str]] = field(default_factory=dict)
     #: S3 key address -> (its credential name, its bucket, its access).
     s3_keys: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    #: Address of a record with ``adopt=`` -> the content of the existing
+    #: record it takes over (``None``: the declared one). Not in the
+    #: configuration (0.131.0).
+    adopt: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def config_text(self) -> str:
         return json.dumps(self.config, sort_keys=True, indent=2) + "\n"
+
+    def importing(self, ids: Mapping[str, str]) -> str:
+        """The configuration with an OpenTofu ``import`` block per address
+        (0.131.0: the records one plan adopts); not in :attr:`digest`."""
+        blocks = [{"to": address, "id": ids[address]} for address in sorted(ids)]
+        return (
+            json.dumps({**self.config, "import": blocks}, sort_keys=True, indent=2)
+            + "\n"
+        )
 
     @property
     def digest(self) -> str:
@@ -181,18 +195,23 @@ def render(infra: Infrastructure) -> Rendered:
         if status is not None:
             value["status"] = status
         outputs[f"server-{server.name}"] = {"value": value}
+    adopt: dict[str, str | None] = {}
     for record in infra.records:
         assert record.provider is not None
+        #: A server's reference -> its name, as ``adopt=`` names it.
+        named: dict[str, str] = {}
         if record.servers:
             # Through each server's own provider: a reference into this
             # configuration, also when the record is at another provider.
             family = "ipv4" if record.type == "A" else "ipv6"
-            values = sorted(
+            answers = [
                 item.provider.record_address(
                     item, hosts[item.name][0], family, hosts[item.name][1]
                 )
                 for item in record.servers
-            )
+            ]
+            named = {a: s.name for a, s in zip(answers, record.servers, strict=True)}
+            values = sorted(answers)
         else:
             assert isinstance(record.value, tuple)
             values = list(record.value)
@@ -202,6 +221,9 @@ def render(infra: Infrastructure) -> Rendered:
             labels(infra, "record", record.resource_name.removeprefix("record-")),
         ):
             add(made, record.provider.name, "record", record.key)
+            if record.adopt:
+                answer = str(record.provider.record_answer(made))
+                adopt[made.address] = record.adopts.get(named.get(answer, answer))
     s3_keys: dict[str, tuple[str, str, str]] = {}
     for bucket in infra.buckets:
         made_bucket = add(
@@ -263,4 +285,4 @@ def render(infra: Infrastructure) -> Rendered:
     lock = LOCK_HEADER + "".join(
         "\n" + pin.lock_block() for pin in sorted(pins, key=lambda p: p.source)
     )
-    return Rendered(config, lock, owners, user_data, s3_keys)
+    return Rendered(config, lock, owners, user_data, s3_keys, adopt)

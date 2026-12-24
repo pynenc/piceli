@@ -114,6 +114,8 @@ class Provider(ABC):
     supports_buckets: bool = False
     #: Whether this provider serves ``DnsRecord`` s.
     supports_dns: bool = True
+    #: Whether ``DnsRecord(adopt=)`` can take over existing records (0.131.0).
+    supports_dns_adoption: bool = False
     #: Whether ``Server(provider=...)`` can be created here (a DNS-only
     #: provider holds none).
     supports_servers: bool = True
@@ -280,6 +282,32 @@ class Provider(ABC):
     ) -> list[Resource]:
         """The record's resources (default: one record set, :meth:`render_record`)."""
         return [self.render_record(record, values, labels)]
+
+    def record_answer(self, resource: Resource) -> str | None:
+        """The one answer a rendered record holds (only when
+        :attr:`supports_dns_adoption`, 0.131.0)."""
+        return None
+
+    def find_adoptions(
+        self,
+        document: Mapping[str, Any],
+        wanted: Mapping[str, str | None],
+        credential: str | None,
+    ) -> dict[str, dict[str, str]]:
+        """The existing records the plan takes over instead of creating new
+        ones (0.131.0), by address: ``import_id``, ``id``, ``zone``, ``name``,
+        ``type`` and ``content`` (what it holds now).
+
+        ``document`` is the plan without adoptions; ``wanted`` the addresses
+        of records declared with ``adopt=`` and the content to take over
+        (``None``: the declared one). An address already in the state needs
+        none. Raise ``infra-dns-adopt-mismatch`` when a named record is not
+        there."""
+        return {}
+
+    def record_content(self, values: Mapping[str, Any]) -> str | None:
+        """The content of a record as a plan's ``before`` or ``after`` shows it."""
+        return None
 
     @abstractmethod
     def address(self, server: Resource, family: str) -> str:
