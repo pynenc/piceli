@@ -8,8 +8,8 @@ Runs only when the variables name a disposable cluster, for example::
 
 It needs ``kubectl`` and ``helm`` on ``PATH`` and network access for one
 pinned public image. The test never reads the ambient kubeconfig. Every deploy
-uses a ServiceAccount with the ``admin`` role in one namespace and nothing
-else, as a chart environment does.
+uses a ServiceAccount with the rights the GitOps controller has in an
+environment's namespace, and nothing cluster-wide but reading namespaces.
 
 1. One release through its life: install, the same again (nothing runs),
    upgrade (the generated Secret keeps its value), an upgrade whose hook fails,
@@ -30,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -158,13 +159,40 @@ def _request(root: Path, namespace: str, release: str, **options: Any) -> ChartR
 
 
 @pytest.fixture
-def access(tmp_path: Path, kind_namespace: str) -> str:
-    """A kubeconfig whose user is ``admin`` of the namespace, nothing more."""
+def access(tmp_path: Path, kind_namespace: str) -> Iterator[str]:
+    """A kubeconfig with the controller's own rights: its deployer role in the
+    namespace, and reading namespaces (the cluster's identity)."""
+    from piceli.gitops.install import DEPLOYER_RULES
+
+    name = f"deployer-{kind_namespace}"
+    rbac = "rbac.authorization.k8s.io"
+    subject = {
+        "kind": "ServiceAccount", "name": "deployer", "namespace": kind_namespace,
+    }  # fmt: skip
+    reads = {"apiGroups": [""], "resources": ["namespaces"], "verbs": ["get"]}
+    objects: list[dict[str, Any]] = []
+    for scope, rules in (("", DEPLOYER_RULES), ("Cluster", (reads,))):
+        metadata = {"name": name} | ({} if scope else {"namespace": kind_namespace})
+        kind = {"apiVersion": f"{rbac}/v1", "metadata": metadata}
+        role = {"apiGroup": rbac, "kind": f"{scope}Role", "name": name}
+        objects += [
+            {**kind, "kind": f"{scope}Role", "rules": list(rules)},
+            {
+                **kind, "kind": f"{scope}RoleBinding",
+                "roleRef": role, "subjects": [subject],
+            },
+        ]  # fmt: skip
+    rights = tmp_path / "rights.yaml"
+    rights.write_text(yaml.safe_dump_all(objects))
     kubectl("create", "serviceaccount", "deployer", namespace=kind_namespace)
-    kubectl(
-        "create", "rolebinding", "deployer", "--clusterrole=admin",
-        f"--serviceaccount={kind_namespace}:deployer", namespace=kind_namespace,
-    )  # fmt: skip
+    try:
+        kubectl("apply", "-f", str(rights))
+        yield _kubeconfig(tmp_path, kind_namespace)
+    finally:
+        kubectl("delete", "clusterrolebinding,clusterrole", name, "--ignore-not-found")
+
+
+def _kubeconfig(tmp_path: Path, kind_namespace: str) -> str:
     kubectl(
         "create", "secret", "generic", "shop-values", f"--from-literal=token={TOKEN}",
         namespace=kind_namespace,

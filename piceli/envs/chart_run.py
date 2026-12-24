@@ -99,6 +99,13 @@ DRIFT_NOTE = (
 )
 
 
+def _temporary_root() -> Path:
+    """In memory when ``piceli gitops enable`` mounted a directory for it."""
+    from piceli.envs.chart_rules import TMPDIR_ENV
+
+    return Path(os.environ.get(TMPDIR_ENV) or tempfile.gettempdir())
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -320,7 +327,7 @@ class Helm:
         """Remove what a killed run of this environment left (secret values)."""
         from piceli.tempfiles import PREFIX, is_temporary
 
-        for path in Path(tempfile.gettempdir()).glob(f"{PREFIX}{self.purpose}-*"):
+        for path in _temporary_root().glob(f"{PREFIX}{self.purpose}-*"):
             if is_temporary(path.name) and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True)
 
@@ -328,7 +335,7 @@ class Helm:
     def workspace(self) -> Iterator[Path]:
         from piceli.tempfiles import temporary_directory
 
-        with temporary_directory(self.purpose) as path:
+        with temporary_directory(self.purpose, dir=_temporary_root()) as path:
             for name in ("home", "cache", "config", "data"):
                 (path / name).mkdir(mode=0o700)
             self.work = path
