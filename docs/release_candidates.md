@@ -344,6 +344,9 @@ published again. It needs no approval when what is left is what you approved.
 When something changed, it prints the new plan and hash, and exits with 3 until
 you give `--approve`.
 
+The approval ends with the run. After a run failed or stopped, `piceli gitops sync`
+of one of its hosts asks a person for approval, as any other publish.
+
 A run survives a restart of the controller, and never publishes a host twice.
 The alarms `release-failed` and `release-waiting` ({doc}`gitops`) tell you when
 it needs you. `piceli gitops history shop` lists the runs, and

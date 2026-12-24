@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.132
+## What's new in 0.133
 
-- **Alarms go to the right people.** Each target can take only some environments or events, Slack is
+- **Release several hosts with the laptop closed.** The controller publishes them in order, waits for
+  each one to report that it is healthy, and tells you when it needs you. You approve the exact plan
+  once ([how](https://docs.pynenc.org/projects/piceli/en/stable/release_candidates.html)).
+- **Alarms go to the right people** (0.132). Each target can take only some environments or events, Slack is
   a target, and `piceli gitops alarms test` shows whether each one works
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **A cluster token only where it is needed** (0.131). `ServiceAccountTokenVolume()` gives it to one

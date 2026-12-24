@@ -135,6 +135,11 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops history`](#cli-gitops-history) | Each environment's deploy runs, newest first, with their time windows. | reads | no |
 | [`piceli gitops hosts`](#cli-gitops-hosts) | The health events, quarantine, source blocks and container-engine backoff the controller recorded per build host, and (0.89.0) whether its in-cluster fallback waits for each host (busy, live, upgrading, stale; 0.103.0: held, with its hold). | reads | no |
 | [`piceli gitops rebuild`](#cli-gitops-rebuild) | Ask the controller to rebuild the images a host built and deploy them. | writes | no |
+| [`piceli gitops release plan`](#cli-gitops-release-plan) | What a run of NAME would publish, and the hash to approve. Changes nothing. | reads | no |
+| [`piceli gitops release resume`](#cli-gitops-release-resume) | Go on at the phase that failed; finished phases are not run again. | writes | yes |
+| [`piceli gitops release start`](#cli-gitops-release-start) | Hand the run to the controller and return; it goes on without you. | writes | yes |
+| [`piceli gitops release status`](#cli-gitops-release-status) | The run of NAME: its phase, how long each took, what it waits for. | reads | no |
+| [`piceli gitops release wait`](#cli-gitops-release-wait) | Follow the run of NAME to its end. Stopping this stops nothing. | reads | no |
 | [`piceli gitops release-host`](#cli-gitops-release-host) | Ask the controller to forget a build host's health events (end its quarantine). | writes | no |
 | [`piceli gitops run`](#cli-gitops-run) | Run the controller loop (the Deployment's entrypoint); --once for one poll. | writes | no |
 | [`piceli gitops show`](#cli-gitops-show) | One deploy run: outcome, commits, digests, checks, stages, failure. | reads | no |
@@ -2448,6 +2453,144 @@ Ask the controller to rebuild the images a host built and deploy them.
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** 0.22.0. Writes a request to the ConfigMap piceli-gitops-requests; the controller drops those images' cached build results and deploys each environment that runs one with its usual approval and checks (trigger 'sync rebuild HOST'; controller.last_rebuild in gitops status). No such image: gitops-request-invalid in gitops status.
+
+(cli-gitops-release-plan)=
+### `piceli gitops release plan`
+
+What a run of NAME would publish, and the hash to approve. Changes nothing.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | text | required |  |
+| `--commit` | text |  | The release candidate's commit, or its start (default: the newest candidate that is ready) |
+| `--kubeconfig` | path |  | Explicit kubeconfig file (never ~/.kube/config or KUBECONFIG) |
+| `--context` | text |  | Kubeconfig context (required with --kubeconfig) |
+| `--namespace` | text | `piceli-system` | The controller's namespace |
+| `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** kubeconfig or --state-dir, the controller's status
+- **Writes:** nothing (read-only)
+- **Cluster:** reads
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.133.0. Read-only. Uses the newest release candidate that is ready, or --commit. --json prints piceli.gitops-release.v1 with plan, hash and approve_command.
+
+(cli-gitops-release-resume)=
+### `piceli gitops release resume`
+
+Go on at the phase that failed; finished phases are not run again.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | text | required |  |
+| `--approve` | text |  | The hash of what is left, when it changed since it was approved |
+| `--by` | text |  | Who approves (default: your user name) |
+| `--kubeconfig` | path |  | Explicit kubeconfig file (never ~/.kube/config or KUBECONFIG) |
+| `--context` | text |  | Kubeconfig context (required with --kubeconfig) |
+| `--namespace` | text | `piceli-system` | The controller's namespace |
+| `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+
+**Contract**
+
+- **Reads:** kubeconfig or --state-dir, the controller's status
+- **Writes:** --state-dir requests (local controller)
+- **Cluster:** writes
+- **Approval required:** yes
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
+- **Output contract:** conforms
+- **Notes:** 0.133.0. Needs no approval when what is left is what was approved; otherwise prints the new plan and hash (exit 3), and --approve HASH is the owner's approval of it. Writes a request to the ConfigMap piceli-gitops-requests.
+
+(cli-gitops-release-start)=
+### `piceli gitops release start`
+
+Hand the run to the controller and return; it goes on without you.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | text | required |  |
+| `--commit` | text |  | The release candidate's commit, or its start (default: the newest candidate that is ready) |
+| `--approve` | text |  | The plan hash `gitops release plan` shows |
+| `--by` | text |  | Who approves (default: your user name) |
+| `--kubeconfig` | path |  | Explicit kubeconfig file (never ~/.kube/config or KUBECONFIG) |
+| `--context` | text |  | Kubeconfig context (required with --kubeconfig) |
+| `--namespace` | text | `piceli-system` | The controller's namespace |
+| `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+
+**Contract**
+
+- **Reads:** kubeconfig or --state-dir, the controller's status
+- **Writes:** --state-dir requests (local controller)
+- **Cluster:** writes
+- **Approval required:** yes
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
+- **Output contract:** conforms
+- **Notes:** 0.133.0. --approve HASH is the owner's approval of every publish of the run: use only the hash the owner approved. Without it the plan and the command are printed (exit 3). Writes a request to the ConfigMap piceli-gitops-requests; prints the run's id and the wait command. The run needs no caller after that.
+
+(cli-gitops-release-status)=
+### `piceli gitops release status`
+
+The run of NAME: its phase, how long each took, what it waits for.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | text | required |  |
+| `--kubeconfig` | path |  | Explicit kubeconfig file (never ~/.kube/config or KUBECONFIG) |
+| `--context` | text |  | Kubeconfig context (required with --kubeconfig) |
+| `--namespace` | text | `piceli-system` | The controller's namespace |
+| `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** kubeconfig or --state-dir, the controller's status
+- **Writes:** nothing (read-only)
+- **Cluster:** reads
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.133.0. Read-only. --json prints piceli.gitops-release.v1 with run and requested.
+
+(cli-gitops-release-wait)=
+### `piceli gitops release wait`
+
+Follow the run of NAME to its end. Stopping this stops nothing.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | text | required |  |
+| `--run` | text |  | The run `start` printed (default: the current one) |
+| `--timeout` | integer | `0` | Give up after this many seconds (0: no limit). The run goes on |
+| `--stall` | integer | `600` | Give up when the controller reports nothing for this many seconds (0: off) |
+| `--interval` | float | `10.0` | Seconds between two status reads |
+| `--kubeconfig` | path |  | Explicit kubeconfig file (never ~/.kube/config or KUBECONFIG) |
+| `--context` | text |  | Kubeconfig context (required with --kubeconfig) |
+| `--namespace` | text | `piceli-system` | The controller's namespace |
+| `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** kubeconfig or --state-dir, the controller's status
+- **Writes:** nothing (read-only)
+- **Cluster:** reads
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
+- **Output contract:** conforms
+- **Notes:** 0.133.0. Read-only; stopping it does not stop the run. Exit 0 done, 1 failed, timed out or the controller silent for --stall seconds, 2 rejected, 3 the run stopped and needs a decision. A wait for a second signature prints the piceli host countersign command and goes on.
 
 (cli-gitops-release-host)=
 ### `piceli gitops release-host`

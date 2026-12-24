@@ -9102,6 +9102,31 @@
     "sops": "SopsSecretSpec"
    }
   },
+  "Publish": {
+   "attrs": [
+    "from_dict",
+    "release",
+    "second_key",
+    "signature_limit",
+    "time_limit",
+    "to_dict"
+   ],
+   "init": [
+    "release",
+    "second_key",
+    "signature_limit",
+    "time_limit"
+   ],
+   "methods": {
+    "from_dict": [
+     "value"
+    ],
+    "to_dict": []
+   },
+   "returns": {
+    "from_dict": "Publish"
+   }
+  },
   "PublishStep": {
    "attrs": [
     "argv",
@@ -9607,6 +9632,40 @@
    "returns": {
     "endpoint": "RegistryEndpoint",
     "parse": "RegistryTarget"
+   }
+  },
+  "Release": {
+   "attr_types": {
+    "phases": "Publish"
+   },
+   "attrs": [
+    "candidate",
+    "from_dict",
+    "module",
+    "name",
+    "phases",
+    "resolved",
+    "to_dict"
+   ],
+   "init": [
+    "candidate",
+    "module",
+    "name",
+    "phases"
+   ],
+   "methods": {
+    "from_dict": [
+     "value"
+    ],
+    "resolved": [
+     "module",
+     "releases"
+    ],
+    "to_dict": []
+   },
+   "returns": {
+    "from_dict": "Release",
+    "resolved": "Release"
    }
   },
   "ReleaseCatalog": {
@@ -13930,6 +13989,7 @@
      "history",
      "hosts",
      "rebuild",
+     "release",
      "release-host",
      "run",
      "show",
@@ -14192,6 +14252,95 @@
      "--namespace",
      "--since",
      "--state-dir",
+     "--transport"
+    ],
+    "subcommands": []
+   },
+   "gitops release": {
+    "arguments": [],
+    "flags": [],
+    "subcommands": [
+     "plan",
+     "resume",
+     "start",
+     "status",
+     "wait"
+    ]
+   },
+   "gitops release plan": {
+    "arguments": [
+     "name"
+    ],
+    "flags": [
+     "--commit",
+     "--context",
+     "--json",
+     "--kubeconfig",
+     "--namespace",
+     "--state-dir",
+     "--transport"
+    ],
+    "subcommands": []
+   },
+   "gitops release resume": {
+    "arguments": [
+     "name"
+    ],
+    "flags": [
+     "--approve",
+     "--by",
+     "--context",
+     "--kubeconfig",
+     "--namespace",
+     "--state-dir",
+     "--transport"
+    ],
+    "subcommands": []
+   },
+   "gitops release start": {
+    "arguments": [
+     "name"
+    ],
+    "flags": [
+     "--approve",
+     "--by",
+     "--commit",
+     "--context",
+     "--kubeconfig",
+     "--namespace",
+     "--state-dir",
+     "--transport"
+    ],
+    "subcommands": []
+   },
+   "gitops release status": {
+    "arguments": [
+     "name"
+    ],
+    "flags": [
+     "--context",
+     "--json",
+     "--kubeconfig",
+     "--namespace",
+     "--state-dir",
+     "--transport"
+    ],
+    "subcommands": []
+   },
+   "gitops release wait": {
+    "arguments": [
+     "name"
+    ],
+    "flags": [
+     "--context",
+     "--interval",
+     "--json",
+     "--kubeconfig",
+     "--namespace",
+     "--run",
+     "--stall",
+     "--state-dir",
+     "--timeout",
      "--transport"
     ],
     "subcommands": []
@@ -16114,6 +16263,14 @@
    "gitops-promote-not-allowed",
    "gitops-promote-unknown",
    "gitops-push-failed",
+   "gitops-release-not-ready",
+   "gitops-release-not-resumable",
+   "gitops-release-plan-changed",
+   "gitops-release-running",
+   "gitops-release-superseded",
+   "gitops-release-timed-out",
+   "gitops-release-unknown",
+   "gitops-release-unsupported",
    "gitops-repo-invalid",
    "gitops-request-invalid",
    "gitops-run-interrupted",
@@ -17783,6 +17940,12 @@
    "Provided": {
     "class": "Provided"
    },
+   "Publish": {
+    "class": "Publish"
+   },
+   "Release": {
+    "class": "Release"
+   },
    "Rule": {
     "class": "Rule"
    },
@@ -18703,6 +18866,7 @@
   "piceli.gitops.otlp_spool",
   "piceli.gitops.ports",
   "piceli.gitops.recovery",
+  "piceli.gitops.release_runs",
   "piceli.gitops.releases",
   "piceli.gitops.repo",
   "piceli.gitops.state",
@@ -18797,6 +18961,7 @@
   "piceli.k8s.cli.gitops",
   "piceli.k8s.cli.gitops_candidate",
   "piceli.k8s.cli.gitops_history",
+  "piceli.k8s.cli.gitops_release",
   "piceli.k8s.cli.gitops_watch",
   "piceli.k8s.cli.host",
   "piceli.k8s.cli.importing",
@@ -19047,5 +19212,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.132.0"
+ "version": "0.133.0"
 }

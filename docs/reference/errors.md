@@ -381,6 +381,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`gitops-promote-not-allowed`](#error-gitops-promote-not-allowed) | gitops | no |
 | [`gitops-promote-unknown`](#error-gitops-promote-unknown) | gitops | no |
 | [`gitops-push-failed`](#error-gitops-push-failed) | gitops | yes |
+| [`gitops-release-not-ready`](#error-gitops-release-not-ready) | gitops | yes |
+| [`gitops-release-not-resumable`](#error-gitops-release-not-resumable) | gitops | no |
+| [`gitops-release-plan-changed`](#error-gitops-release-plan-changed) | gitops | no |
+| [`gitops-release-running`](#error-gitops-release-running) | gitops | yes |
+| [`gitops-release-superseded`](#error-gitops-release-superseded) | gitops | no |
+| [`gitops-release-timed-out`](#error-gitops-release-timed-out) | gitops | yes |
+| [`gitops-release-unknown`](#error-gitops-release-unknown) | gitops | no |
+| [`gitops-release-unsupported`](#error-gitops-release-unsupported) | gitops | no |
 | [`gitops-repo-invalid`](#error-gitops-repo-invalid) | gitops | no |
 | [`gitops-request-invalid`](#error-gitops-request-invalid) | gitops | no |
 | [`gitops-run-interrupted`](#error-gitops-run-interrupted) | gitops | yes |
@@ -5022,6 +5030,70 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Check the registry, the repository and `--credentials`, then run the same command again; pushes are content-addressed.
 - **Retry-safe:** yes
+
+(error-gitops-release-not-ready)=
+### `gitops-release-not-ready`
+
+**Release cannot be planned.** No run can start from this candidate: it is not `ready`, it did not prebuild one of the Release's hosts, a host's NixRelease is declared otherwise than it was prebuilt, or the newest tag (or the branch) a host follows is not the commit the candidate prebuilt. The message says which. A run that stops with this reason found it when a host's turn came; that host was not published.
+
+- **Fix:** Fix what the message names: wait for the candidate (`piceli gitops candidate list`) or prepare it again (`piceli gitops candidate request COMMIT`), or push the tag on the candidate's commit. Then run `piceli gitops release plan NAME`, or `resume NAME` for a run that stopped.
+- **Retry-safe:** yes
+
+(error-gitops-release-not-resumable)=
+### `gitops-release-not-resumable`
+
+**Release run cannot go on.** The Release has no run that failed or stopped, its phases are declared otherwise now, or a host a finished phase published was published at another commit since.
+
+- **Fix:** Start a new run: `piceli gitops release plan NAME`, then `start` with the hash it prints.
+- **Retry-safe:** no
+
+(error-gitops-release-plan-changed)=
+### `gitops-release-plan-changed`
+
+**Not the approved release plan.** The hash given is not the hash of the plan the controller makes now, or a host's publish plan at its turn was not exactly the approved one: another commit, tag, system, pointer, input or declaration. The controller published nothing it was not asked to approve.
+
+- **Fix:** Review the plan again with `piceli gitops release plan NAME` (a run that stopped: `piceli gitops release resume NAME`) and approve the hash it prints, if it is what you want.
+- **Retry-safe:** no
+
+(error-gitops-release-running)=
+### `gitops-release-running`
+
+**Release run still going.** A run of this Release, or of another Release that publishes the same host, has not ended. One run at a time publishes a host.
+
+- **Fix:** Follow it with `piceli gitops release wait NAME`; start or resume again after it ended.
+- **Retry-safe:** yes
+
+(error-gitops-release-superseded)=
+### `gitops-release-superseded`
+
+**Another publish took a host's place.** While a release run was going, another publish of one of its hosts was planned (a newer tag, or one started by hand). The run stopped instead of publishing over it.
+
+- **Fix:** Read `piceli gitops release status NAME`. Start a new run for the newer commit, or go on with `piceli gitops release resume NAME` when the host's newest tag is the run's commit again.
+- **Retry-safe:** no
+
+(error-gitops-release-timed-out)=
+### `gitops-release-timed-out`
+
+**Phase of a release run took too long.** A phase passed its `time_limit` (or, while the host waited for a second signature, its `signature_limit`): the publish was not taken or did not end, the host did not report the release as running with its checks passed, or nobody signed. The run failed; finished phases stay as they are.
+
+- **Fix:** Read `piceli gitops release status NAME` for what it waited for. Check that the build host runs `piceli builder serve --publish` from the same composition and that `piceli host status NAME --infra MODULE` works there. Then `piceli gitops release resume NAME` goes on at that phase.
+- **Retry-safe:** yes
+
+(error-gitops-release-unknown)=
+### `gitops-release-unknown`
+
+**No such Release.** `piceli gitops release` named a `Release` that the controller's composition does not declare, or a run it does not know.
+
+- **Fix:** Run `piceli gitops status --json` and read `release_runs` for the names it has; declare `Release(...)` in the composition and let the controller load it.
+- **Retry-safe:** no
+
+(error-gitops-release-unsupported)=
+### `gitops-release-unsupported`
+
+**Controller too old for release runs.** The controller runs a Piceli older than 0.133.0, which knows no release runs. Nothing was sent to it.
+
+- **Fix:** Upgrade the controller (`piceli gitops enable`) and its build hosts, then run the command again.
+- **Retry-safe:** no
 
 (error-gitops-repo-invalid)=
 ### `gitops-repo-invalid`

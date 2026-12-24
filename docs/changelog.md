@@ -4,6 +4,32 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.133.0
+
+- **A release as one run of the controller.** `Release("shop", candidate="staging",
+  phases=[Publish(worker_release), Publish(web_release)])` names the hosts to publish and their
+  order. The controller publishes the first host's prebuild, waits until that host itself reports
+  that it runs it with its checks passed, and goes on to the next. Your laptop can be closed. See
+  {ref}`release runs <release-runs>`.
+- **`piceli gitops release plan|start|status|wait|resume`.** `plan` changes nothing and prints the
+  hosts, commits, prebuilt systems and one hash. `start --approve HASH` hands the run to the
+  controller and returns. `wait` ends with 0 done, 1 failed, 3 it stopped and needs you.
+- **One approval, for exactly that plan.** The hash covers the commit, the order and each host's whole
+  publish plan. A newer tag, another system or a changed declaration stops the run before that host
+  is published. `resume` goes on where the run ended, and asks for a new approval only when what is
+  left changed. The approval ends with the run.
+- **A run never waits for ever.** `Publish(time_limit="1h")` fails it with an alarm. A host with
+  `second_key=` makes it wait for your signature and shows the command to run
+  (`signature_limit="24h"`).
+- **Two alarms: `release-failed` and `release-waiting`.** They are not about an environment, so a
+  target with `only=` does not get them. Runs are also in `piceli gitops history` and `show`.
+- **To use it**, run 0.133.0 on the controller and on the build host that publishes. The build host
+  must run `piceli builder serve --publish` from a composition that declares the `Release`, and be
+  able to read each host with `piceli host status`. An older controller gives
+  `gitops-release-unsupported`.
+- **More careful with requests:** the controller now saves what a request changed before it removes the
+  request, so a crash in between loses no approval and no answer of a build host.
+
 ## Version 0.132.0
 
 **Before you update**
