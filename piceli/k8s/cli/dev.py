@@ -568,7 +568,7 @@ def _record_health(chosen: Any, result: dict[str, Any]) -> None:
 
 def _finish_run(result: dict[str, Any], quiet: bool, as_json: bool) -> None:
     say(run_summary(result))
-    if result.get("reason") == "dev-artifacts-too-large":  # 0.129.0
+    if result.get("reason") in ("dev-artifacts-too-large", "dev-cache-no-room"):
         say(str(result.get("message")))
     if result.get("state") != "passed" and result.get("first_error"):
         say("first error:")
@@ -750,6 +750,9 @@ def lineage_lines(cache: dict[str, Any], now: float) -> list[str]:
                 state += f" ({item['hint']})"
             if isinstance(since, int | float):
                 state += f" for {_span(now - since)}"
+            if int(item.get("expected_bytes") or 0) > int(item.get("bytes") or 0):
+                # 0.131.0: the size is the last measured one; what is coming.
+                state += f", may reach {item['expected_bytes'] / 2**30:.1f} GiB"
         else:
             state = "free"
             if isinstance(item.get("last_used"), int | float):
