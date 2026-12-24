@@ -252,7 +252,8 @@ With development builds (0.18.0, {doc}`dev_builds`), the controller runs
 their queue and sends each finished run as its own trace:
 
 - root span `DEV <profile> <requester>` (from the run's creation to its
-  end; status `ERROR` unless it passed), with `piceli.dev.run`,
+  end; status `OK` when it passed, unset when it was cancelled, otherwise
+  `ERROR`), with `piceli.dev.run`,
   `piceli.dev.requester`, `piceli.dev.priority`, `piceli.dev.profile`,
   `piceli.dev.state`, `piceli.dev.exit_code`, `error.type`,
   `piceli.dev.queue.wait` (seconds), `piceli.dev.cache.lineage`,
@@ -262,7 +263,9 @@ their queue and sends each finished run as its own trace:
 - child spans `queue` (created to started) and, one after the other from
   the start, `sync`, `fetch`, `build` and `test` (their durations as the run
   measured them);
-- the event `piceli.dev.run.finished` on the root span (same attributes);
+- the event `piceli.dev.run.finished` on the root span (same attributes).
+  Its severity is `ERROR` only when the run went wrong. A cancelled run is
+  `INFO`: `piceli.dev.state` is `cancelled` and `error.type` says why;
 - histograms `piceli.dev.run.duration` (by profile and state) and
   `piceli.dev.queue.wait` (by priority).
 

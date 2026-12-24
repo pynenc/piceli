@@ -84,6 +84,30 @@ def test_a_cancelled_run_without_times_still_ends_its_trace(tmp_path: Path) -> N
     )
     (root,) = signals.spans.get_finished_spans()
     assert root.attributes["piceli.dev.state"] == "cancelled"
+    assert root.attributes["error.type"] == "dev-run-cancelled"
+    assert root.status.status_code.name == "UNSET"
+
+
+@pytest.mark.parametrize(
+    ("state", "status", "severity"),
+    [
+        ("passed", "OK", "INFO"),
+        ("cancelled", "UNSET", "INFO"),
+        ("failed", "ERROR", "ERROR"),
+        ("error", "ERROR", "ERROR"),
+    ],
+)
+def test_only_a_run_that_went_wrong_is_an_error(
+    tmp_path: Path, state: str, status: str, severity: str
+) -> None:
+    signals = Signals()
+    telemetry = signals.telemetry(tmp_path, {"now": 1_790_000_000.0})
+    telemetry.dev_run(_record(state=state))
+    (root,) = [s for s in signals.spans.get_finished_spans() if s.parent is None]
+    assert root.status.status_code.name == status
+    (event,) = signals.events("piceli.dev.run.finished")
+    assert event.severity_number.name == severity
+    assert event.attributes["piceli.dev.state"] == state
 
 
 def test_disabled_telemetry_ignores_runs(tmp_path: Path) -> None:
