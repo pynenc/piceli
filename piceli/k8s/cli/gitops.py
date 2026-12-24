@@ -1509,6 +1509,7 @@ def wait(
         Stall,
         Unnamed,
         approval_pending,
+        approve_command,
         outcome,
         retry_cause,
         still_building,
@@ -1656,6 +1657,13 @@ def wait(
     ]
     if failing:
         say("  failing checks: " + "; ".join(failing))
+    if result["state"] == "approval-required":
+        result["approve_command"] = approve_command(
+            env, result.get("plan_hash"), kubeconfig=kubeconfig, context=context,
+            namespace=namespace, state_dir=state_dir, transport=transport,
+        )  # fmt: skip
+        say("approve with:")
+        say(f"  {result['approve_command']}")
     if as_json:
         emit_json(result)
     if result["state"] == "approval-required":
@@ -2319,7 +2327,16 @@ def promote(
             "--wait",
             help="With --from --approve: wait until the host runs the new tag "
             "with its checks passed (exit 0), or report the first failure "
-            "(exit 1) or the timeout (exit 2)",
+            "(exit 1), the timeout (exit 2) or, at once, a publish that waits "
+            "for an approval (exit 4, with the command to run)",
+        ),
+    ] = False,
+    keep_waiting: Annotated[
+        bool,
+        typer.Option(
+            "--keep-waiting",
+            help="With --wait (0.131.0): keep waiting while the publish waits "
+            "for an approval, given elsewhere (the UI, another terminal)",
         ),
     ] = False,
     timeout: Annotated[
@@ -2349,7 +2366,13 @@ def promote(
         if wait:
             from piceli.k8s.cli.gitops_watch import parse_timeout
 
-            waiting = {"timeout": parse_timeout(timeout), "interval": interval}
+            waiting = {
+                "timeout": parse_timeout(timeout),
+                "interval": interval,
+                "keep_waiting": keep_waiting,
+            }
+        elif keep_waiting:
+            reject("promote-invalid", "--keep-waiting goes with --wait")
         promote_host(
             target, from_env, composition=composition, repo=repo, bump=bump,
             approve=approve, kubeconfig=kubeconfig, context=context,
@@ -2361,6 +2384,8 @@ def promote(
         reject("promote-invalid", "--commit goes with --from")
     if wait:
         reject("promote-invalid", "--wait waits for a --from promotion")
+    if keep_waiting:
+        reject("promote-invalid", "--keep-waiting goes with --from --wait")
     if machines is not None:
         reject("promote-invalid", "--machines goes with --from --wait")
     if approve is not None:

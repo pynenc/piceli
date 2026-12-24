@@ -35,7 +35,8 @@ from piceli.k8s.cli.gitops import (
     app,
 )
 
-#: Exit codes of ``--wait`` (``gitops enable``, ``promote --from``).
+#: Exit codes of ``--wait`` (``gitops enable``, ``promote --from``; the last
+#: only ends with :data:`~piceli.cli_contract.EXIT_WAIT_APPROVAL` too).
 EXIT_OK, EXIT_FAILED, EXIT_TIMEOUT = 0, 1, 2
 ALARMS_SCHEMA = "piceli.gitops-alarms.v1"
 #: How long an environment may wait before it is an alarm, when the

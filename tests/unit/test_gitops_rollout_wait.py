@@ -302,6 +302,89 @@ def test_promote_wait_reports_a_failed_publish_or_a_rollback(
     assert code == 2 and body["reason"] == "gitops-wait-timeout"
 
 
+DIGEST = "sha256:" + "d" * 64
+APPROVAL = {"tag": "web-v1.0.1", "state": "approval-required", "plan_digest": DIGEST}
+
+
+def _wait_for_approval(tmp_path: Path, **options: Any) -> tuple[int, dict[str, Any]]:
+    """``wait_host_release`` against a local controller's status directory."""
+    from piceli.k8s.cli import promote
+
+    slept: list[float] = []
+    code, body = promote.wait_host_release(
+        "web-1", "web-v1.0.1", composition=tmp_path / "infra.py",
+        controller=lambda: promote._release_record(
+            None, "web-1", kubeconfig=None, context=None,
+            state_dir=tmp_path / "status", namespace="piceli-system"),
+        timeout=0 if options.pop("once", False) else 60, interval=1,
+        sleep=slept.append, **options,
+    )  # fmt: skip
+    return code, {**body, "slept": slept}
+
+
+@pytest.fixture
+def awaiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DirectoryChannel:
+    monkeypatch.setattr("piceli.k8s.cli.host._target", lambda *a: (None, _Ssh(), None))
+    monkeypatch.setattr(
+        "piceli.hosts.remote.read_status",
+        lambda *a, **k: {"current": {"tag": "web-v1.0.0"}},
+    )
+    channel = DirectoryChannel(tmp_path / "status")
+    channel.publish({**_doc(), "nix_releases": {"web-1": APPROVAL}})
+    return channel
+
+
+def test_promote_wait_returns_at_once_when_the_publish_waits_for_approval(
+    tmp_path: Path, awaiting: DirectoryChannel, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from piceli.cli_contract import EXIT_CODES
+    from piceli.errors import ERRORS
+
+    code, body = _wait_for_approval(tmp_path)
+    assert code == 4 and code in EXIT_CODES
+    assert body["slept"] == []
+    assert body["state"] == "approval-required" and body["plan_hash"] == DIGEST
+    assert body["reason"] == "gitops-wait-approval-required" in ERRORS
+    command = body["approve_command"]
+    assert command == (
+        f"piceli gitops approve web-1 {DIGEST} --state-dir {tmp_path / 'status'}"
+    )
+    assert f"  {command}\n" in capsys.readouterr().err
+    # The command is exact: it records the approval, which the wait then sees.
+    result = CliRunner().invoke(cli, command.split()[1:])
+    assert result.exit_code == 0, result.output
+    code, body = _wait_for_approval(tmp_path, once=True)
+    assert code == 2 and body["reason"] == "gitops-wait-timeout"
+    assert "the publish is approved" in capsys.readouterr().err
+
+
+def test_promote_keep_waiting_waits_through_an_approval(
+    tmp_path: Path, awaiting: DirectoryChannel, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, body = _wait_for_approval(tmp_path, once=True, keep_waiting=True)
+    assert code == 2 and body["state"] == "timed-out"
+    assert f"piceli gitops approve web-1 {DIGEST}" in capsys.readouterr().err
+
+
+def test_promote_wait_ignores_the_approval_of_another_tag(
+    tmp_path: Path, awaiting: DirectoryChannel
+) -> None:
+    other = {**APPROVAL, "tag": "web-v1.0.0"}
+    awaiting.publish({**_doc(), "nix_releases": {"web-1": other}})
+    assert _wait_for_approval(tmp_path, once=True)[0] == 2
+
+
+def test_promote_keep_waiting_needs_wait(tmp_path: Path) -> None:
+    for extra in ([], ["--from", "main"]):
+        result = CliRunner().invoke(
+            cli,
+            ["promote", "wp-1@abcdef1", "--keep-waiting", *extra,
+             "--state-dir", str(tmp_path)],
+        )  # fmt: skip
+        assert result.exit_code == 2
+        assert json.loads(result.stdout)["reason"] == "promote-invalid"
+
+
 def test_promote_wait_needs_from(tmp_path: Path) -> None:
     result = CliRunner().invoke(
         cli, ["promote", "wp-1@abcdef1", "--wait", "--state-dir", str(tmp_path)]
