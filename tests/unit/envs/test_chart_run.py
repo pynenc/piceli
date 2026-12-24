@@ -297,6 +297,19 @@ def test_cluster_wide_objects_are_listed_and_judged(shop: Shop) -> None:
     assert shop.run(approve_if_policy=True)["state"] == "ready"
 
 
+def test_a_missing_right_to_a_cluster_wide_kind_names_the_setting(shop: Shop) -> None:
+    """Helm reads each object while it plans, so it fails before the check."""
+    message = 'cannot get resource "priorityclasses" at the cluster scope'
+    shop.bundle = bundle(*OBJECTS, priority_class())
+    shop.fault("upgrade", "start", "fail", dry=True, message=message)
+    error = refused("chart-cluster-scope", shop.run)
+    assert "allow_cluster" in str(error)
+    # Allowed, but the account has no right to it: Helm's own words.
+    shop.install = dataclasses.replace(shop.install, allow_cluster=("PriorityClass",))
+    shop.fault("upgrade", "start", "fail", dry=True, message=message)
+    assert message in str(refused("chart-plan-failed", shop.run))
+
+
 def test_a_custom_kind_is_asked_of_the_api_server(shop: Shop) -> None:
     custom = {"apiVersion": "example.org/v1", "kind": "ClusterThing", "metadata": {"name": "x"}}  # fmt: skip
     shop.bundle = bundle(custom)
