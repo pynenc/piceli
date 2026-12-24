@@ -290,6 +290,7 @@ class FakeAgent:
         self.server.bind(str(self.path))
         self.server.listen(1)
         self.requests = 0
+        self.closing = False
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
@@ -300,6 +301,8 @@ class FakeAgent:
             except OSError:
                 return
             with conn:
+                if self.closing:
+                    return
                 (length,) = struct.unpack(">I", conn.recv(4, socket.MSG_WAITALL))
                 body = conn.recv(length, socket.MSG_WAITALL)
                 self.requests += 1
@@ -321,7 +324,15 @@ class FakeAgent:
                 conn.sendall(struct.pack(">I", len(answer)) + answer)
 
     def close(self) -> None:
+        """End the thread, then close. Closing a socket another thread waits
+        on does not wake it: it would go on with whatever gets that file
+        number next, and take a connection meant for another test's server."""
+        self.closing = True
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+            wake.connect(str(self.path))
+        self.thread.join(30)
         self.server.close()
+        assert not self.thread.is_alive()
 
 
 @pytest.fixture

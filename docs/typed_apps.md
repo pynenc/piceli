@@ -355,7 +355,7 @@ Kubernetes default. Set `PodDefaults(automount_token=False)` to keep tokens out
 of every pod that is not bound to a declared account, and
 `automount_token=` on a workload to decide for that workload alone.
 
-#### A token for one container only
+### A token for one container only
 
 `automount_token=` is for the whole pod: Kubernetes mounts the token into
 every container, or into none. When only a sidecar or an init container calls

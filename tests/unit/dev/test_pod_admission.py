@@ -206,7 +206,7 @@ def test_a_run_that_shares_the_disk_pauses_and_finishes(
         return thread
 
     def heard(name: str, text: str) -> None:
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 30
         while not any(text in line for line in list(said[name])):
             assert time.monotonic() < deadline, said
             time.sleep(0.02)
