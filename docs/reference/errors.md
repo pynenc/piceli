@@ -122,7 +122,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`candidate-step-timeout`](#error-candidate-step-timeout) | gitops | yes |
 | [`candidate-step-unrecorded-change`](#error-candidate-step-unrecorded-change) | gitops | no |
 | [`chart-artifact-changed`](#error-chart-artifact-changed) | chart | no |
+| [`chart-check-unknown`](#error-chart-check-unknown) | chart | no |
 | [`chart-cluster-scope`](#error-chart-cluster-scope) | envs | no |
+| [`chart-controller-too-old`](#error-chart-controller-too-old) | chart | no |
 | [`chart-empty`](#error-chart-empty) | chart | no |
 | [`chart-helm-missing`](#error-chart-helm-missing) | envs | no |
 | [`chart-interrupted`](#error-chart-interrupted) | envs | yes |
@@ -132,6 +134,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`chart-plan-failed`](#error-chart-plan-failed) | envs | no |
 | [`chart-push-failed`](#error-chart-push-failed) | chart | yes |
 | [`chart-release-busy`](#error-chart-release-busy) | envs | yes |
+| [`chart-right-missing`](#error-chart-right-missing) | chart | yes |
 | [`chart-rollback-failed`](#error-chart-rollback-failed) | envs | no |
 | [`chart-secret-missing`](#error-chart-secret-missing) | envs | no |
 | [`chart-secret-value`](#error-chart-secret-value) | chart | no |
@@ -379,6 +382,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`gitops-controller-locked`](#error-gitops-controller-locked) | gitops | yes |
 | [`gitops-empty`](#error-gitops-empty) | gitops | no |
 | [`gitops-env-stop-declared`](#error-gitops-env-stop-declared) | gitops | no |
+| [`gitops-env-stop-unsupported`](#error-gitops-env-stop-unsupported) | gitops | no |
 | [`gitops-git-failed`](#error-gitops-git-failed) | gitops | yes |
 | [`gitops-history-unavailable`](#error-gitops-history-unavailable) | gitops | yes |
 | [`gitops-image-unpinned`](#error-gitops-image-unpinned) | gitops | no |
@@ -4945,6 +4949,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Remove `stopped=True` from the environment in the composition and push it; the controller starts it on its next poll.
 - **Retry-safe:** no
 
+(error-gitops-env-stop-unsupported)=
+### `gitops-env-stop-unsupported`
+
+**Chart environment is not stopped.** `piceli env stop ENV` or `piceli env start ENV` named an environment that installs a Helm chart (`Environment(chart=...)`): Helm owns its workloads, and Piceli does not scale them.
+
+- **Fix:** Set the chart's own replicas value in `ChartInstall(values=...)` and push it, or uninstall the release with `helm uninstall RELEASE -n NAMESPACE`.
+- **Retry-safe:** no
+
 (error-gitops-git-failed)=
 ### `gitops-git-failed`
 
@@ -6269,6 +6281,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Run `piceli chart publish` without `--approve`, review the new digest and approve it.
 - **Retry-safe:** no
 
+(error-chart-check-unknown)=
+### `chart-check-unknown`
+
+**Check of an object the chart does not install.** A check of the pipeline names a Service or workload that the environment's chart does not have, or renders only with a value that is off. It would test nothing, so nothing was planned.
+
+- **Fix:** Set the value that renders the object in `ChartInstall(values=...)`, or point the check at an object of the chart; `piceli bundle TARGET --helm --out DIR` shows them.
+- **Retry-safe:** no
+
+(error-chart-controller-too-old)=
+### `chart-controller-too-old`
+
+**Controller too old for a chart environment.** The composition declares `Environment(chart=...)`, and `--image` is a controller of a version that does not know it. Nothing was changed.
+
+- **Fix:** Pass the `--image` of piceli 0.134.0 or later (the release notes list the digests).
+- **Retry-safe:** no
+
 (error-chart-empty)=
 ### `chart-empty`
 
@@ -6299,6 +6327,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Chart push failed.** The registry refused or broke off the push. The detail is withheld because it could contain server messages.
 
 - **Fix:** Check the registry, the path and `--credentials`, then run the same command again; pushes are content-addressed.
+- **Retry-safe:** yes
+
+(error-chart-right-missing)=
+### `chart-right-missing`
+
+**Controller may not install a cluster-wide kind.** The environment's chart may create cluster-wide kinds (`ChartInstall(allow_cluster=...)`), and the API says the controller has no right to them. Helm was not started.
+
+- **Fix:** Run `piceli gitops enable` again with `--chart-cluster-kinds` (or `--cluster-rbac` for ClusterRole and ClusterRoleBinding), review the plan and approve it.
 - **Retry-safe:** yes
 
 (error-chart-secret-value)=

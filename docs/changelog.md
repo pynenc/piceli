@@ -4,6 +4,33 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.134.0
+
+- **An environment can install the Helm chart your clients get.**
+  `Environment(chart=ChartInstall(chart=HelmChart(...), release="shop"))` builds the images, builds
+  the chart with their digests and runs `helm upgrade --install` on every deploy, as a client does.
+  Piceli keeps the plan, the approval, the checks and the history. So your own cluster finds a broken
+  upgrade before a client does. Preview. See {doc}`chart_environments`.
+- **You see the changes before you approve them.** The plan lists each object that Helm would create,
+  change or delete, the hooks that run and the objects Helm keeps.
+- **Secret values stay out of sight.** `secret_values=SecretValues("shop-values", {"token":
+  "pollToken"})` reads them from a Secret in the namespace. They reach Helm through a private file in
+  memory, never through arguments, plans or errors. A plain value for a secret input is refused. Helm
+  itself keeps the values in its release Secret in that namespace.
+- **A killed deploy recovers.** The next run goes on with the approval already given. Only a first
+  install that was cut off is uninstalled first, after a new approval. A release that another `helm`
+  left busy is never touched.
+- **Failures say why.** A workload that does not start is reported with its cause.
+  `rollback_on_failure=True` goes back to the revision deployed before; it is off by default.
+- **Cluster-wide objects need the owner's yes.** `piceli gitops enable --chart-cluster-kinds` gives the
+  controller exactly the kinds listed in `allow_cluster`. A missing right stops the deploy before Helm
+  starts.
+- **To use it, run `piceli gitops enable` with the 0.134.0 controller image first.** That image contains
+  Helm 4.3.0. Then add the environment, in a new namespace, and run `gitops enable` once more.
+- **A cancelled development run is no longer sent as an error.** Its OpenTelemetry event is `INFO`
+  and the status of its root span is unset. `piceli.dev.state` is still `cancelled`, and `error.type`
+  still says why.
+
 ## Version 0.133.0
 
 - **A release as one run of the controller.** `Release("shop", candidate="staging",
