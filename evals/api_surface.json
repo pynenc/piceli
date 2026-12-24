@@ -196,8 +196,10 @@
     "fallback",
     "fallback_after",
     "fallback_for",
+    "filtered",
     "from_dict",
     "secret",
+    "sent",
     "targets",
     "to_dict",
     "variables",
@@ -2211,11 +2213,16 @@
     "argv",
     "command",
     "desktop",
+    "events",
+    "filtered",
+    "gets",
     "kind",
     "label",
     "ntfy",
+    "only",
     "send",
     "send_message",
+    "slack",
     "timeout",
     "to_dict",
     "variables",
@@ -2225,6 +2232,8 @@
    ],
    "init": [
     "argv",
+    "events",
+    "only",
     "timeout",
     "when"
    ],
@@ -2235,11 +2244,19 @@
      "when"
     ],
     "desktop": [
+     "events",
+     "only",
      "timeout",
      "when"
     ],
+    "gets": [
+     "environment",
+     "event"
+    ],
     "label": [],
     "ntfy": [
+     "events",
+     "only",
      "timeout",
      "token_env",
      "url",
@@ -2254,13 +2271,22 @@
      "text",
      "title"
     ],
+    "slack": [
+     "events",
+     "only",
+     "timeout",
+     "url_env",
+     "when"
+    ],
     "to_dict": [],
     "variables": [],
     "wanted": [
      "summary"
     ],
     "webhook": [
+     "events",
      "headers_env",
+     "only",
      "timeout",
      "url",
      "url_env",
@@ -2271,6 +2297,7 @@
     "command": "CommandNotify",
     "desktop": "DesktopNotify",
     "ntfy": "NtfyNotify",
+    "slack": "SlackNotify",
     "webhook": "WebhookNotify"
    }
   },
@@ -3288,11 +3315,16 @@
    "attrs": [
     "command",
     "desktop",
+    "events",
+    "filtered",
+    "gets",
     "kind",
     "label",
     "ntfy",
+    "only",
     "send",
     "send_message",
+    "slack",
     "timeout",
     "to_dict",
     "variables",
@@ -3301,6 +3333,8 @@
     "when"
    ],
    "init": [
+    "events",
+    "only",
     "timeout",
     "when"
    ],
@@ -3311,11 +3345,19 @@
      "when"
     ],
     "desktop": [
+     "events",
+     "only",
      "timeout",
      "when"
     ],
+    "gets": [
+     "environment",
+     "event"
+    ],
     "label": [],
     "ntfy": [
+     "events",
+     "only",
      "timeout",
      "token_env",
      "url",
@@ -3330,13 +3372,22 @@
      "text",
      "title"
     ],
+    "slack": [
+     "events",
+     "only",
+     "timeout",
+     "url_env",
+     "when"
+    ],
     "to_dict": [],
     "variables": [],
     "wanted": [
      "summary"
     ],
     "webhook": [
+     "events",
      "headers_env",
+     "only",
      "timeout",
      "url",
      "url_env",
@@ -3347,6 +3398,7 @@
     "command": "CommandNotify",
     "desktop": "DesktopNotify",
     "ntfy": "NtfyNotify",
+    "slack": "SlackNotify",
     "webhook": "WebhookNotify"
    }
   },
@@ -7382,11 +7434,16 @@
    "attrs": [
     "command",
     "desktop",
+    "events",
+    "filtered",
+    "gets",
     "kind",
     "label",
     "ntfy",
+    "only",
     "send",
     "send_message",
+    "slack",
     "timeout",
     "to_dict",
     "variables",
@@ -7395,6 +7452,8 @@
     "when"
    ],
    "init": [
+    "events",
+    "only",
     "timeout",
     "when"
    ],
@@ -7405,11 +7464,19 @@
      "when"
     ],
     "desktop": [
+     "events",
+     "only",
      "timeout",
      "when"
     ],
+    "gets": [
+     "environment",
+     "event"
+    ],
     "label": [],
     "ntfy": [
+     "events",
+     "only",
      "timeout",
      "token_env",
      "url",
@@ -7424,13 +7491,22 @@
      "text",
      "title"
     ],
+    "slack": [
+     "events",
+     "only",
+     "timeout",
+     "url_env",
+     "when"
+    ],
     "to_dict": [],
     "variables": [],
     "wanted": [
      "summary"
     ],
     "webhook": [
+     "events",
      "headers_env",
+     "only",
      "timeout",
      "url",
      "url_env",
@@ -7441,6 +7517,7 @@
     "command": "CommandNotify",
     "desktop": "DesktopNotify",
     "ntfy": "NtfyNotify",
+    "slack": "SlackNotify",
     "webhook": "WebhookNotify"
    }
   },
@@ -7448,11 +7525,16 @@
    "attrs": [
     "command",
     "desktop",
+    "events",
+    "filtered",
+    "gets",
     "kind",
     "label",
     "ntfy",
+    "only",
     "send",
     "send_message",
+    "slack",
     "timeout",
     "to_dict",
     "token_env",
@@ -7464,6 +7546,8 @@
     "when"
    ],
    "init": [
+    "events",
+    "only",
     "timeout",
     "token_env",
     "url",
@@ -7477,11 +7561,19 @@
      "when"
     ],
     "desktop": [
+     "events",
+     "only",
      "timeout",
      "when"
     ],
+    "gets": [
+     "environment",
+     "event"
+    ],
     "label": [],
     "ntfy": [
+     "events",
+     "only",
      "timeout",
      "token_env",
      "url",
@@ -7496,13 +7588,22 @@
      "text",
      "title"
     ],
+    "slack": [
+     "events",
+     "only",
+     "timeout",
+     "url_env",
+     "when"
+    ],
     "to_dict": [],
     "variables": [],
     "wanted": [
      "summary"
     ],
     "webhook": [
+     "events",
      "headers_env",
+     "only",
      "timeout",
      "url",
      "url_env",
@@ -7513,6 +7614,7 @@
     "command": "CommandNotify",
     "desktop": "DesktopNotify",
     "ntfy": "NtfyNotify",
+    "slack": "SlackNotify",
     "webhook": "WebhookNotify"
    }
   },
@@ -11118,6 +11220,99 @@
    ],
    "methods": {}
   },
+  "SlackNotify": {
+   "attrs": [
+    "command",
+    "desktop",
+    "events",
+    "filtered",
+    "gets",
+    "kind",
+    "label",
+    "ntfy",
+    "only",
+    "send",
+    "send_message",
+    "slack",
+    "timeout",
+    "to_dict",
+    "url_env",
+    "variables",
+    "wanted",
+    "webhook",
+    "when"
+   ],
+   "init": [
+    "events",
+    "only",
+    "timeout",
+    "url_env",
+    "when"
+   ],
+   "methods": {
+    "command": [
+     "argv",
+     "timeout",
+     "when"
+    ],
+    "desktop": [
+     "events",
+     "only",
+     "timeout",
+     "when"
+    ],
+    "gets": [
+     "environment",
+     "event"
+    ],
+    "label": [],
+    "ntfy": [
+     "events",
+     "only",
+     "timeout",
+     "token_env",
+     "url",
+     "url_env",
+     "when"
+    ],
+    "send": [
+     "summary"
+    ],
+    "send_message": [
+     "payload",
+     "text",
+     "title"
+    ],
+    "slack": [
+     "events",
+     "only",
+     "timeout",
+     "url_env",
+     "when"
+    ],
+    "to_dict": [],
+    "variables": [],
+    "wanted": [
+     "summary"
+    ],
+    "webhook": [
+     "events",
+     "headers_env",
+     "only",
+     "timeout",
+     "url",
+     "url_env",
+     "when"
+    ]
+   },
+   "returns": {
+    "command": "CommandNotify",
+    "desktop": "DesktopNotify",
+    "ntfy": "NtfyNotify",
+    "slack": "SlackNotify",
+    "webhook": "WebhookNotify"
+   }
+  },
   "Smoke": {
    "attrs": [
     "command",
@@ -12353,12 +12548,17 @@
    "attrs": [
     "command",
     "desktop",
+    "events",
+    "filtered",
+    "gets",
     "headers_env",
     "kind",
     "label",
     "ntfy",
+    "only",
     "send",
     "send_message",
+    "slack",
     "timeout",
     "to_dict",
     "url",
@@ -12369,7 +12569,9 @@
     "when"
    ],
    "init": [
+    "events",
     "headers_env",
+    "only",
     "timeout",
     "url",
     "url_env",
@@ -12382,11 +12584,19 @@
      "when"
     ],
     "desktop": [
+     "events",
+     "only",
      "timeout",
      "when"
     ],
+    "gets": [
+     "environment",
+     "event"
+    ],
     "label": [],
     "ntfy": [
+     "events",
+     "only",
      "timeout",
      "token_env",
      "url",
@@ -12401,13 +12611,22 @@
      "text",
      "title"
     ],
+    "slack": [
+     "events",
+     "only",
+     "timeout",
+     "url_env",
+     "when"
+    ],
     "to_dict": [],
     "variables": [],
     "wanted": [
      "summary"
     ],
     "webhook": [
+     "events",
      "headers_env",
+     "only",
      "timeout",
      "url",
      "url_env",
@@ -12418,6 +12637,7 @@
     "command": "CommandNotify",
     "desktop": "DesktopNotify",
     "ntfy": "NtfyNotify",
+    "slack": "SlackNotify",
     "webhook": "WebhookNotify"
    }
   },
@@ -15869,6 +16089,8 @@
    "git-timed-out",
    "git-unavailable",
    "gitops-alarm-failed",
+   "gitops-alarm-test-unanswered",
+   "gitops-alarm-test-unsupported",
    "gitops-approval-stale",
    "gitops-artifact-changed",
    "gitops-build-cancelled",
@@ -18825,5 +19047,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.131.0"
+ "version": "0.132.0"
 }

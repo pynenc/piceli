@@ -90,7 +90,8 @@ ones under **Needs the owner's approval**, and show what will happen first.
   `node-disk-pressure`, and a build cache over its budget,
   `cache-over-budget`) and its failed sends. Read-only. On either disk
   alarm, report it with the node or cache it names; emptying a cache is
-  in the approval table below.
+  in the approval table below. 0.132.0: "to any target" with `no-target`
+  means that the targets' `only=` and `events=` leave this alarm out: report it.
 - `piceli gitops history [ENV] [--limit N] [--json]`, `piceli gitops show
   RUN [--logs] [--artifacts] [--env E] [--json]` and `piceli gitops compare ENV [A] [B] [--json]`
   (0.38.0): the controller's deployment history, read-only, as the UI's
@@ -148,6 +149,7 @@ ones under **Needs the owner's approval**, and show what will happen first.
 | `piceli gitops build` (0.26.0) | `piceli gitops build NAME [--ref TAG\|COMMIT] [--approve DIGEST]`: Asks the controller to build a NixRelease (that ref; the newest without one) or an environment's images now, recorded as triggered by `cli` with the requester | The owner's go-ahead; the build still goes through the gate, plan and approval. `--approve DIGEST` **is** the owner's approval: pass it only with the exact digest the owner approved |
 | `piceli gitops cancel` (0.26.0) | Cancels a NixRelease's or environment's queued or running build (a build host stops at its next stage) | The owner's go-ahead |
 | `piceli gitops rebuild` (0.22.0) | Asks the controller to rebuild every deployed image a build host (or the builder node) built (`--since`: builds that ended later): it drops their cached builds and deploys each environment that runs one | The owner's go-ahead after `piceli gitops suspects --host NAME` showed the images; the deploys still need each environment's usual approval and checks |
+| `piceli gitops alarms test` (0.132.0) | Asks the controller to send one message marked TEST to each alarm target (`--target N`: one of them): people receive it. Exit 1: a target did not accept it | The owner's go-ahead to write to those channels |
 | `piceli gitops release-host` (0.22.0) | Asks the controller to forget a build host's or the builder node's health events: it claims and builds again | Only when the owner says the machine is fixed or innocent (a memory test passed); never to get a build through |
 | `piceli gitops cache clear` (0.19.0) | Asks the controller to empty the cluster build cache (or some crates); the next release builds are cold | When a release build keeps failing on a cached artifact; prefer `--crate` |
 | `piceli gitops run` | The controller loop itself (normally only inside its Deployment); deploys and tears down branch environments | Never run it yourself unless the owner asked for a local `--once` poll |

@@ -120,6 +120,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli env up`](#cli-env-up) | Deploy BRANCH into its namespace (created when absent), isolated. | writes | yes |
 | [`piceli envs`](#cli-envs) | List every environment: branch, namespace, commit, deploy state, health, age. | reads | no |
 | [`piceli gitops alarms`](#cli-gitops-alarms) | The controller's alarms: failed or waiting environments, failed Nix releases, a composition that does not import, a new version. With --follow, each new one also as a desktop notification. | reads | no |
+| [`piceli gitops alarms test`](#cli-gitops-alarms-test) | Ask the controller to send one test message to each alarm target, and print which accepted it. Exit 1 when one did not. | writes | no |
 | [`piceli gitops approve`](#cli-gitops-approve) | Approve the pending plan of ENV; the controller applies it on its next poll. | writes | yes |
 | [`piceli gitops build`](#cli-gitops-build) | Ask the controller to build NAME now: a NixRelease plans --ref, an environment rebuilds its images; the same gate, plan and approval apply. | writes | no |
 | [`piceli gitops builds`](#cli-gitops-builds) | List every build the controller knows (NixRelease publishes, image builds, train handoffs): trigger, commit, host, stage, step times, log tail, targets. | reads | no |
@@ -2022,7 +2023,34 @@ The controller's alarms: failed or waiting environments, failed Nix releases, a 
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.28.0. Read-only. Each alarm is shown once per run of the command (a resolved one once more); --follow keeps reading every --interval seconds (--polls N stops after N reads). --json prints piceli.gitops-alarms.v1 with each alarm as piceli.alarm.v1. The controller itself sends to the ntfy and webhook targets of Controller(alarms=Alarms(...)).
+- **Notes:** 0.28.0. Read-only. Each alarm is shown once per run of the command (a resolved one once more); --follow keeps reading every --interval seconds (--polls N stops after N reads). --json prints piceli.gitops-alarms.v1 with each alarm as piceli.alarm.v1. The controller itself sends to the ntfy, webhook and Slack targets of Controller(alarms=Alarms(...)). 0.132.0: --follow raises on the desktop what Notify.desktop(only=, events=) chooses; it prints all.
+
+(cli-gitops-alarms-test)=
+### `piceli gitops alarms test`
+
+Ask the controller to send one test message to each alarm target, and print which accepted it. Exit 1 when one did not.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--target` | integer |  | Only this target, counted from 1 in the declared order (default: every target) |
+| `--timeout` | text | `2m` | How long to wait for the controller's answer |
+| `--kubeconfig` | path |  | Explicit kubeconfig file (never ~/.kube/config or KUBECONFIG) |
+| `--context` | text |  | Kubeconfig context (required with --kubeconfig) |
+| `--namespace` | text | `piceli-system` | The controller's namespace |
+| `--state-dir` | path |  | A local controller's state directory instead of a cluster (the one `gitops run --once --state-dir` uses) |
+| `--transport` | text | `https` | https, or loopback-http for a local test API |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** kubeconfig or --state-dir, the controller's status
+- **Writes:** --state-dir requests (local controller)
+- **Cluster:** writes
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.132.0. People receive the message: it says TEST in its title (webhook: piceli.alarm.v1 with event and state test). It is sent by the controller, with the Secret and network path of a real alarm, and ignores only=, events= and when=. --target N: the Nth declared target. Targets are named by kind and variable, never a URL. Exit 1: a target did not accept it. --json prints piceli.gitops-alarm-test.v1.
 
 (cli-gitops-approve)=
 ### `piceli gitops approve`

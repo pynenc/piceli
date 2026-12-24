@@ -1103,6 +1103,7 @@ When a run ends, its notifiers run one after the other, each within its
 | `Notify.command(argv, when="always", timeout=10)` | runs `argv` with the summary JSON on stdin; exit 0 is success |
 | `Notify.webhook(url=None, *, url_env=None, headers_env=None, when="always", timeout=10)` | `POST`s the summary JSON; the URL is given or read from `url_env` (a webhook URL that is a secret stays out of the spec), each header from the variable `headers_env` names; a 2xx is success |
 | `Notify.desktop(when="always", timeout=10)` | a desktop notification with the headline: `osascript` on macOS, `notify-send` elsewhere; skipped when neither exists |
+| `Notify.slack(*, url_env, when="always", timeout=10)` (0.132.0) | the headline as a Slack message; `url_env` names the variable that holds the incoming webhook's URL |
 
 `when="failure"` sends only for a run that is not ok. A run that raises
 midway (a Git failure, a crash, Ctrl-C) is notified too: see

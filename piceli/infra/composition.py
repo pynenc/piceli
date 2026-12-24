@@ -149,6 +149,20 @@ class Composition:
             why = steps_declared(candidate, self)
             if why is not None:
                 raise _invalid(why)
+        alarms: Any = getattr(controller, "alarms", None)
+        if alarms is not None:  # 0.132.0: an alarm that no target would get
+            from piceli.gitops.alarms import unreached
+
+            subjects: list[str] = []
+            for item in self.environments:
+                subjects += (
+                    item.branches.patterns
+                    if isinstance(item, BranchEnvironments)
+                    else [item.name]
+                )
+            why = unreached(alarms, subjects)
+            if why is not None:
+                raise _invalid(why)
         spaces = [item.namespace for item in named]
         if len(set(spaces)) != len(spaces):
             raise _invalid("two environments share a namespace")

@@ -2385,6 +2385,8 @@ class CompositionController:
                     self._preview(key, body)
                 elif kind == "candidate":  # 0.83.0: piceli gitops candidate
                     self._candidate_request(body)
+                elif kind == "alarm-test":  # 0.132.0: piceli gitops alarms test
+                    self._alarm_test(key, body)
                 else:
                     raise GitOpsError("gitops-request-invalid", "unknown request kind")
                 self._host_seen(str(kind), body, ok=True)
@@ -5048,6 +5050,22 @@ class CompositionController:
             )
         except Exception as error:  # never fail a poll on it
             self.log(f"alarms not evaluated ({type(error).__name__})")
+
+    def _alarm_test(self, key: str, body: Mapping[str, Any]) -> None:
+        """``piceli gitops alarms test`` (0.132.0): one test message per
+        target, answered at once in the status (a deploy may follow)."""
+        from piceli.gitops.alarms import MAX_TESTS
+
+        if self.alarm_sender is None:
+            raise GitOpsError(
+                "gitops-request-invalid", "the controller declares no alarm targets"
+            )
+        at = _iso(self.clock())
+        results = self.alarm_sender.test(self.composition.name, at, body.get("target"))
+        memory = self.state.setdefault("alarms", {})
+        answer = {"request": key, "at": at, "targets": results}
+        memory["tests"] = [*(memory.get("tests") or ()), answer][-MAX_TESTS:]
+        self._publish()
 
     # ------------------------------------------------------------ reach, rollout
     def _contact(self, cluster: str, *, fresh: bool = False) -> dict[str, Any]:

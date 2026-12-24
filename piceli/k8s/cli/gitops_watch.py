@@ -3,6 +3,8 @@
 - ``piceli gitops alarms [--follow]``: the controller's alarms
   (:mod:`piceli.gitops.alarms`) as they stand, and with ``--follow`` each
   new one as a desktop notification while the command runs.
+- ``piceli gitops alarms test [--target N]`` (0.132.0): ask the controller
+  for one test message per alarm target; which of them accepted it.
 - :func:`wait_rollout`: what ``piceli gitops enable --wait`` runs after the
   install: progress lines until every environment runs its revision with
   its checks passed, or the first failure.
@@ -23,6 +25,7 @@ from typing import Annotated, Any
 import typer
 
 from piceli.cli_contract import emit_json, reject, say
+from piceli.k8s.cli.access import _AccessGroup, _DefaultCommand
 from piceli.k8s.cli.gitops import (
     ContextOption,
     JsonOption,
@@ -39,6 +42,9 @@ from piceli.k8s.cli.gitops import (
 #: only ends with :data:`~piceli.cli_contract.EXIT_WAIT_APPROVAL` too).
 EXIT_OK, EXIT_FAILED, EXIT_TIMEOUT = 0, 1, 2
 ALARMS_SCHEMA = "piceli.gitops-alarms.v1"
+ALARM_TEST_SCHEMA = "piceli.gitops-alarm-test.v1"
+#: Seconds between two reads of the status while ``alarms test`` waits.
+TEST_READ_SECONDS = 2.0
 #: How long an environment may wait before it is an alarm, when the
 #: controller declares no ``Alarms`` (seconds).
 DEFAULT_WAITING = 600
@@ -142,7 +148,16 @@ def _waiting_seconds(document: dict[str, Any], given: str | None) -> float:
     return float(declared) if isinstance(declared, int | float) else DEFAULT_WAITING
 
 
-@app.command("alarms")
+class _AlarmsGroup(_AccessGroup):
+    """``piceli gitops alarms [--follow]`` lists; ``alarms test`` tests."""
+
+    default_command = "list"
+
+
+alarms_app = typer.Typer(cls=_AlarmsGroup, rich_markup_mode=None)
+
+
+@alarms_app.command("list", hidden=True, cls=_DefaultCommand)
 def alarms(
     kubeconfig: KubeconfigOption = None,
     context: ContextOption = None,
@@ -189,11 +204,12 @@ def alarms(
     releases, a composition that does not import, a new version. With
     --follow, each new one also as a desktop notification."""
     from piceli.gitops import GitOpsError
-    from piceli.gitops.alarms import FAILED_CODE, changes
+    from piceli.gitops.alarms import FAILED_CODE, changes, desktop_wants
     from piceli.train.notify import DesktopNotify, deliver_all
 
     memory: dict[str, Any] = {}
     seen_failures: set[str] = set()
+    raised: set[str] = set()  # 0.132.0: alarms shown on the desktop
     found: list[dict[str, Any]] = []
     reads = 0
     unread: str | None = None
@@ -212,6 +228,7 @@ def alarms(
             reads += 1
             if document is not None:
                 composition = (document.get("controller") or {}).get("composition")
+                sent = (document.get("controller") or {}).get("alarms") or {}
                 now = time.time()
                 for alarm in changes(
                     memory, document, now, _waiting_seconds(document, waiting_after)
@@ -222,12 +239,20 @@ def alarms(
                     say(
                         f"{'ok' if alarm.ok else 'ALARM'} {alarm.title.removeprefix('piceli: ')}: {alarm.text}"
                     )
-                    if follow and desktop:
+                    # 0.132.0: Notify.desktop(only=, events=); "over" is shown
+                    # when the alarm was.
+                    if alarm.state == "resolved":
+                        wanted = alarm.key in raised
+                        raised.discard(alarm.key)
+                    else:
+                        wanted = desktop_wants(sent, alarm)
+                        if wanted:
+                            raised.add(alarm.key)
+                    if follow and desktop and wanted:
                         deliver_all(
                             [DesktopNotify()], payload, say,
                             message=(alarm.title, alarm.text), code=FAILED_CODE,
                         )  # fmt: skip
-                sent = (document.get("controller") or {}).get("alarms") or {}
                 for failure in sent.get("failures") or ():
                     key = f"{failure.get('at')}:{failure.get('target')}:{failure.get('alarm')}"
                     if key not in seen_failures:
@@ -260,3 +285,135 @@ def alarms(
                 time.sleep(interval)
             except KeyboardInterrupt:  # pragma: no cover - interactive
                 return
+
+
+def _testable(document: dict[str, Any], target: int | None) -> None:
+    """Refuse a test the controller cannot answer, before asking it."""
+    controller = document.get("controller") or {}
+    if not controller:
+        reject(
+            "gitops-request-invalid",
+            "the controller has not published its status yet: try again after its "
+            "first poll",
+        )
+    view = controller.get("alarms")
+    if not view:
+        reject(
+            "gitops-request-invalid",
+            "the controller declares no alarm targets "
+            "(Controller(alarms=Alarms(targets=[...])))",
+        )
+    if "tests" not in view:
+        reject(
+            "gitops-alarm-test-unsupported",
+            f"the controller runs piceli {controller.get('version')}, which cannot "
+            "test its alarms",
+        )
+    labels = list(view.get("targets") or ())
+    if target is not None and target > len(labels):
+        reject(
+            "gitops-request-invalid",
+            f"--target {target}: the controller has {len(labels)} alarm target(s)",
+        )
+    asked = labels if target is None else [labels[target - 1]]
+    if all(label == "desktop" for label in asked):
+        reject(
+            "gitops-request-invalid",
+            "the controller sends nothing to this target: a desktop notification "
+            "comes from piceli gitops alarms --follow on your machine",
+        )
+
+
+@alarms_app.command("test")
+def alarms_test(
+    target: Annotated[
+        int | None,
+        typer.Option(
+            "--target",
+            help="Only this target, counted from 1 in the declared order "
+            "(default: every target)",
+            min=1,
+        ),
+    ] = None,
+    timeout: Annotated[
+        str,
+        typer.Option("--timeout", help="How long to wait for the controller's answer"),
+    ] = "2m",
+    kubeconfig: KubeconfigOption = None,
+    context: ContextOption = None,
+    namespace: NamespaceOption = "piceli-system",
+    state_dir: StateDirOption = None,
+    transport: TransportOption = "https",
+    as_json: JsonOption = False,
+) -> None:
+    """Ask the controller to send one test message to each alarm target, and
+    print which accepted it. Exit 1 when one did not."""
+    from piceli.gitops import GitOpsError
+    from piceli.gitops.alarms import FAILED_CODE
+    from piceli.gitops.state import alarm_test_request
+
+    limit = parse_timeout(timeout)
+    answer: dict[str, Any] | None = None
+    with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
+        with _guard():
+            _testable(channel.read_status() or {}, target)
+            key, body = alarm_test_request(target)
+            channel.add_request(key, body)
+        say("test requested; waiting for the controller")
+        deadline = time.monotonic() + limit
+        while answer is None and time.monotonic() < deadline:
+            time.sleep(min(TEST_READ_SECONDS, limit))
+            try:
+                document = channel.read_status() or {}
+            except GitOpsError:  # the API server may be busy: until the timeout
+                continue
+            for entry in document.get("rejected_requests") or ():
+                if entry.get("request") == key:
+                    reject(
+                        "gitops-request-invalid",
+                        f"the controller rejected the test: {entry.get('message')}",
+                    )
+            view = (document.get("controller") or {}).get("alarms") or {}
+            answer = next(
+                (i for i in view.get("tests") or () if i.get("request") == key), None
+            )
+        if answer is None:
+            try:
+                channel.remove_requests([key])  # no surprise message later
+            except GitOpsError:
+                say("the request could not be withdrawn: a test message may still come")
+            reject(
+                "gitops-alarm-test-unanswered",
+                f"the controller did not answer within {timeout}",
+            )
+    results = list(answer.get("targets") or ())
+    for item in results:
+        state, why = item.get("state"), item.get("why")
+        if state == "sent":
+            text = "accepted"
+        elif state == "skipped":
+            text = "not tested (piceli gitops alarms --follow raises it here)"
+        else:
+            text = f"NOT accepted ({why}) [{FAILED_CODE}]"
+            if str(why).endswith(" unset"):
+                text += (
+                    ": the controller has no value for it; add the key to the "
+                    "Alarms(secret=) Secret, then restart the controller"
+                )
+        say(f"{item.get('target')}  {item.get('label')}: {text}")
+    failed = any(item.get("state") not in {"sent", "skipped"} for item in results)
+    if as_json:
+        emit_json(
+            {
+                "schema": ALARM_TEST_SCHEMA,
+                "state": "failed" if failed else "succeeded",
+                **({"reason": FAILED_CODE} if failed else {}),
+                "at": answer.get("at"),
+                "targets": results,
+            }
+        )
+    if failed:
+        raise typer.Exit(1)
+
+
+app.add_typer(alarms_app, name="alarms", help=alarms.__doc__)

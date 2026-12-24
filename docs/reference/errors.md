@@ -356,6 +356,8 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`git-timed-out`](#error-git-timed-out) | inputs | yes |
 | [`git-unavailable`](#error-git-unavailable) | inputs | no |
 | [`gitops-alarm-failed`](#error-gitops-alarm-failed) | gitops | yes |
+| [`gitops-alarm-test-unanswered`](#error-gitops-alarm-test-unanswered) | gitops | yes |
+| [`gitops-alarm-test-unsupported`](#error-gitops-alarm-test-unsupported) | gitops | no |
 | [`gitops-approval-stale`](#error-gitops-approval-stale) | gitops | yes |
 | [`gitops-artifact-changed`](#error-gitops-artifact-changed) | gitops | no |
 | [`gitops-build-cancelled`](#error-gitops-build-cancelled) | gitops | yes |
@@ -4816,10 +4818,26 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-gitops-alarm-failed)=
 ### `gitops-alarm-failed`
 
-**Controller alarm not sent.** A target of `Controller(alarms=Alarms(...))` (ntfy or a webhook) refused the alarm, timed out, or its URL or token variable is unset (the key is missing from the `Alarms(secret=)` Secret). The poll and the deploys go on; the failure is listed under `controller.alarms.failures` in the status.
+**Controller alarm not sent.** A target of `Controller(alarms=Alarms(...))` (ntfy, a webhook or Slack) refused the alarm, timed out, or its URL or token variable is unset (the key is missing from the `Alarms(secret=)` Secret). With `only=` or `events=` (0.132.0): no target takes this alarm (`why`: `no-target`), because the environments changed after the controller was installed. The poll and the deploys go on; the failure is listed under `controller.alarms.failures` in the status.
 
-- **Fix:** Check the target's URL, that the Secret named by `Alarms(secret=)` has a key for each variable the targets name, and that the controller can reach the target; `piceli gitops alarms` shows the failed sends.
+- **Fix:** Check the target's URL, that the Secret named by `Alarms(secret=)` has a key for each variable the targets name, and that the controller can reach the target; `piceli gitops alarms` shows the failed sends and `piceli gitops alarms test` tries every target. For `no-target`, widen a target and run `piceli gitops enable` again.
 - **Retry-safe:** yes
+
+(error-gitops-alarm-test-unanswered)=
+### `gitops-alarm-test-unanswered`
+
+**Controller did not answer the alarm test.** The controller did not handle the test request before `--timeout`: it is in a long step (a build or a deploy), it is not running, or its composition was never imported. The request was withdrawn when possible.
+
+- **Fix:** Check `piceli gitops status`, then run the test again, with a larger `--timeout` during a long step.
+- **Retry-safe:** yes
+
+(error-gitops-alarm-test-unsupported)=
+### `gitops-alarm-test-unsupported`
+
+**Controller too old to test its alarms.** `piceli gitops alarms test` asks the controller to send the messages, and this controller runs a Piceli older than 0.132.0, which does not know the request. Nothing was sent.
+
+- **Fix:** Upgrade the controller with `piceli gitops enable`, then run the test again.
+- **Retry-safe:** no
 
 (error-gitops-approval-stale)=
 ### `gitops-approval-stale`

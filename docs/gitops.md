@@ -2131,7 +2131,8 @@ controller = Controller(
 
 The targets are the merge train's notifiers ({doc}`train`):
 `Notify.ntfy(url)` posts a short text to an [ntfy](https://ntfy.sh) topic,
-`Notify.webhook(url)` posts the alarm as JSON (`piceli.alarm.v1`), and
+`Notify.webhook(url)` posts the alarm as JSON (`piceli.alarm.v1`),
+`Notify.slack(url_env=)` (0.132.0) posts to a Slack channel (below), and
 `Notify.desktop()` is a desktop notification on your machine (below).
 `when="failure"` skips the "recovered" and "restarted" messages.
 
@@ -2165,6 +2166,48 @@ problem ends it sends one message (`staging recovered (was
 component-build-failed)`); a branch environment that is torn down sends
 nothing more.
 
+**Different targets for different alarms** (0.132.0). By default every target
+gets every alarm. `only=` names the environments a target is for, `events=`
+the events of the table above:
+
+```python
+alarms = Alarms(
+    targets=[
+        Notify.webhook(url_env="OPS_URL"),  # everything
+        Notify.slack(url_env="SLACK_URL", only=["production"]),  # one environment
+        Notify.ntfy(url_env="NTFY_URL", events=["env-failed"]),  # one kind of alarm
+    ],
+    secret="piceli-alarms",  # holds OPS_URL, SLACK_URL and NTFY_URL
+)
+```
+
+- `only=` takes environment names; `*` stands for any characters
+  (`"wp-*"`). A branch environment has its branch's name.
+- `env-failed`, `env-waiting` and `builds-fallback` are about an environment.
+  Every other event is not, and goes only to targets without `only=`.
+- With both, a target gets the alarms that match both.
+- The "recovered" message goes to the targets that got the alarm, also when
+  you changed the declaration in between.
+- Two entries for the same destination send one message.
+
+Once a target has `only=` or `events=`, Piceli checks that each event of each
+environment reaches some target. If one does not, the composition is rejected
+with `composition-invalid`, and the message names the event and environment. A
+target without `only=` and `events=` is always enough. `Notify.desktop()` does
+not count beside other targets, because it shows nothing unless you run the
+follower. `when="failure"` is not a gap: you asked to skip those messages.
+
+The targets are installed by `piceli gitops enable`: run it again after you
+change them. If an environment added later has no target in the installed list,
+its alarm is listed as a failed send (`why`: `no-target`). `only=`, `events=`
+and `Notify.slack` need a controller of 0.132.0 or newer: an older one ignores
+the filters and does not start with a Slack target.
+
+**Slack.** Create an incoming webhook for the channel in Slack and store its
+URL, which is a secret, like the others below. Piceli sends the same text as
+ntfy gets. Nothing in it can become a link or a mention such as `@channel`,
+so a build log cannot notify a whole channel.
+
 **Secrets.** A URL or token that is a secret is named by environment
 variable (`url_env=`, `token_env=` for ntfy, `headers_env=` for a webhook)
 and stored in the Kubernetes Secret named by `Alarms(secret=)`, in the
@@ -2175,6 +2218,9 @@ kubectl -n piceli-system create secret generic piceli-alarms \
   --from-literal=ALARM_WEBHOOK_URL='https://hooks.example.org/T0/abc'
 ```
 
+The controller reads the Secret when its pod starts: restart it after you
+change a value.
+
 The controller's pod gets each variable from that Secret. The value is
 never in the controller's arguments, logs, state or status; a target is
 shown by its host name or `$VARIABLE` only.
@@ -2182,7 +2228,25 @@ shown by its host name or `$VARIABLE` only.
 **A failed send never stops the controller.** It is logged with
 `gitops-alarm-failed` and listed under `controller.alarms.failures` in
 `piceli gitops status --json`, next to the open alarms and how many were
-sent.
+sent. The other targets still get the alarm.
+
+**Test the targets** (0.132.0):
+
+```sh
+piceli gitops alarms test --kubeconfig cluster.kubeconfig --context my-cluster
+# 1  webhook $OPS_URL: accepted
+# 2  slack $SLACK_URL: NOT accepted (status 403) [gitops-alarm-failed]
+```
+
+The controller sends the message, not your machine, so this tries the same
+Secret and network path as a real alarm. The message says TEST; a webhook gets
+`piceli.alarm.v1` with `event` and `state` set to `test`. Every target gets it,
+whatever its `only=`, `events=` and `when=`; `--target 2` sends to the second
+declared target only. The command exits 1 when a target did not accept the
+message. A controller in the middle of a deploy answers when that step ends:
+after `--timeout` (`2m`) the command gives up with
+`gitops-alarm-test-unanswered`. A controller older than 0.132.0 gives
+`gitops-alarm-test-unsupported` at once.
 
 **Desktop notifications** cannot come from the cluster. Run the follower on
 your machine; it reads the controller's status and raises the same alarms:
@@ -2195,7 +2259,9 @@ piceli gitops alarms --follow --kubeconfig cluster.kubeconfig --context my-clust
 
 Without `--follow` it prints the alarms as they stand (and the sends the
 controller could not make) and exits. `--follow` reads every `--interval`
-seconds (30 by default) and raises each new alarm once, until you stop it.
+seconds (30 by default) and raises each new alarm once, until you stop it. With
+`Notify.desktop(only=, events=)` (0.132.0) it still prints every alarm, and
+raises on the desktop only the ones that target takes.
 
 ### Traces, events and metrics (OpenTelemetry)
 

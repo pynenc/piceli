@@ -63,17 +63,20 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.131
+## What's new in 0.132
 
-- **A cluster token only where it is needed.** `ServiceAccountTokenVolume()` gives it to one
+- **Alarms go to the right people.** Each target can take only some environments or events, Slack is
+  a target, and `piceli gitops alarms test` shows whether each one works
+  ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **A cluster token only where it is needed** (0.131). `ServiceAccountTokenVolume()` gives it to one
   container of a pod; the others get none
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/typed_apps.html)).
-- **Add files to an image while copying it.** `piceli artifacts copy --append PATH=FILE` puts a
+- **Add files to an image while copying it** (0.131). `piceli artifacts copy --append PATH=FILE` puts a
   release number in an image you already tested, without a build
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/publishing_images.html)).
-- **Take over DNS records you already have**, after a plan that shows each one's current and new
+- **Take over DNS records you already have** (0.131), after a plan that shows each one's current and new
   value ([how](https://docs.pynenc.org/projects/piceli/en/latest/infrastructure.html)).
-- **Two signatures for a NixOS host.** With `second_key` a host installs a release only when your
+- **Two signatures for a NixOS host** (0.131). With `second_key` a host installs a release only when your
   own key signed it too, so a taken-over build host cannot install a system
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/nix_hosts.html)).
 - **From a running app to a pipeline in one command** (0.130). `piceli import live` now writes a

@@ -1995,8 +1995,26 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "command (a resolved one once more); --follow keeps reading every "
             "--interval seconds (--polls N stops after N reads). --json prints "
             "piceli.gitops-alarms.v1 with each alarm as piceli.alarm.v1. The "
-            "controller itself sends to the ntfy and webhook targets of "
-            "Controller(alarms=Alarms(...)).",
+            "controller itself sends to the ntfy, webhook and Slack targets of "
+            "Controller(alarms=Alarms(...)). 0.132.0: --follow raises on the "
+            "desktop what Notify.desktop(only=, events=) chooses; it prints all.",
+        ),
+        "gitops alarms test": _C(
+            "Ask the GitOps controller to send one test message to each of its "
+            "alarm targets, and print which accepted it.",
+            reads=("kubeconfig or --state-dir", "the controller's status"),
+            writes=("--state-dir requests (local controller)",),
+            cluster="writes",
+            safe_to_retry=True,
+            contract="conforms",
+            exit_codes=(0, 1, 2),
+            notes="0.132.0. People receive the message: it says TEST in its "
+            "title (webhook: piceli.alarm.v1 with event and state test). It is "
+            "sent by the controller, with the Secret and network path of a real "
+            "alarm, and ignores only=, events= and when=. --target N: the Nth "
+            "declared target. Targets are named by kind and variable, never a "
+            "URL. Exit 1: a target did not accept it. --json prints "
+            "piceli.gitops-alarm-test.v1.",
         ),
         "gitops release-host": _C(
             "Ask the GitOps controller to forget a build host's or the builder "

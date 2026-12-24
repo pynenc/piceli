@@ -4,6 +4,28 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.132.0
+
+**Before you update**
+
+- Nothing changes until you use the new options. They need a controller of 0.132.0: an older one
+  ignores `only=` and `events=`, and does not start with a Slack target. Update the controller first
+  (`piceli gitops enable`).
+
+**Alarms**
+
+- **Choose which alarms go where.** Every target of `Controller(alarms=Alarms(...))` takes
+  `only=["production", "wp-*"]` (environment names) and `events=["env-failed"]`. A target without
+  them gets everything, as before. An alarm that is not about an environment, such as a full disk,
+  goes only to targets without `only=`. See {ref}`Alarms <gitops-alarms>`.
+- **No alarm can get lost that way.** Once a target uses either option, a composition is rejected if
+  some alarm would reach nobody, and the message names it. "Recovered" goes to the targets that got
+  the alarm.
+- **`piceli gitops alarms test [--target N]`** makes the controller send one message marked TEST to
+  each target and prints which accepted it. It uses the Secret and network path of a real alarm.
+- **`Notify.slack(url_env=)`** sends alarms to a Slack channel. Nothing in the text can become a link
+  or a mention.
+
 ## Version 0.131.0
 
 **Before you update**

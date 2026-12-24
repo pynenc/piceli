@@ -67,6 +67,15 @@ or status. ``Notify.desktop()`` cannot come from the cluster:
 ``piceli gitops alarms --follow`` on your machine reads the controller's
 status and raises the same alarms as desktop notifications.
 
+0.132.0: a target may take only some alarms: ``only=`` names environments
+(``*`` for any characters), ``events=`` names events. A target without them
+gets every alarm. An alarm that is not about an environment (:data:`EVENTS`
+says which are) goes only to targets without ``only=``. The composition is
+refused when an alarm of it would reach no target (:func:`unreached`). The
+``resolved`` message goes to the targets that got the alarm, also when the
+declaration changed meanwhile. ``piceli gitops alarms test`` asks the
+controller for one test message per target (:meth:`AlarmSender.test`).
+
 A failed send never stops a poll: it is logged with ``gitops-alarm-failed``
 and listed under ``controller.alarms.failures`` in the status.
 
@@ -76,6 +85,8 @@ is side-effect free.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -83,20 +94,26 @@ from datetime import UTC, datetime
 from typing import Any
 
 ALARM_SCHEMA = "piceli.alarm.v1"
-#: Every event an alarm can be about.
-EVENTS = (
-    "env-failed",
-    "env-waiting",
-    "nix-release-failed",
-    "nix-release-waiting",
-    "composition-failed",
-    "controller-restarted",
-    "build-host-version",
-    "node-disk-pressure",
-    "cache-over-budget",
-    "build-host-blocked",
-    "builds-fallback",
-)
+#: What an event is about. ``ENVIRONMENT``: the alarm's subject is an
+#: environment's name, and ``only=`` chooses it by that name. ``CONTROLLER``:
+#: anything else; it goes only to targets without ``only=``.
+ENVIRONMENT = "environment"
+CONTROLLER = "controller"
+#: Every event an alarm can be about, and what it is about. A new event is
+#: one line here: ``events=``, ``only=`` and the declaration check read it.
+EVENTS: Mapping[str, str] = {
+    "env-failed": ENVIRONMENT,
+    "env-waiting": ENVIRONMENT,
+    "nix-release-failed": CONTROLLER,
+    "nix-release-waiting": CONTROLLER,
+    "composition-failed": CONTROLLER,
+    "controller-restarted": CONTROLLER,
+    "build-host-version": CONTROLLER,
+    "node-disk-pressure": CONTROLLER,
+    "cache-over-budget": CONTROLLER,
+    "build-host-blocked": CONTROLLER,
+    "builds-fallback": ENVIRONMENT,
+}
 #: 0.75.0: the defaults of ``Alarms(fallback_after=, fallback_for=)``.
 FALLBACK_AFTER = 3
 FALLBACK_FOR = "6h"
@@ -104,6 +121,8 @@ FALLBACK_FOR = "6h"
 FAILED_CODE = "gitops-alarm-failed"
 #: Failed sends the status keeps.
 MAX_FAILURES = 10
+#: 0.132.0: answers to ``piceli gitops alarms test`` the status keeps.
+MAX_TESTS = 5
 #: 0.115.0: blocked build hosts a ``builds-fallback`` detail names at most.
 FALLBACK_CAUSES = 3
 #: Attempts in a row after which a retrying environment counts as failing.
@@ -125,11 +144,14 @@ class Alarms:
     """Where the GitOps controller sends its alarms (0.28.0).
 
     :param targets: :meth:`Notify.ntfy <piceli.train.notify.Notify.ntfy>`,
-        :meth:`Notify.webhook <piceli.train.notify.Notify.webhook>` (sent by
+        :meth:`Notify.webhook <piceli.train.notify.Notify.webhook>`,
+        :meth:`Notify.slack <piceli.train.notify.Notify.slack>` (sent by
         the controller) and :meth:`Notify.desktop
         <piceli.train.notify.Notify.desktop>` (raised by ``piceli gitops
         alarms --follow`` on your machine). ``when="failure"`` skips the
-        ``resolved`` and ``controller-restarted`` messages.
+        ``resolved`` and ``controller-restarted`` messages. ``only=`` and
+        ``events=`` (0.132.0) choose the environments and events a target
+        gets; without them it gets everything.
     :param waiting_after: How long an environment or a ``NixRelease`` may
         wait for a build host or an approval before it is an alarm
         (``10m``, ``1h``).
@@ -165,8 +187,8 @@ class Alarms:
             raise AlarmsError("Alarms(targets=) is a list of Notify objects")
         if any(isinstance(item, CommandNotify) for item in targets):
             raise AlarmsError(
-                "Alarms(targets=) takes Notify.ntfy, Notify.webhook and "
-                "Notify.desktop: the controller runs no command"
+                "Alarms(targets=) takes Notify.ntfy, Notify.webhook, Notify.slack "
+                "and Notify.desktop: the controller runs no command"
             )
         object.__setattr__(self, "targets", targets)
         try:
@@ -221,6 +243,18 @@ class Alarms:
         return self.fallback_after, float(self._fallback_seconds)
 
     @property
+    def filtered(self) -> bool:
+        """Whether a target takes only some alarms (0.132.0)."""
+        return any(item.filtered for item in self.targets)
+
+    @property
+    def sent(self) -> tuple[Any, ...]:
+        """The targets the controller sends to: all but the desktop."""
+        from piceli.train.notify import DesktopNotify
+
+        return tuple(i for i in self.targets if not isinstance(i, DesktopNotify))
+
+    @property
     def variables(self) -> tuple[str, ...]:
         """The environment variables the targets read (the Secret's keys)."""
         found: dict[str, None] = {}
@@ -258,6 +292,42 @@ class Alarms:
         )
 
 
+def unreached(alarms: Alarms, environments: Sequence[str]) -> str | None:
+    """Why an alarm of these environments would reach no target (0.132.0);
+    ``None``: each one reaches a target.
+
+    Only a declaration that uses ``only=`` or ``events=`` is judged.
+    ``when="failure"`` is no gap: that target was asked to skip the good
+    news. ``Notify.desktop()`` counts only when there is no other target: it
+    shows nothing unless someone runs ``piceli gitops alarms --follow``.
+
+    :param environments: Environment names; for a branch rule its globs
+        (``wp-*``), which ``only=["wp-*"]`` or ``only=["*"]`` covers.
+    """
+    if not alarms.filtered:
+        return None
+    targets = alarms.sent or tuple(alarms.targets)
+    missing: list[str] = []
+    for event, about in EVENTS.items():
+        subjects: Sequence[str | None] = (
+            environments if about == ENVIRONMENT else (None,)
+        )
+        for name in subjects:
+            if not any(item.gets(event, name) for item in targets):
+                missing.append(
+                    event if name is None else f"{event} of environment {name!r}"
+                )
+    if not missing:
+        return None
+    more = f" (and {len(missing) - 3} more)" if len(missing) > 3 else ""
+    return (
+        f"Alarms(targets=): no target gets {', '.join(missing[:3])}{more}: add a "
+        "target without only= and events=, or widen one (an alarm that is not "
+        "about an environment goes only to targets without only=; Notify.desktop "
+        "shows only while piceli gitops alarms --follow runs)"
+    )
+
+
 # ---------------------------------------------------------------- events
 
 
@@ -279,6 +349,11 @@ class Alarm:
     @property
     def key(self) -> str:
         return f"{self.event}:{self.subject}"
+
+    @property
+    def environment(self) -> str | None:
+        """The environment the alarm is about, if it is about one (0.132.0)."""
+        return self.subject if EVENTS.get(self.event) == ENVIRONMENT else None
 
     @property
     def ok(self) -> bool:
@@ -830,10 +905,29 @@ def changes(
 # ---------------------------------------------------------------- sending
 
 
+def target_id(target: Any) -> str:
+    """Names a target in the controller's state (0.132.0): the same
+    destination has the same id whatever its filters. A digest, never a URL."""
+    skip = {"when", "timeout", "only", "events"}
+    fields = {k: v for k, v in target.to_dict().items() if k not in skip}
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode())
+    return f"{target.kind}:{digest.hexdigest()[:16]}"
+
+
+def _once(targets: Sequence[Any], ok: bool) -> list[Any]:
+    """One target per destination: two entries with different filters for the
+    same one send one message. ``when="failure"`` entries give way."""
+    found: dict[str, Any] = {}
+    for item in targets:
+        if item.wanted({"ok": ok}):
+            found.setdefault(target_id(item), item)
+    return list(found.values())
+
+
 @dataclass
 class AlarmSender:
     """Sends a poll's alarms to the targets the controller sends itself
-    (ntfy, webhooks); ``Notify.desktop()`` is left to ``piceli gitops
+    (ntfy, webhooks, Slack); ``Notify.desktop()`` is left to ``piceli gitops
     alarms --follow``. Never raises: a failed send is logged and remembered."""
 
     alarms: Alarms
@@ -841,11 +935,38 @@ class AlarmSender:
 
     @property
     def targets(self) -> list[Any]:
-        from piceli.train.notify import DesktopNotify
+        return list(self.alarms.sent)
 
-        return [
-            item for item in self.alarms.targets if not isinstance(item, DesktopNotify)
-        ]
+    def _route(
+        self,
+        alarm: Alarm,
+        before: Mapping[str, Any],
+        opened: dict[str, Any] | None,
+    ) -> list[Any]:
+        """The targets of one alarm; remembers them in ``opened`` (its entry
+        of the open alarms) for its ``resolved`` message.
+
+        :param before: The entry this alarm had until this poll. An entry
+            without ``targets`` went to every target.
+        """
+        everyone = bool(before) and "targets" not in before
+        if alarm.state == "resolved":
+            if everyone:
+                return self.targets
+            got = set(before.get("targets") or ())
+            return _once([i for i in self.targets if target_id(i) in got], alarm.ok)
+        if not self.alarms.filtered and "targets" not in before:
+            return self.targets
+        chosen = [
+            item
+            for item in self.targets
+            if item.gets(alarm.event, alarm.environment)
+        ]  # fmt: skip
+        if opened is not None and not everyone:
+            opened["targets"] = sorted(
+                {*(before.get("targets") or ()), *map(target_id, chosen)}
+            )
+        return _once(chosen, alarm.ok)
 
     def run(
         self,
@@ -857,6 +978,7 @@ class AlarmSender:
         """Find and send this poll's alarms; returns them."""
         from piceli.train.notify import deliver_all
 
+        before = _dict(memory.get("open"))
         found = changes(
             memory, status, now, float(self.alarms.waiting_seconds),
             self.alarms.fallback,
@@ -865,8 +987,31 @@ class AlarmSender:
         failures = list(memory.get("failures") or ())
         for alarm in found:
             self.log(f"alarm {alarm.key} {alarm.state} ({alarm.reason})")
+            targets = self._route(
+                alarm, _dict(before.get(alarm.key)), memory["open"].get(alarm.key)
+            )
+            if (
+                self.targets
+                and alarm.state == "firing"
+                and not any(
+                    i.gets(alarm.event, alarm.environment) for i in self.targets
+                )
+            ):
+                # Declarations are checked (unreached), but the environments
+                # can change after the controller was installed: never silent.
+                self.log(f"warning: alarm {alarm.key} has no target [{FAILED_CODE}]")
+                failures.append(
+                    {
+                        "target": "any target",
+                        "alarm": alarm.key,
+                        "state": alarm.state,
+                        "reason": FAILED_CODE,
+                        "why": "no-target",
+                        "at": at,
+                    }
+                )
             outcomes = deliver_all(
-                self.targets,
+                targets,
                 alarm.payload(composition, at),
                 self.log,
                 message=(alarm.title, alarm.text),
@@ -876,7 +1021,7 @@ class AlarmSender:
                 if outcome.get("state") == "failed":
                     failures.append(
                         {
-                            "target": self.targets[outcome["notify"]].label(),
+                            "target": targets[outcome["notify"]].label(),
                             "alarm": alarm.key,
                             "state": alarm.state,
                             "reason": FAILED_CODE,
@@ -890,10 +1035,71 @@ class AlarmSender:
         memory["failures"] = failures[-MAX_FAILURES:]
         return found
 
+    def test(
+        self, composition: str | None, at: str, target: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Send one test message to each target, whatever its filters
+        (0.132.0); one result per target (``sent``, ``failed`` with ``why``,
+        ``skipped`` for the desktop). It opens no alarm.
+
+        :param target: Only this one, counted from 1 as declared.
+        :raises GitOpsError: ``gitops-request-invalid``, no such target."""
+        from piceli.gitops import GitOpsError
+        from piceli.train.notify import failure_reason
+
+        declared = list(self.alarms.targets)
+        if target is not None and (
+            isinstance(target, bool)
+            or not isinstance(target, int)
+            or not 1 <= target <= len(declared)
+        ):
+            raise GitOpsError(
+                "gitops-request-invalid",
+                f"no such alarm target: the controller has {len(declared)}",
+            )
+        payload = _test_payload(composition, at)
+        results: list[dict[str, Any]] = []
+        for number, item in enumerate(declared, start=1):
+            if target is not None and number != target:
+                continue
+            result: dict[str, Any] = {
+                "target": number,
+                "kind": item.kind,
+                "label": item.label(),
+            }
+            if item not in self.targets:
+                results.append({**result, "state": "skipped", "why": "desktop"})
+                continue
+            try:
+                state = item.send_message(payload, payload["title"], payload["message"])
+                result["state"] = state
+            except Exception as error:  # one target never hides the others
+                result.update(state="failed", why=failure_reason(error))
+            self.log(f"alarm test: {item.label()} {result['state']}")
+            results.append(result)
+        return results
+
+
+def _test_payload(composition: str | None, at: str) -> dict[str, Any]:
+    """The test message (``piceli.alarm.v1`` with the event and state
+    ``test``, 0.132.0): clearly marked, and never an alarm."""
+    where = f" of {composition}" if composition else ""
+    body = Alarm(
+        "test", "alarms", "test", "nothing to do", state="test"
+    ).payload(composition, at)  # fmt: skip
+    return {
+        **body,
+        "ok": True,
+        "title": "piceli: TEST message",
+        "message": f"TEST: the piceli controller{where} can reach this alarm "
+        "target. Nothing is wrong and there is nothing to do.",
+    }
+
 
 def status_view(alarms: Alarms, memory: Mapping[str, Any]) -> dict[str, Any]:
     """``controller.alarms`` of the status: the targets (labels), the
     waiting limit, the open alarms, how many were sent and the failed sends."""
+    desktop = [item for item in alarms.targets if item not in alarms.sent]
     return {
         "targets": [item.label() for item in alarms.targets],
         "waiting_after_seconds": alarms.waiting_seconds,
@@ -912,4 +1118,37 @@ def status_view(alarms: Alarms, memory: Mapping[str, Any]) -> dict[str, Any]:
         "sent": int(memory.get("sent") or 0),
         "last_sent_at": memory.get("last_sent_at"),
         "failures": list(memory.get("failures") or ()),
+        # 0.132.0: the last answers to `piceli gitops alarms test`. Always
+        # there: its absence tells the command that this controller is older.
+        "tests": list(memory.get("tests") or ()),
+        # 0.132.0, only with filters on a desktop target: what `gitops alarms
+        # --follow` raises.
+        **(
+            {
+                "desktop": [
+                    {
+                        "only": None if item.only is None else list(item.only),
+                        "events": None if item.events is None else list(item.events),
+                    }
+                    for item in desktop
+                ]
+            }
+            if any(item.filtered for item in desktop)
+            else {}
+        ),
     }
+
+
+def desktop_wants(view: Mapping[str, Any], alarm: Alarm) -> bool:
+    """Whether ``--follow`` raises ``alarm`` on the desktop (0.132.0):
+    ``view`` is ``controller.alarms`` of the status."""
+    from piceli.train.notify import takes
+
+    declared = view.get("desktop")
+    if not isinstance(declared, list):
+        return True
+    return any(
+        takes(item.get("only"), item.get("events"), alarm.event, alarm.environment)
+        for item in declared
+        if isinstance(item, Mapping)
+    )
