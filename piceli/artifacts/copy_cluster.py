@@ -18,6 +18,10 @@ hand-made ``kubectl port-forward``; a dropped forward killed the copy. With
    the ledger and prints the report. The Job's pod needs no Kubernetes API
    access (``automountServiceAccountToken: false``).
 
+0.131.0: files a copy adds (``--append``) travel in the same ConfigMap, at most
+512 KiB together, and the Job checks each one's sha256. A Job image older than
+0.131.0 refuses such a set (``copy-invalid``); it never copies without them.
+
 A killed client leaves the Job running. The same command with the same ledger
 finds the Job by its name (a hash of the set), waits for it and reads its
 result; a Job that already ended is read the same way. Importing this module
@@ -33,9 +37,11 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from piceli.artifacts.cluster_build import slug
+from piceli.artifacts.copy_append import pack, unpack
 from piceli.artifacts.copy_set import (
     LEDGER_REVISION,
     ConfigMapLedger,
@@ -111,7 +117,11 @@ def _rewrite(reference: str, namespace: str) -> str:
 def rewrite_for_cluster(item: CopyItem, namespace: str) -> CopyItem:
     """The item the Job runs: loopback registries named by the cluster Service,
     and no credentials path (the Job reads its Secret)."""
-    return CopyItem(_rewrite(item.source, namespace), _rewrite(item.target, namespace))
+    return CopyItem(
+        _rewrite(item.source, namespace),
+        _rewrite(item.target, namespace),
+        append=item.append,
+    )
 
 
 # ---------------------------------------------------------------- the lines
@@ -549,6 +559,9 @@ def _run(
             "options": options.to_dict(),
             "ledger": document,
         }
+        files = pack(file for item in sent for file in item.append)
+        if files:  # 0.131.0
+            setting["files"] = files
         cluster.put_configmap(ledger, {SET_KEY: json.dumps(setting, sort_keys=True)})
         cluster.create_job(
             job_manifest(
@@ -659,8 +672,15 @@ def run_job(
         setting = json.loads((Path(directory) / SET_KEY).read_text())
         if setting.get("revision") != SET_REVISION:
             raise ValueError("revision")
-        items = check_items([CopyItem.from_dict(entry) for entry in setting["items"]])
+        items = check_items(
+            [
+                replace(item, append=unpack(item.append, setting.get("files")))
+                for item in map(CopyItem.from_dict, setting["items"])
+            ]
+        )
         options = CopyOptions.from_dict(setting.get("options") or {})
+    except CopyError:  # 0.131.0: an added file did not arrive whole
+        raise
     except (OSError, ValueError, KeyError, TypeError):
         raise CopySetError("copy-invalid", "cannot read the mounted set") from None
     store = LogLedger(setting.get("ledger") or {}, emit)

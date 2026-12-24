@@ -140,6 +140,14 @@ def add_copy_command(sub: Any) -> None:
         "--to; one plan digest approves them all",
     )
     cmd.add_argument(
+        "--append",
+        action="append",
+        metavar="PATH=FILE",
+        help="add local FILE to the image at PATH (absolute), all such files as "
+        "one layer; repeatable. The target gets a new digest, which signatures "
+        "of the source do not cover. With --set: an append table in the file",
+    )
+    cmd.add_argument(
         "--no-referrers",
         action="store_true",
         help="copy only the image, not its SBOM, provenance and signatures",
@@ -699,6 +707,7 @@ def _state_dir() -> Path:
 def _copy_items(args: argparse.Namespace) -> list[Any]:
     """The copies asked for: ``--from``/``--to`` or ``--set`` (the credentials
     flags apply to every copy that names none)."""
+    from piceli.artifacts.copy_append import parse_options
     from piceli.artifacts.copy_set import CopyItem, load_set_file
     from piceli.artifacts.image_copy import CopyError
 
@@ -710,17 +719,22 @@ def _copy_items(args: argparse.Namespace) -> list[Any]:
     if args.set_file is not None:
         if args.source or args.to:
             raise CopyError("copy-invalid", "give --set or --from and --to, not both")
+        if args.append:
+            raise CopyError(
+                "copy-append-invalid", "with --set, name the files in the set file"
+            )
         base = load_set_file(args.set_file.absolute())
     else:
         if not args.source or not args.to:
             raise CopyError("copy-invalid", "give --from and --to, or --set")
-        base = [CopyItem(args.source, args.to)]
+        base = [CopyItem(args.source, args.to, append=parse_options(args.append))]
     return [
         CopyItem(
             item.source,
             item.target,
             item.source_credentials or from_path,
             item.target_credentials or to_path,
+            item.append,
         )
         for item in base
     ]
@@ -734,6 +748,15 @@ def _copy_say_plan(plan: Any) -> None:
         tag = f":{each.target.tag}" if each.target.tag else ""
         where = f"{each.target.registry}/{each.target.repository}{tag}"
         lines.append(f"copy: {each.source.digest} to {where}")
+        if each.append:  # 0.131.0
+            for item in each.append:
+                mode = "0755" if item.executable else "0644"
+                say(
+                    f"copy: adds {item.path} ({item.size} bytes, {mode}, {item.sha256})"
+                )
+            say(
+                "copy: the result has a new digest; signatures of the base do not cover it"
+            )
     if len(lines) == 1:
         say(f"{lines[0]}; approve with --approve {plan.digest}")
         return
@@ -822,6 +845,7 @@ def run_copy_command(args: argparse.Namespace, **seams: Any) -> int:
     records each copy so a rerun continues; ``--in-cluster`` runs the copies
     as a Job. Without those flags the output is the single copy's receipt.
     """
+    from piceli.artifacts.copy_append import pack
     from piceli.artifacts.copy_set import (
         CopyOptions,
         CopySetError,
@@ -849,6 +873,8 @@ def run_copy_command(args: argparse.Namespace, **seams: Any) -> int:
             scan=_copy_scan_policy(args),
         )
         plan = CopySetPlan.parse(items, options)
+        if args.in_cluster:  # 0.131.0: too large for the Job: said with the plan
+            pack(file for item in items for file in item.append)
         if args.approve is None or args.approve != plan.digest:
             if args.approve is not None:
                 raise CopyError("copy-not-approved")
@@ -889,7 +915,7 @@ def run_copy_command(args: argparse.Namespace, **seams: Any) -> int:
                 "state": "copied" if first.state == "done" else "failed",
                 "reason": first.reason,
                 "result": "already-done" if first.skipped else None,
-                "digest": plan.plans[0].source.digest,
+                "digest": None if items[0].append else plan.plans[0].source.digest,
                 "ledger": name,
                 "receipt_digest": first.receipt_digest,
             }
@@ -912,6 +938,8 @@ def run_copy_command(args: argparse.Namespace, **seams: Any) -> int:
             say(f"copy: {sum(i.state == 'done' for i in report.items)} copied")
         return 0
     except (CopyError, CopySetError, DeliveryInputError, ScanError) as error:
+        if error.code.startswith("copy-append-"):
+            say(f"copy: {error}")  # names the path in the image, never a local one
         return rejection(error.code if error.code in ERRORS else "copy-invalid")
     except (ValueError, KeyError, TypeError, OSError):
         return rejection("copy-invalid")

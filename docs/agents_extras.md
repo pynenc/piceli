@@ -243,7 +243,7 @@ ones under **Needs the owner's approval**, and show what will happen first.
 | `piceli artifacts deliver` | A registry or node | `--approve-digest <config digest>` |
 | `piceli artifacts build-spec run` | Runs a build, writes outputs and images | `--approve-builder <digest>` and `--approve-plan <hash>` (a `host-build.toml`: `--approve-plan` only) |
 | `piceli artifacts publish` | A hosted registry: images of every platform, their index, attestations, signatures, the version tag | `--approve <digest>` (printed without it) |
-| `piceli artifacts copy` | Another registry: one image by digest, its index, every platform, its referrers (SBOM, provenance, signatures), the tag | `--approve <digest>` (printed without it) |
+| `piceli artifacts copy` | Another registry: one image by digest, its index, every platform, its referrers (SBOM, provenance, signatures), the tag; with `--append PATH=FILE` (0.131.0) the image plus these local files, under a new digest the signatures do not cover | `--approve <digest>` (printed without it) |
 | `piceli artifacts publish-files` | A registry: the files as blobs, one artifact manifest, the tag | `--approve <digest>` (printed without it), after the owner reviewed the files, the target and the tag |
 | `piceli artifacts retention` | With `--delete`, a registry: deletes the manifests no release, pin or live workload needs (blobs are freed by the registry's garbage collection) | `--approve <plan hash>` printed by `--delete` without `--approve`, after the owner reviewed the exact deletion list; never a digest a running workload uses; see {doc}`registry_retention` |
 | `piceli artifacts execute-command` | Runs a pinned tool | `--approve-plan <hash>` |
