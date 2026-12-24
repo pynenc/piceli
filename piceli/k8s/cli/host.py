@@ -349,7 +349,8 @@ def wait(
 ) -> None:
     """Wait until the host runs REV with its checks passed (exit 1: failed or timeout)."""
     from piceli.hosts.model import HostError
-    from piceli.hosts.remote import matches, outcome, read_status
+    from piceli.hosts.remote import outcome, read_status
+    from piceli.hosts.remote import unsigned as unsigned_poll
 
     host, ssh, known = _target(target, infra)
     started = time.monotonic()
@@ -387,13 +388,7 @@ def wait(
         if state == "failed":
             _say_status(current)
             fail(str(reason), f"{rev} did not deploy on {ssh.address}", **body)
-        poll = current.get("poll")
-        if (
-            not unsigned
-            and isinstance(poll, dict)
-            and poll.get("reason") == "host-second-signature-missing"
-            and matches(poll, rev)
-        ):
+        if not unsigned and unsigned_poll(current, rev):
             unsigned = True
             say(f"  {rev} waits for its second signature: "
                 f"piceli host countersign {target} {rev}")  # fmt: skip

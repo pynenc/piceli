@@ -248,6 +248,110 @@ state, checks passed). `--json` adds `releases` to each candidate:
 `{name: {state, commit, build, store_path, nar_hash, manifest_sha256, reason,
 detail, rehearsal}}`.
 
+(release-runs)=
+## Release runs (0.133.0)
+
+A release often ends with several hosts, published in order: the workers first,
+then the web server. A `Release` names that order, and the controller does it
+as **one run**. For each host it publishes the prebuild, waits until the host
+itself reports that it runs that system with its checks passed, and goes on to
+the next. You approve once, at the start. Then you can close your laptop.
+
+```python
+from piceli.infra import Candidate, Controller, Publish, Release
+
+controller = Controller(
+    on="node-a",
+    candidate=Candidate(
+        environment="staging",
+        releases=(worker_release, web_release),
+    ),
+)
+
+shop = Release(
+    "shop",
+    candidate="staging",
+    phases=[
+        Publish(worker_release),
+        Publish(web_release, time_limit="30m"),
+    ],
+)
+```
+
+- `candidate`: the environment of `Controller(candidate=)`.
+- `phases`: one `Publish` per host, in order. Each names a `NixRelease` that the
+  candidate prebuilds and that has no `auto_approve=True` (it would publish
+  before its turn).
+- `Publish(time_limit=)` (default `1h`): the time from asking for the publish to
+  the host's report. When it is over, the run fails; it never waits for ever.
+- `Publish(signature_limit=)` (default `24h`): the same for the time a host waits
+  for its second signature.
+
+The build host reads each host's status over SSH, as in a rehearsal. So it must
+run `piceli builder serve --publish` from a composition that declares the
+`Release`, and `piceli host status NAME --infra MODULE` must work there, as its
+user. The controller and that build host both need Piceli 0.133.0.
+
+### Start a run
+
+```console
+$ piceli gitops release plan shop
+$ piceli gitops release start shop --commit COMMIT --approve sha256:<hash>
+$ piceli gitops release wait shop
+```
+
+`plan` changes nothing. It prints the hosts in order, each one's commit, tag and
+prebuilt system, and one hash. Each host must follow the prebuilt commit: push
+the tags first. `start` hands the run to the controller and returns. `wait`
+follows it to the end; stopping `wait` does not stop the run.
+`piceli gitops release status shop` shows where it is.
+
+These are not the commands of `piceli release`, which deploys a cluster
+application without a controller.
+
+### What the approval covers
+
+The hash covers the candidate's commit, the order, and the whole publish plan
+of each host: commit, tag, cache and prebuilt system. When a host's turn comes,
+the controller makes that host's plan again. It publishes only when the plan
+is exactly the approved one. Anything else stops the run and waits for you: a
+newer tag, another system, a changed declaration, a candidate that is gone, or a
+plan it cannot make.
+
+Starting a run needs the same rights as `piceli gitops approve`: both write
+to the controller's request inbox. The run records who approved it (`--by`), and
+each publish records the run.
+
+While a run is going, no other run may publish one of its hosts
+(`gitops-release-running`).
+
+### When a run stops
+
+| State | Meaning | What to do |
+| --- | --- | --- |
+| `running` | It publishes a host, or waits for the host's report. | Nothing. |
+| `waiting` for `signature` | A host with `second_key=` waits for its {ref}`second signature <nix-host-second-signature>`. | Run the `piceli host countersign` command it prints. The run then goes on by itself. |
+| `waiting` for `approval` | A plan was not the approved one. That host was not published. | Read the reason, then `resume`, or start a new run. |
+| `failed` | A publish or a host failed, or a time limit passed. | Fix it, then `resume`. |
+| `done` | Every host runs the release. | Nothing. |
+
+```console
+$ piceli gitops release resume shop
+```
+
+`resume` goes on at the host where the run ended. Finished hosts are not
+published again. It needs no approval when what is left is what you approved.
+When something changed, it prints the new plan and hash, and exits with 3 until
+you give `--approve`.
+
+A run survives a restart of the controller, and never publishes a host twice.
+The alarms `release-failed` and `release-waiting` ({doc}`gitops`) tell you when
+it needs you. `piceli gitops history shop` lists the runs, and
+`piceli gitops show RUN` shows one.
+
+A run has no steps or checks of its own between two hosts yet, and never goes
+back by itself.
+
 ## Not in this release
 
 Nix closure candidates, a macOS build host, records-only paths and an upgrade

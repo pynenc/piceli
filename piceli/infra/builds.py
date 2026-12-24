@@ -37,6 +37,7 @@ SCHEMA = "piceli.builds.v1"
 #: What started a build.
 TRIGGERS = (
     "tag", "branch", "schedule", "webhook", "cli", "ui", "train", "sync", "push",
+    "release",  # 0.133.0: a release run (piceli gitops release)
 )  # fmt: skip
 #: A build's stage, in order; the last three end it.
 STAGES = (

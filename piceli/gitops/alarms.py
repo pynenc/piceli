@@ -93,6 +93,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from piceli.gitops.release_runs import turns
+
 ALARM_SCHEMA = "piceli.alarm.v1"
 #: What an event is about. ``ENVIRONMENT``: the alarm's subject is an
 #: environment's name, and ``only=`` chooses it by that name. ``CONTROLLER``:
@@ -113,7 +115,11 @@ EVENTS: Mapping[str, str] = {
     "cache-over-budget": CONTROLLER,
     "build-host-blocked": CONTROLLER,
     "builds-fallback": ENVIRONMENT,
+    "release-failed": CONTROLLER,  # 0.133.0: a release run (piceli gitops release)
+    "release-waiting": CONTROLLER,
 }
+#: 0.133.0: the events only a composition with a ``Release`` can have.
+RUN_EVENTS = frozenset({"release-failed", "release-waiting"})
 #: 0.75.0: the defaults of ``Alarms(fallback_after=, fallback_for=)``.
 FALLBACK_AFTER = 3
 FALLBACK_FOR = "6h"
@@ -292,7 +298,9 @@ class Alarms:
         )
 
 
-def unreached(alarms: Alarms, environments: Sequence[str]) -> str | None:
+def unreached(
+    alarms: Alarms, environments: Sequence[str], *, releases: bool = False
+) -> str | None:
     """Why an alarm of these environments would reach no target (0.132.0);
     ``None``: each one reaches a target.
 
@@ -303,12 +311,16 @@ def unreached(alarms: Alarms, environments: Sequence[str]) -> str | None:
 
     :param environments: Environment names; for a branch rule its globs
         (``wp-*``), which ``only=["wp-*"]`` or ``only=["*"]`` covers.
+    :param releases: Whether the composition declares a ``Release``: without
+        one, :data:`RUN_EVENTS` cannot happen and need no target.
     """
     if not alarms.filtered:
         return None
     targets = alarms.sent or tuple(alarms.targets)
     missing: list[str] = []
     for event, about in EVENTS.items():
+        if event in RUN_EVENTS and not releases:
+            continue
         subjects: Sequence[str | None] = (
             environments if about == ENVIRONMENT else (None,)
         )
@@ -387,6 +399,8 @@ class Alarm:
             "cache-over-budget": f"piceli: cache {self.subject} over budget",
             "build-host-blocked": f"piceli: build host {self.subject} blocked",
             "builds-fallback": f"piceli: {self.subject} builds only in the cluster",
+            "release-failed": f"piceli: release {self.subject} failed",
+            "release-waiting": f"piceli: release {self.subject} waits for you",
         }.get(self.event, f"piceli: {self.subject}")
 
     @property
@@ -596,6 +610,27 @@ def _release_alarms(
     return []
 
 
+def _run_alarms(status: Mapping[str, Any]) -> list[Alarm]:
+    """0.133.0: a release run that failed, or that waits for a person (a
+    second signature, or it stopped and wants a decision)."""
+    found = []
+    for name, item in sorted(_dict(status.get("release_runs")).items()):
+        run = _dict(_dict(item).get("run"))
+        if run.get("state") not in ("failed", "waiting"):
+            continue
+        event = "release-failed" if run["state"] == "failed" else "release-waiting"
+        reason = str(run.get("reason") or "")
+        found.append(
+            Alarm(
+                event, name, reason, str(run.get("next") or "piceli gitops status"),
+                fingerprint=f"{run.get('id')}:{run.get('resumed')}:{reason}:{run.get('next')}",
+                detail=f"release {name}: {_short(run.get('detail'), 240) or event}",
+                commit=run.get("candidate"),
+            )
+        )  # fmt: skip
+    return found
+
+
 def observe(
     status: Mapping[str, Any],
     now: float,
@@ -621,8 +656,12 @@ def observe(
     for name, record in sorted(_dict(status.get("envs")).items()):
         if isinstance(record, Mapping):
             found += _env_alarms(name, record, now, waiting)
+    found += _run_alarms(status)
+    held = turns(status)  # 0.133.0: a release run approves these in their turn
     for name, record in sorted(_dict(status.get("nix_releases")).items()):
-        if isinstance(record, Mapping):
+        if isinstance(record, Mapping) and not (
+            name in held and record.get("state") == "approval-required"
+        ):
             found += _release_alarms(name, record, now, waiting)
     found += _host_version_alarms(controller)
     found += storage_alarms(_dict(controller.get("storage")))

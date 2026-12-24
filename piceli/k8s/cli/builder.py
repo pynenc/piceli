@@ -203,6 +203,7 @@ def serve(
     rehearsals, host_status = (
         _rehearsals(declared, [cluster, *publish]) if publish else ({}, None)
     )
+    run_hosts = _run_hosts([cluster, *publish]) if publish else {}  # 0.133.0
     # 0.99.0: the candidate steps its own composition declares.
     candidate_steps = _candidate_steps(declared, [cluster, *(publish or [])])
     registry = declared.registry
@@ -376,6 +377,7 @@ def serve(
             image_pinned=image is not None,
             switch_image=switch_image if images and cli is not None else None,
             rehearsals=rehearsals,
+            run_hosts=run_hosts,
             host_status=host_status,
             candidate_steps=candidate_steps,
             symbols=symbol_store,
@@ -1118,8 +1120,23 @@ def _rehearsals(declared: Any, refs: list[str]) -> tuple[dict[str, Any], Any]:
     loaded cluster's controller declares, found among the values of the
     ``--cluster`` and ``--publish`` modules, and the reader of their hosts'
     status (:func:`piceli.infra.builder_serve.host_status_reader`)."""
-    from piceli.app.render import load_module
     from piceli.infra.builder_serve import host_status_reader, rehearsal_hosts
+
+    values = _module_values(refs)
+    return rehearsal_hosts(declared, values), host_status_reader(values)
+
+
+def _run_hosts(refs: list[str]) -> dict[str, Any]:
+    """0.133.0: ``{release: NixHost}`` of the hosts the ``Release(...)`` s of
+    the ``--cluster`` and ``--publish`` modules publish."""
+    from piceli.gitops.release_runs import report_hosts
+
+    return report_hosts(_module_values(refs))
+
+
+def _module_values(refs: list[str]) -> list[Any]:
+    """The values of the modules ``refs`` name."""
+    from piceli.app.render import load_module
 
     values: list[Any] = []
     for ref in refs:
@@ -1128,7 +1145,7 @@ def _rehearsals(declared: Any, refs: list[str]) -> tuple[dict[str, Any], Any]:
         except Exception:  # already loaded once: a failure refused before
             continue
         values += list(vars(module).values())
-    return rehearsal_hosts(declared, values), host_status_reader(values)
+    return values
 
 
 def _candidate_steps(declared: Any, refs: list[str]) -> dict[str, Any]:
@@ -1139,16 +1156,7 @@ def _candidate_steps(declared: Any, refs: list[str]) -> dict[str, Any]:
 
     if not getattr(getattr(declared.controller, "candidate", None), "steps", ()):
         return {}  # nothing to load
-    from piceli.app.render import load_module
-
-    values: list[Any] = []
-    for ref in refs:
-        try:
-            module = load_module(ref.rpartition(":")[0] or ref, Path.cwd())
-        except Exception:  # already loaded once: a failure refused before
-            continue
-        values += list(vars(module).values())
-    return host_steps(declared, values)
+    return host_steps(declared, _module_values(refs))
 
 
 symbols_app = typer.Typer(

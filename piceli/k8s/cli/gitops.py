@@ -1445,6 +1445,11 @@ def status(
 
         for item in body["candidates"]:
             say(f"  {describe(item)}")
+    for name, item in sorted((body.get("release_runs") or {}).items()):
+        if item.get("run"):  # 0.133.0: the release runs (gitops release)
+            from piceli.gitops.release_runs import describe as describe_run
+
+            say(f"  release {name}: {describe_run(item['run'])[0]}")
     if as_json:
         emit_json(body)
 
@@ -3144,6 +3149,7 @@ def register(root: typer.Typer) -> None:
     """Add ``gitops`` and ``promote`` to the root application."""
     import piceli.k8s.cli.gitops_candidate
     import piceli.k8s.cli.gitops_history
+    import piceli.k8s.cli.gitops_release
     import piceli.k8s.cli.gitops_watch  # noqa: F401 - adds `gitops alarms`
 
     root.add_typer(app, name="gitops")

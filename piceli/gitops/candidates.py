@@ -50,6 +50,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from piceli.gitops.release_runs import held_candidates
+
 #: State key of the candidates (``{commit: record}``).
 STATE_KEY = "candidates"
 #: State key of the newest passed commit the candidates last saw.
@@ -679,6 +681,7 @@ class Candidates:
             and self.releases.names
             and record.get("releases")
             and not record.get("released")
+            and commit not in held_candidates(self.state)  # 0.133.0
         ):
             # 0.99.0: a newer head that still pins the commit prebuilds again.
             self._copied(commit, record, now)
@@ -1004,6 +1007,7 @@ class Candidates:
             reverse=True,
         )
         keep = set(ordered[: self.candidate.keep])
+        keep |= held_candidates(self.state)  # 0.133.0: a release run's
         for commit in ordered:
             record = records[commit]
             if (

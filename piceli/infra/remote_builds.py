@@ -242,6 +242,7 @@ _OUTCOMES = {
     "nix-published": "published",
     "build-failed": "failed",
     "nix-rehearsed": "rehearsed",  # 0.99.0
+    "nix-awaited": "reported",  # 0.133.0
     "candidate-step-done": "step-done",  # 0.99.0
 }
 #: 0.76.0: steps kept of a host's answer (as the history keeps).

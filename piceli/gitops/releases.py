@@ -79,8 +79,10 @@ def released(entry: Mapping[str, Any]) -> bool:
     )
 
 
-def _runs(document: Mapping[str, Any], env: str) -> list[dict[str, Any]]:
-    entry = _dict(_dict(document.get("envs")).get(env))
+def _runs(
+    document: Mapping[str, Any], env: str, key: str = "envs"
+) -> list[dict[str, Any]]:
+    entry = _dict(_dict(document.get(key)).get(env))
     found = [
         _dict(item) for item in entry.get("runs") or () if isinstance(item, Mapping)
     ]
@@ -107,12 +109,20 @@ def _envs(document: Mapping[str, Any], env: str | None) -> list[str]:
     return [env]
 
 
+def _release_names(document: Mapping[str, Any], env: str | None) -> list[str]:
+    """The Releases with runs (0.133.0): all, or the one named ``env``."""
+    names = sorted(str(name) for name in _dict(document.get("release_runs")))
+    return names if env is None else [name for name in names if name == env]
+
+
 def history(
     document: Any, env: str | None = None, limit: int | None = None
 ) -> dict[str, Any]:
-    """``gitops history --json``: each environment's runs, newest first.
+    """``gitops history --json``: each environment's runs, newest first;
+    0.133.0: ``releases``, the same of each Release, when there are some.
     :raises GitOpsError:"""
     document = check(document)
+    releases = _release_names(document, env)
     return {
         "schema": RUNS_SCHEMA,
         "history_schema": HISTORY_SCHEMA,
@@ -123,8 +133,24 @@ def history(
                 "name": name,
                 "runs": [view(item) for item in _runs(document, name)[:limit]],
             }
-            for name in _envs(document, env)
+            for name in ([] if env in releases else _envs(document, env))
         ],
+        **(
+            {
+                "releases": [
+                    {
+                        "name": name,
+                        "runs": [
+                            view(item)
+                            for item in _runs(document, name, "release_runs")[:limit]
+                        ],
+                    }
+                    for name in releases
+                ]
+            }
+            if releases
+            else {}
+        ),
     }
 
 
@@ -133,8 +159,12 @@ def find(document: Any, run: str, env: str | None = None) -> tuple[str, dict[str
     unique prefix of one. :raises GitOpsError:"""
     document = check(document)
     exact, prefixed = [], []
-    for name in _envs(document, env):
-        for item in _runs(document, name):
+    releases = _release_names(document, env)  # 0.133.0
+    groups = [(name, "release_runs") for name in releases]
+    if env not in releases:
+        groups += [(name, "envs") for name in _envs(document, env)]
+    for name, key in groups:
+        for item in _runs(document, name, key):
             ids = [str(item[k]) for k in ("id", "run_id") if item.get(k)]
             if run in ids:
                 exact.append((name, item))

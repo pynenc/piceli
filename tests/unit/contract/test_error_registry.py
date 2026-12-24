@@ -220,6 +220,16 @@ DYNAMIC |= {
     "candidate-step-unrecorded-change",
     "candidate-step-push-rejected",
     "candidate-step-timeout",
+    # gitops/release_runs.py: why a release run is refused, stops or fails
+    # (0.133.0), kept as module constants
+    "gitops-release-unknown",
+    "gitops-release-unsupported",
+    "gitops-release-not-ready",
+    "gitops-release-plan-changed",
+    "gitops-release-running",
+    "gitops-release-not-resumable",
+    "gitops-release-superseded",
+    "gitops-release-timed-out",
 }
 # Registered for the CLI contract itself (piceli/cli_contract.py users).
 CONTRACT = {"unknown-error-code"}
