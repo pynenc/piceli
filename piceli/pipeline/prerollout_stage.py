@@ -56,6 +56,8 @@ def _problems(
     seen: dict[tuple[str, str], set[str] | None] = {}
     for ref in refs:
         pair = (ref.kind, ref.name)
+        if pair == ("ConfigMap", "kube-root-ca.crt"):
+            continue  # Kubernetes writes it when it creates the namespace
         if pair not in seen:
             try:
                 seen[pair] = cluster.read_object(ref.kind, ref.name)

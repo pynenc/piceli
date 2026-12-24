@@ -105,6 +105,7 @@ def pull_policy_default(image: str) -> str:
 
 
 _POD = ("spec", "template", "spec")
+_PROJECTED = (*_POD, "volumes", "*", "projected", "sources", "*")
 _CONTAINERS = frozenset({"containers", "initContainers"})
 _PROBES = frozenset({"readinessProbe", "livenessProbe", "startupProbe"})
 _ROLLING = {
@@ -161,6 +162,14 @@ _DEPLOYMENT: tuple[tuple[Pattern, Predicate], ...] = (
             "defaultMode",
         ),
         _equals(0o644),
+    ),
+    (
+        (*_PROJECTED, "serviceAccountToken", "expirationSeconds"),
+        _equals(3600),
+    ),
+    (
+        (*_PROJECTED, "downwardAPI", "items", "*", "fieldRef", "apiVersion"),
+        _equals("v1"),
     ),
 )
 

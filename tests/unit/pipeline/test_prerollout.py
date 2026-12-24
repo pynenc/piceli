@@ -8,10 +8,12 @@ from piceli import (
     App,
     ClaimTemplate,
     ConfigVolume,
+    Container,
     ExistingClaim,
     Probe,
     SecretVolume,
     Security,
+    ServiceAccountTokenVolume,
 )
 from piceli.pipeline.prerollout import (
     check_job,
@@ -234,3 +236,52 @@ def test_staged_copies_replace_references_and_keep_only_data() -> None:
         "data": {"pw": "c2VjcmV0LXZhbHVl"},
     }
     assert staged_values(copy) == ["secret-value"]
+
+
+def test_a_check_keeps_the_token_volume_of_the_main_container_only() -> None:
+    path = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+    def pod(**where: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        app = App("shop")
+        app.deployment("web", image="web:1", automount_token=False, **where)
+        ((component,),) = [app.render("shop").components]
+        manifest = component.resources[0].manifest
+        job = check_job(
+            manifest,
+            app="shop",
+            namespace="shop",
+            kind="config",
+            command=["web", "check"],
+            timeout_seconds=60,
+            run="20260101T000000Z-abcd1234",
+        )
+        return manifest, job["spec"]["template"]["spec"]
+
+    token = {path: ServiceAccountTokenVolume()}
+    manifest, check = pod(volumes=token)
+    assert check["automountServiceAccountToken"] is False
+    assert check["volumes"] == manifest["spec"]["template"]["spec"]["volumes"]
+    assert check["containers"][0]["volumeMounts"][0]["mountPath"] == path
+
+    sidecar = Container(name="watcher", image="w:1", volumes=token)
+    _, check = pod(sidecars=[sidecar])
+    assert "volumes" not in check
+    assert "volumeMounts" not in check["containers"][0]
+
+
+def test_the_cluster_ca_is_not_missing_before_the_namespace_exists() -> None:
+    """Kubernetes writes ``kube-root-ca.crt`` in every namespace it creates."""
+    from types import SimpleNamespace
+
+    from piceli.pipeline.prerollout import Reference
+    from piceli.pipeline.prerollout_stage import _problems
+
+    cluster: Any = SimpleNamespace(read_object=lambda kind, name: None)
+    rendered: Any = SimpleNamespace(declared=set())
+    refs = [
+        Reference("ConfigMap", name, "ca.crt", False, "volume")
+        for name in ("kube-root-ca.crt", "own-ca")
+    ]
+    missing, unverified = _problems(cluster, refs, rendered)
+    assert missing == ["ConfigMap/own-ca does not exist"]
+    assert unverified == []
