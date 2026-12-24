@@ -66,7 +66,7 @@ objects).
 ## What's new in 0.129
 
 - **Rust image builds download each crate once.** A build host keeps cargo's downloads in
-  its cache ([how](https://docs.pynenc.org/projects/piceli/en/stable/gitops.html)).
+  its cache ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **No file goes missing quietly.** `piceli dev run` names every artifact over the size
   limit and fails, and `--artifact-max` raises the limit.
 - **What you tested is what you ship** (0.128). A development run and an image build of the same
