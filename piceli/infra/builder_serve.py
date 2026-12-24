@@ -2446,6 +2446,8 @@ class BuilderServe:
 #: run ``piceli``, remove the copy whatever the outcome. 0.57.0: and open
 #: ``/work/out`` to the host's user, who removes the scratch afterwards (the
 #: directories the container's user made there were left behind for good).
+#: 0.129.0: cargo's downloads stay on the cache volume, as in a build Job:
+#: ``HOME`` is new in every build, so each one downloaded every crate again.
 _COPY_AND_RUN = f"""set -eu
 dest={SOURCES}
 rm -rf "$dest"
@@ -2482,6 +2484,7 @@ for src in /work/src/*/; do
     fi
   fi
 done
+export CARGO_HOME="${{CARGO_HOME:-/cache/cargo-home}}"
 piceli "$@"
 """
 

@@ -436,6 +436,8 @@ BuildHost.docker("big", context="ssh://builder@big", build_cache_max="200Gi")
 2. If that is not enough, whole units, least recently used first. A unit that a
    running build uses stays, and the log names it. Without `build_cache_max`, a
    target used within a day also stays while at least 5% of the disk is free.
+3. Last, the crates that cargo downloaded (`cargo-home`, 0.129.0). They are small and
+   every Rust build uses them. A build that finds them gone downloads them again.
 
 Output of an older cargo goes at the next build, without waiting for the disk to
 fill: cargo 1.100 keeps its output in another layout and never reads the old one.
@@ -977,6 +979,12 @@ removed when the build ends): Git verifies the copy without any exception
 to its ownership check. Files a commit does not change keep their times in
 the checkout and the copy, so incremental builds (cargo) rebuild only what
 changed.
+
+(build-host-cargo-home)=
+**Rust downloads** (0.129.0). The crates cargo downloads stay in the cache volume
+(`CARGO_HOME` is `/cache/cargo-home`), as they do in an in-cluster build. Before, every
+build downloaded all of them again. A builder image that sets its own `CARGO_HOME`
+keeps it.
 
 **The queue.** `builds_wanted` holds only what a step waits for now:
 

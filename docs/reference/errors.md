@@ -232,6 +232,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`derived-base-unavailable`](#error-derived-base-unavailable) | host-build | yes |
 | [`derived-base-unrecorded`](#error-derived-base-unrecorded) | host-build | no |
 | [`derived-image-local-unsupported`](#error-derived-image-local-unsupported) | host-build | no |
+| [`dev-artifacts-too-large`](#error-dev-artifacts-too-large) | dev | yes |
 | [`dev-cache-clear-failed`](#error-dev-cache-clear-failed) | dev | yes |
 | [`dev-cache-over-cap`](#error-dev-cache-over-cap) | dev | yes |
 | [`dev-command-failed`](#error-dev-command-failed) | dev | yes |
@@ -5755,6 +5756,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Build host runs another Piceli version.** `piceli builder serve` (0.33.0) runs another Piceli version than the GitOps controller (`controller.version` in its status). A build step may use a command or format only one of them knows, so the host claims nothing; the controller builds in the cluster (its fallback) meanwhile, and `builder serve` exits 75.
 
 - **Fix:** Install the controller's Piceli version on the build host (`builder serve --version-file PATH` writes it into PATH for its service, for example `uv tool install --force "piceli==$(cat PATH)"` before it starts) and start `builder serve` again; `piceli builder status` shows each host's version.
+- **Retry-safe:** yes
+
+(error-dev-artifacts-too-large)=
+### `dev-artifacts-too-large`
+
+**Artifacts over the size limit.** 0.129.0: the command passed, but files that match `--artifact` do not fit in the limit for all of a run's artifacts together (512 MiB unless `--artifact-max` says otherwise). The files that fit were copied; `artifacts_left_out` lists the others with their sizes. Before 0.129.0 they were dropped without a word.
+
+- **Fix:** Raise the limit (`--artifact-max 4Gi`), copy fewer files, or make them smaller (strip debug information).
 - **Retry-safe:** yes
 
 (error-dev-cache-clear-failed)=

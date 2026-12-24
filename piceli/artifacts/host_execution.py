@@ -471,6 +471,8 @@ class HostExecution:
         # 0.35.0: what this build uses is the last evicted over the budget;
         # 0.121.0: and never while it runs (another build may evict).
         units = [self.stage, self.target, self.shared_target, self.cache / "blobs"]
+        if os.environ.get("CARGO_HOME"):  # 0.129.0: counts when on the cache
+            units.append(Path(os.environ["CARGO_HOME"]))
         with in_use(self.cache, units):
             return self._execute(output_dir)
 

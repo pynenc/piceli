@@ -24,6 +24,9 @@ counted, never evicted.
 ``target`` directories go (:mod:`piceli.artifacts.cargo_trim`), also in a
 target that running builds use.
 
+0.129.0: cargo's downloads (``cargo-home``) are a unit too, the last to go:
+they are small and every Rust build uses them.
+
 Importing this module is side-effect free.
 """
 
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -54,7 +58,9 @@ _CRITICAL_RATIO = 0.05
 #: Top-level directories whose children are units; other top-level
 #: directories are one unit each.
 _SPLIT = ("target", "stage")
-_EVICTABLE = (*_SPLIT, "blobs")
+#: 0.129.0: cargo's home on the cache (crates it downloaded and extracted).
+CARGO_HOME = "cargo-home"
+_EVICTABLE = (*_SPLIT, "blobs", CARGO_HOME)
 
 
 def mark_used(cache: Path, units: Iterable[Path], now: float | None = None) -> None:
@@ -218,7 +224,8 @@ def _enforce(
             continue
 
         def remove(path: Path = path, name: str = name, at: float = at) -> bool:
-            recent = path.parent.name == "target" and now - at < _RECENT_SECONDS
+            kept = path.parent.name == "target" or name == CARGO_HOME
+            recent = kept and now - at < _RECENT_SECONDS
             if floor_only and recent and not low(_CRITICAL_RATIO):
                 return False
             with _unit_lock(cache, name) as lock:
@@ -230,7 +237,8 @@ def _enforce(
                 _remove_tree(path)
             return True
 
-        units.append((at, sizes.get(path, 0), name, remove))
+        order = math.inf if name == CARGO_HOME else at
+        units.append((order, sizes.get(path, 0), name, remove))
     report = shrink(cache, units, 0, other, max_bytes, min_free_ratio)
     if report["evicted"]:
         left = _used(cache)

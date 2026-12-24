@@ -13386,6 +13386,7 @@
     "flags": [
      "--allow-exec",
      "--artifact",
+     "--artifact-max",
      "--artifacts-dir",
      "--cluster",
      "--cwd",
@@ -15586,6 +15587,7 @@
    "derived-base-unavailable",
    "derived-base-unrecorded",
    "derived-image-local-unsupported",
+   "dev-artifacts-too-large",
    "dev-cache-clear-failed",
    "dev-cache-over-cap",
    "dev-command-failed",
@@ -18606,5 +18608,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.128.0"
+ "version": "0.129.0"
 }

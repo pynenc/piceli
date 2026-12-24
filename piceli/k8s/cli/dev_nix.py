@@ -507,7 +507,7 @@ def build(
         artifacts=(image_patterns() if image else []) + wanted,
         artifacts_dir=artifacts_dir,
         queue_timeout=float(queue_timeout),
-        artifact_max_bytes=IMAGE_MAX_BYTES if image else None,
+        artifact_max_bytes=IMAGE_MAX_BYTES if image or wanted else None,
     )
     seen: list[str] = []
 
@@ -539,7 +539,7 @@ def build(
             say(f"  | {line}")
         fail(
             str(result.get("reason") or "dev-run-failed"),
-            "the Nix build did not pass",
+            str(result.get("message") or "the Nix build did not pass"),
             **body,
         )
     store_path = store_path_of(seen) or store_path_of(result.get("log_tail") or ())

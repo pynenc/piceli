@@ -220,6 +220,19 @@ def _run_copy(
             (source / "a.txt").chmod(0o644)  # the test directory is removed
 
 
+def test_cargos_downloads_stay_on_the_cache_volume() -> None:
+    """0.129.0: every container has a new HOME; an image's own choice stands."""
+    from piceli.infra.builder_serve import _COPY_AND_RUN
+
+    (line,) = [i for i in _COPY_AND_RUN.splitlines() if "CARGO_HOME" in i]
+    for env, home in (({}, "/cache/cargo-home"), ({"CARGO_HOME": "/own"}, "/own")):
+        done = subprocess.run(
+            ["sh", "-c", f'{line}; sh -c \'echo "$CARGO_HOME"\''],
+            capture_output=True, text=True, check=True, env={"PATH": "/bin:/usr/bin", **env},
+        )  # fmt: skip
+        assert done.stdout.strip() == home
+
+
 def test_a_clean_copy_says_nothing(tmp_path: Path) -> None:
     done = _run_copy(tmp_path)
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")

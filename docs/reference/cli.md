@@ -1684,6 +1684,7 @@ Run COMMAND on the builder for a commit (--ref) or a working tree (default: here
 | `--requester` | text |  | Who asks (fair share; default PICELI_DEV_REQUESTER or user-host) |
 | `--artifact` | text (repeatable) |  | Copy back files matching this glob (target/... is the target dir; repeat) |
 | `--artifacts-dir` | path | `piceli-dev-artifacts` | Where artifacts land (under RUN/) |
+| `--artifact-max` | text | `512Mi` | The most all artifacts may hold together; a run with a file over it fails (0.129.0) |
 | `--env` | text (repeatable) |  | NAME=VALUE, or NAME for its value here, over the profile's env for this run (repeat; not for secrets: the run's Job shows it) |
 | `--publish` | text (repeatable) |  | NAME=PATH: when the run passes, keep PATH (in the repository, or target/... in the target dir) on the build host for host builds to reuse (repeat; needs --reads; 0.103.0) |
 | `--reads` | text (repeatable) |  | A path the published outputs are made from: PATH of the root source, or SOURCE:PATH of a source the run ships with --source (repeat; their tracked files make the outputs' key; 0.103.0, SOURCE: 0.105.0) |
@@ -1706,7 +1707,7 @@ Run COMMAND on the builder for a commit (--ref) or a working tree (default: here
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** Safe for agents: the owner approved what runs may do when piceli cluster init applied Cluster(dev=DevBuilds(...)); each run is an isolated pod in piceli-dev (non-root, no token, no Secret, no cluster network) that only builds in the shared dev cache, never in release caches. Exit 0 the command passed; 1 it failed (dev-command-failed), timed out, ran out of memory, was cancelled or the run broke; 2 refused (dev-not-enabled, dev-ref-unknown, dev-source-invalid, dev-profile-unknown, dev-run-invalid). The run's Job is removed on every outcome. 0.22.0: a quarantined build host is skipped (said on stderr); a run showing a machine-health sign records an event on its host (health and host_quarantined in the result).
+- **Notes:** Safe for agents: the owner approved what runs may do when piceli cluster init applied Cluster(dev=DevBuilds(...)); each run is an isolated pod in piceli-dev (non-root, no token, no Secret, no cluster network) that only builds in the shared dev cache, never in release caches. Exit 0 the command passed; 1 it failed (dev-command-failed), timed out, ran out of memory, was cancelled or the run broke; 2 refused (dev-not-enabled, dev-ref-unknown, dev-source-invalid, dev-profile-unknown, dev-run-invalid). The run's Job is removed on every outcome. 0.129.0: exit 1 also when a file that --artifact asks for is over --artifact-max (dev-artifacts-too-large). 0.22.0: a quarantined build host is skipped (said on stderr); a run showing a machine-health sign records an event on its host (health and host_quarantined in the result).
 
 (cli-dev-schedule)=
 ### `piceli dev schedule`
