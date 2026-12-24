@@ -148,8 +148,10 @@ def test_a_run_job_is_isolated() -> None:
         for item in re.findall(r"_unpack\('([^']+)'\)", container["command"][3])
     ]
     # 0.22: the shared toolchain module first, then the wrapper; 0.103.0:
-    # the published-outputs module between them.
-    assert len(blobs) == 3
+    # the published-outputs module between them; 0.128.0: and the fixed names
+    # of cargo's folders.
+    assert len(blobs) == 4
+    assert b"--remap-path-prefix" in blobs[2]
     assert b"class ToolchainError" in blobs[0] and b"def main(" in blobs[-1]
     labels = job["metadata"]["labels"]
     assert labels["piceli.io/dev-run"] == "20261008t071900-ab12"

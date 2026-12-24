@@ -18233,6 +18233,7 @@
   "piceli.dev.outputs",
   "piceli.dev.pack",
   "piceli.dev.pod",
+  "piceli.dev.rust_paths",
   "piceli.dev.scheduler",
   "piceli.dev.supervisor",
   "piceli.dev.toolchains",
@@ -18605,5 +18606,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.127.0"
+ "version": "0.128.0"
 }

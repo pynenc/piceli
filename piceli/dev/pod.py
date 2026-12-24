@@ -75,6 +75,10 @@ try:  # 0.103.0: bundled the same way (jobs.wrapper_source)
     import piceli_dev_outputs as outputs  # type: ignore[import-not-found]
 except ImportError:
     from piceli.dev import outputs
+try:  # 0.128.0: bundled the same way (jobs.wrapper_source)
+    import piceli_dev_rust_paths as rust_paths  # type: ignore[import-not-found]
+except ImportError:
+    from piceli.dev import rust_paths
 
 RESULT_MARKER = "PICELI-DEV-RESULT "
 SCHEMA = "piceli.dev-pod-result.v1"
@@ -3268,6 +3272,13 @@ def main(
             # A native host keeps the user's own ~/.cargo (its crates, and
             # --offline works); everywhere else the cache's, per toolchain.
             env["CARGO_HOME"] = str(cache / "cargo-home" / toolchain)
+        # 0.128.0: the same bytes as an image build of this tree.
+        rust_paths.refresh(
+            target,
+            fixed=rust_paths.select(env, cache, [cwd]),
+            say=lambda text: emit(f"[piceli-dev] {text}"),
+        )
+        cargo_home = rust_paths.cargo_home(env)
         env["PICELI_DEV_RUN"] = str(spec.get("run"))
         declared = dict(spec.get("toolchains") or {})
         if declared and spec.get("provision_toolchains", True):
@@ -3304,7 +3315,11 @@ def main(
 
         health: list[dict[str, str]] = []
 
+        def show(line: str) -> None:
+            emit(rust_paths.real_names(line, cargo_home, target))
+
         def seen(line: str) -> None:
+            line = rust_paths.real_names(line, cargo_home, target)
             found = health_signal((line,)) if len(health) < 8 else None
             if found is not None and all(h["kind"] != found["kind"] for h in health):
                 health.append(found)
@@ -3355,7 +3370,7 @@ def main(
             return watch is not None and watch.paused is not None
 
         code, timed_out = run_command(
-            command, cwd, env, timeout, emit, seen, watch, paused
+            command, cwd, env, timeout, show, seen, watch, paused
         )
         watch.close()
 
@@ -3417,7 +3432,7 @@ def main(
                 timeline.phase("command")
                 attempt_step = clock()
                 code, timed_out = run_command(
-                    command, cwd, env, left, emit, seen, watch, paused
+                    command, cwd, env, left, show, seen, watch, paused
                 )
                 watch.close()
                 again = (
@@ -3484,7 +3499,7 @@ def main(
             timeline.phase("command")
             attempt_step = clock()
             code, timed_out = run_command(
-                command, cwd, env, left, emit, seen, watch, paused
+                command, cwd, env, left, show, seen, watch, paused
             )
             watch.close()
             if held_build and build_failed():
@@ -3526,7 +3541,7 @@ def main(
                 timeline.phase("command")
                 attempt_step = clock()
                 code, timed_out = run_command(
-                    command, cwd, env, left, emit, seen, watch, paused
+                    command, cwd, env, left, show, seen, watch, paused
                 )
                 watch.close()
                 damaged = (

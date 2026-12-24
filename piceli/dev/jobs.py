@@ -64,7 +64,8 @@ def wrapper_source() -> str:
 
     0.22: :mod:`piceli.dev.toolchains` travels with it, registered as the
     module ``piceli_dev_toolchains`` before the wrapper runs; 0.103.0:
-    :mod:`piceli.dev.outputs` too, as ``piceli_dev_outputs``."""
+    :mod:`piceli.dev.outputs` too, as ``piceli_dev_outputs``; 0.128.0:
+    :mod:`piceli.dev.rust_paths`, as ``piceli_dev_rust_paths``."""
     import base64
     import zlib
 
@@ -86,6 +87,7 @@ def wrapper_source() -> str:
         " return zlib.decompress(base64.b64decode(blob))\n"
         + module("piceli_dev_toolchains", "toolchains.py")
         + module("piceli_dev_outputs", "outputs.py")
+        + module("piceli_dev_rust_paths", "rust_paths.py")
         + f"exec(compile(_unpack('{packed('pod.py')}'),'piceli-dev-wrapper','exec'))"
     )
 
