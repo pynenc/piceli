@@ -1,4 +1,4 @@
-"""``piceli secrets backup|restore``: the secret store, encrypted with age (0.25.0).
+"""``piceli secrets backup|restore|protect|unprotect``: the secret store at rest.
 
 - ``secrets backup --to PATH [--recipient R]... [--recipients-file F]
   [--force] [--single-recipient]`` streams every file of the store and the
@@ -10,6 +10,9 @@
 - ``secrets restore PATH [--identity FILE] [--approve DIGEST]`` decrypts,
   validates and restores; a store that is not empty gets a plan first (exit
   3).
+- ``secrets protect NAME`` and ``secrets unprotect NAME`` (0.131.0) move one
+  credential's value into the macOS Keychain and back
+  (:mod:`piceli.infra.machines.credential_protection`).
 
 Values are never printed. Machine output is one JSON object on stdout; human
 text on stderr. Importing this module is side-effect free.
@@ -22,13 +25,18 @@ from typing import Annotated
 
 import typer
 
-from piceli.cli_contract import EXIT_APPROVAL, emit_json, say
+from piceli.cli_contract import EXIT_APPROVAL, emit_json, reject, say
 
 
 def backup_secrets(
     to: Annotated[
-        Path, typer.Option("--to", help="The encrypted archive to write (age format)")
-    ],
+        Path | None,
+        typer.Option(
+            "--to",
+            help="The encrypted archive to write (age format); required",
+            show_default=False,
+        ),
+    ] = None,
     recipient: Annotated[
         list[str] | None,
         typer.Option(
@@ -84,6 +92,8 @@ def backup_secrets(
     from piceli.infra.machines import secrets_backup as sb
     from piceli.k8s.cli.infra import _guard
 
+    if to is None:
+        reject("secrets-backup-destination-missing", _needs_destination(only or []))
     with _guard():
         chosen = sb.parse_recipients(recipient or [], recipients_file)
         result = sb.backup(
@@ -119,6 +129,30 @@ def backup_secrets(
             "backup-key --out PATH --add"
         )
     emit_json(result)
+
+
+def _needs_destination(only: list[str]) -> str:
+    """What to type instead: the full form, shorter once recipients are
+    remembered."""
+    from piceli.infra.machines.secrets_backup import load_config
+
+    if only:
+        names = " ".join(f"--only {name}" for name in only)
+        return (
+            f"say which file to write: piceli secrets backup {names} --to FILE "
+            "--recipient age1... (the age recipient of the machine that receives them)"
+        )
+    full = (
+        "piceli secrets backup --to FILE --recipient age1... --recipient age1... "
+        "(two keys kept apart; piceli secrets backup-key --out PATH --add makes "
+        "the offline one)"
+    )
+    if len(load_config().get("recipients") or ()) >= 2:
+        return (
+            "say which file to write: piceli secrets backup --to FILE [--force] "
+            f"uses the remembered recipients; to name others: {full}"
+        )
+    return f"say which file to write, outside the store: {full}"
 
 
 def backup_key(
@@ -193,6 +227,11 @@ def restore_secrets(
 
     with _guard():
         result = sb.restore(path, identity, approve)
+    for name in result["without_value"]:
+        say(
+            f"  skipped {name}: the backup holds no value for it (it was in a "
+            "Keychain, and a Piceli before 0.131.0 made the backup)"
+        )
     groups = (("add", "add"), ("identical", "identical"), ("differ", "replace"))
     if result["state"] == "approval-required":
         for key, verb in groups:
@@ -210,6 +249,66 @@ def restore_secrets(
         f"files ({len(result['identical'])} identical) into {result['credentials_dir']}; "
         "no value was printed"
     )
+    for name in result["unprotected"]:
+        say(
+            f"  {name} was in the Keychain of the machine that made the backup and "
+            f"is a plain 0600 file here; on a Mac: piceli secrets protect {name}"
+        )
+    emit_json(result)
+
+
+def protect_secret(
+    name: Annotated[
+        str, typer.Argument(help="The stored credential", show_default=False)
+    ],
+) -> None:
+    """Move one stored credential's value into the macOS Keychain (never printed).
+
+    The new Keychain item is read back and compared before the plain copy is
+    removed. Commands read it as before while the login Keychain is unlocked
+    (you are logged in). Where it is locked, over SSH or in a job without a
+    session, they stop with infra-credential-locked: do not protect what a
+    build host or an unattended job reads.
+    """
+    from piceli.infra.machines.credential_protection import protect
+    from piceli.k8s.cli.infra import _guard
+
+    with _guard():
+        result = protect(name)
+    if result["state"] == "already-protected":
+        say(f"credential {name} is in the Keychain already, and it reads")
+    else:
+        say(
+            f"moved the value of {name} into the macOS Keychain (read back and "
+            f"compared) and out of {result['path']}; it was not printed"
+        )
+        say(f"  to undo it: piceli secrets unprotect {name}")
+    emit_json(result)
+
+
+def unprotect_secret(
+    name: Annotated[
+        str, typer.Argument(help="The stored credential", show_default=False)
+    ],
+) -> None:
+    """Bring a protected credential back into its 0600 file (never printed)."""
+    from piceli.infra.machines.credential_protection import unprotect
+    from piceli.k8s.cli.infra import _guard
+
+    with _guard():
+        result = unprotect(name)
+    if result["state"] == "not-protected":
+        say(f"credential {name} is a plain 0600 file already")
+    else:
+        say(
+            f"credential {name} is a plain 0600 file again ({result['path']}); "
+            "it was not printed"
+        )
+        if not result["keychain_item_removed"]:
+            say(
+                "  its Keychain item could not be deleted: remove the one named "
+                f"piceli-{name} in Keychain Access"
+            )
     emit_json(result)
 
 
@@ -217,3 +316,5 @@ def register(secrets_app: typer.Typer) -> None:
     secrets_app.command("backup")(backup_secrets)
     secrets_app.command("backup-key")(backup_key)
     secrets_app.command("restore")(restore_secrets)
+    secrets_app.command("protect")(protect_secret)
+    secrets_app.command("unprotect")(unprotect_secret)

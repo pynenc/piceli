@@ -2858,7 +2858,11 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "never the private key. --file takes an ed25519 key without a "
             "passphrase (a key with one stays in ssh-agent: sign-file --agent). "
             "Without --generate or --file it only reads. Refuses to replace a "
-            "key without --replace (infra-credential-exists).",
+            "key without --replace (infra-credential-exists). 0.131.0: "
+            "--principal names who the key signs as in allowed_signers, one word "
+            "(sign-principal-invalid), default NAME; the comment is only a "
+            "comment. A key stored before keeps its principal (the comment's "
+            "first word) unless --principal is given.",
         ),
         "sign-file": _C(
             "Write FILE.sig for each file, as `ssh-keygen -Y sign -n file` would.",
@@ -2928,7 +2932,45 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "build host): it needs --recipient (never the remembered ones), "
             "allows one, records only: true in the manifest, changes neither the "
             "marker nor the remembered recipients, and refuses an unknown name "
-            "(secrets-backup-only-unknown).",
+            "(secrets-backup-only-unknown). Without --to: "
+            "secrets-backup-destination-missing, with the full command. A "
+            "credential in the Keychain (secrets protect) is archived with its "
+            "value; one that cannot be read refuses the backup "
+            "(infra-credential-locked).",
+        ),
+        "secrets protect": _C(
+            "Move a stored credential's value into the macOS Keychain.",
+            reads=("$PICELI_CREDENTIALS_DIR/NAME.json",),
+            writes=(
+                "a Keychain item piceli-NAME (login Keychain)",
+                "$PICELI_CREDENTIALS_DIR/NAME.json (a pointer without the value)",
+            ),
+            contract="conforms",
+            safe_to_retry=True,
+            exit_codes=(0, 2),
+            notes="0.131.0. Runs /usr/bin/security (PICELI_SECURITY); the value "
+            "goes to its standard input, never into an argument. The item is read "
+            "back and compared before the plain copy is replaced. Reading it "
+            "where the Keychain is locked, over SSH or on another machine is "
+            "infra-credential-locked, never another copy. Needs Piceli 0.131.0 "
+            "or later to read. Never prints the value.",
+        ),
+        "secrets unprotect": _C(
+            "Bring a credential's value back from the macOS Keychain into its "
+            "0600 file.",
+            reads=(
+                "$PICELI_CREDENTIALS_DIR/NAME.json",
+                "the Keychain item piceli-NAME",
+            ),
+            writes=(
+                "$PICELI_CREDENTIALS_DIR/NAME.json (mode 0600, with the value)",
+                "the Keychain item (removed)",
+            ),
+            contract="conforms",
+            safe_to_retry=True,
+            exit_codes=(0, 2),
+            notes="0.131.0. The file is read back before the item is removed. "
+            "Never prints the value.",
         ),
         "secrets status": _C(
             "List every secret a declaration needs: present, missing, incomplete "

@@ -874,6 +874,14 @@ CASES: dict[str, tuple[Argv, str]] = {
         ],
         "secrets-backup-recipient-invalid",
     ),
+    "secrets protect": (
+        lambda p: ["secrets", "protect", "../web-1-boot"],
+        "infra-credential-invalid",
+    ),
+    "secrets unprotect": (
+        lambda p: ["secrets", "unprotect", "../web-1-boot"],
+        "infra-credential-invalid",
+    ),
     "secrets backup-key": (
         lambda p: ["secrets", "backup-key", "--out", str(p / "no" / "dir" / "k")],
         "secrets-backup-key-invalid",

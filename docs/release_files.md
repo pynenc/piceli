@@ -7,7 +7,7 @@ verifies the signature with OpenSSH alone.
 
 ```sh
 # 1. A signing key (once): stored owner-only, only the public key is printed.
-piceli secrets signing-key release-signing --generate --comment release@example.org
+piceli secrets signing-key release-signing --generate --principal release@example.org
 piceli secrets signing-key release-signing | jq -r .allowed_signers > dist/allowed_signers
 
 # 2. Sign the checksum list: writes dist/SHA256SUMS.sig.
@@ -109,9 +109,14 @@ secret store (`$PICELI_CREDENTIALS_DIR`, a `0700` directory, the key in a
 
 - `--generate` creates one; `--file KEY` imports an existing ed25519 private
   key without a passphrase (OpenSSH or PKCS#8 format). Either prints only
-  the public key and its `allowed_signers` line (principal: `--comment`,
-  default the name). Without them it only reads and prints the public key.
-  Replacing a key needs `--replace`.
+  the public key and its `allowed_signers` line. Without them it only reads
+  and prints the public key. Replacing a key needs `--replace`.
+- `--principal WORD` (0.131.0) is who the key signs as: the first field of
+  the `allowed_signers` line and what a verifier gives `ssh-keygen -I`. It is
+  one word (`release@example.org`), by default the key's name, and is stored
+  with the key. One with a space is refused (`sign-principal-invalid`)
+  before anything is stored. `--comment "Shop releases"` is only the public
+  key's comment.
 - `piceli secrets backup` includes it, and `piceli secrets delete NAME
   --kind signing-key` removes it.
 - Declare it in a module so `piceli secrets status` and `setup` list it:
@@ -125,9 +130,20 @@ secret store (`$PICELI_CREDENTIALS_DIR`, a `0700` directory, the key in a
   A stored key whose public key is not the declared one is reported
   `damaged`; `setup --yes` generates a missing one.
 
+**Keys stored before 0.131.0.** Their principal was the first word of the
+comment (`--comment "Shop releases"` gave `Shop`). Nothing breaks: a
+signature does not contain the principal, so an `allowed_signers` file you
+gave out keeps verifying old and new signatures with the principal it has.
+For such a key `piceli secrets signing-key NAME` still prints that first
+word, and says so, so a file you make again does not change. To move to
+another principal, print the line with `--principal release@example.org` and
+give verifiers both lines until they use the new one with `-I`. (Without
+`--generate` or `--file`, `--principal` changes only what is printed.)
+
 The key has no passphrase: the store's file permissions protect it, as they
-do every other stored secret. To keep a key with a passphrase, leave it in
-an SSH agent instead (`ssh-add KEY`) and sign with `--agent KEY.pub`: Piceli
+do every other stored secret. On a Mac, `piceli secrets protect NAME` moves
+it into the Keychain ({ref}`protect-credentials`). To keep a key with a
+passphrase, leave it in an SSH agent instead (`ssh-add KEY`) and sign with `--agent KEY.pub`: Piceli
 sends the agent the data to sign and gets the signature back; the key never
 leaves the agent.
 
@@ -159,6 +175,8 @@ sha256sum -c SHA256SUMS
 | `publish-verification-failed` | What the registry serves differs from what was pushed |
 | `blob-digest-mismatch`, `blob-not-found` | `fetch-file`: the bytes do not match the digest, or there is no such blob |
 | `infra-credential-missing`, `infra-credential-unsafe`, `infra-credential-exists`, `infra-credential-invalid` | The stored key is absent, readable by others, would be replaced, or is not an ed25519 key without a passphrase |
+| `sign-principal-invalid` | `--principal` is not one word |
+| `infra-credential-locked` | The key is in a Keychain that is locked or not usable here |
 | `sign-file-invalid`, `sign-key-invalid`, `signing-agent-failed` | `sign-file` could not read a file, the public key, or get a signature from the agent |
 
 `piceli explain <code>` prints the cause and the fix of each.

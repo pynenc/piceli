@@ -142,13 +142,15 @@ def test_generate_sign_and_verify_with_ssh_keygen(store: Path) -> None:
         "signing-key",
         "release",
         "--generate",
-        "--comment",
+        "--principal",
         "rel@example.org",
+        "--comment",
+        "Shop releases",
     )
     assert generated.exit_code == 0, generated.output
     body = json.loads(generated.stdout)
     assert body["state"] == "stored" and body["kind"] == "signing-key"
-    assert body["public_key"].endswith(" rel@example.org")
+    assert body["public_key"].endswith(" Shop releases")
     private = _private_body("release")
     assert private not in generated.output
     assert "PRIVATE KEY" not in generated.output
@@ -175,16 +177,65 @@ def test_generate_sign_and_verify_with_ssh_keygen(store: Path) -> None:
     ]
     assert private not in signed.output and "PRIVATE KEY" not in signed.output
     signers = store / "allowed_signers"
-    signers.write_text(body["allowed_signers"] + "\n")
+    key = " ".join(body["public_key"].split()[:2])
+    # A file made before --principal names the key by its comment's first
+    # word: the signature holds no principal, so it verifies too.
+    signers.write_text(body["allowed_signers"] + f'\nShop namespaces="file" {key}\n')
     assert SSH_KEYGEN is not None
-    for item in files:
+    for item, who in zip(files, ("rel@example.org", "Shop"), strict=True):
         with item.open("rb") as stdin:
             checked = subprocess.run(
                 [SSH_KEYGEN, "-Y", "verify", "-f", str(signers), "-I",
-                 "rel@example.org", "-n", "file", "-s", f"{item}.sig"],
+                 who, "-n", "file", "-s", f"{item}.sig"],
                 stdin=stdin, capture_output=True,
             )  # fmt: skip
         assert checked.returncode == 0, checked.stderr
+
+
+def test_the_principal_is_the_name_unless_given(store: Path) -> None:
+    made = _run(
+        "secrets", "signing-key", "release", "--generate", "--comment", "Shop releases"
+    )
+    body = json.loads(made.stdout)
+    assert body["principal"] == "release"
+    assert body["allowed_signers"].startswith('release namespaces="file" ssh-ed25519 ')
+    assert body["public_key"].endswith(" Shop releases")
+    named = _run(
+        "secrets", "signing-key", "other", "--generate", "--principal",
+        "rel@example.org",
+    )  # fmt: skip
+    assert json.loads(named.stdout)["principal"] == "rel@example.org"
+    # Stored with the key; the comment stays the key's name.
+    again = json.loads(_run("secrets", "signing-key", "other").stdout)
+    assert again["allowed_signers"].startswith("rel@example.org ")
+    assert again["public_key"].endswith(" other")
+
+
+def test_a_principal_with_a_space_is_refused_before_storing(store: Path) -> None:
+    refused = _run(
+        "secrets", "signing-key", "release", "--generate", "--principal",
+        "Shop releases",
+    )  # fmt: skip
+    assert refused.exit_code == 2
+    assert json.loads(refused.stdout)["reason"] == "sign-principal-invalid"
+    assert "has a space" in refused.output and "--comment" in refused.output
+    assert not credentials.credential_present("release")
+
+
+def test_a_key_from_before_keeps_its_principal(store: Path) -> None:
+    save_signing_key("release", generate_private_key(), "Shop releases")
+    path = credentials.credentials_dir() / "release.json"
+    old = json.loads(path.read_text())
+    del old["principal"]  # as 0.130.0 stored it
+    path.write_text(json.dumps(old))
+    shown = _run("secrets", "signing-key", "release")
+    body = json.loads(shown.stdout)
+    assert body["principal"] == "Shop"
+    assert body["allowed_signers"].startswith('Shop namespaces="file" ')
+    assert "--principal" in shown.stderr
+    moved = _run("secrets", "signing-key", "release", "--principal", "release")
+    assert json.loads(moved.stdout)["allowed_signers"].startswith("release ")
+    assert json.loads(path.read_text()) == old  # only printed
 
 
 @needs_ssh_keygen

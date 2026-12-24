@@ -452,6 +452,17 @@ def _state(secret: NeededSecret, index: _Index) -> tuple[str, str | None]:
         if found["storage"] == "damaged":
             return "damaged", "unreadable"
         return "incomplete", str(found["message"])
+    if "protected" in body:
+        from piceli.infra.machines.credential_protection import LOCKED, resolve
+        from piceli.infra.machines.model import InfraError
+
+        try:
+            body = resolve(secret.name, body)
+        except InfraError as error:
+            if error.code == LOCKED:
+                # Not damaged: nothing may offer to replace it.
+                return "present", "in the Keychain, locked here: not checked"
+            return "damaged", str(error)
     return _value_state(secret, body, index)
 
 

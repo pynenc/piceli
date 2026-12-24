@@ -26,6 +26,11 @@ and the marker of the last backup (time, the archive's sha256, the
 recipients, the count and names of what it held). :func:`staleness` compares
 it with the store's modification times.
 
+A credential in the macOS Keychain (``piceli secrets protect``) is archived
+with its value, so a backup never depends on one machine's Keychain; restored,
+it is a plain ``0600`` file (``unprotected`` names it), unless the name is
+protected on the restoring machine already.
+
 Values are never printed: results carry names, kinds and digests. Importing
 this module is side-effect free.
 """
@@ -43,7 +48,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -95,6 +100,8 @@ class Entry:
     kind: str
     path: str  # inside the archive: ``credentials/…`` or ``profiles/…``
     mtime: float
+    #: 0.131.0: its value is in the Keychain (``piceli secrets protect``).
+    protected: bool = False
 
     def show(self) -> dict[str, str]:
         return {"area": self.area, "name": self.name, "kind": self.kind}
@@ -177,9 +184,33 @@ def store_entries() -> tuple[list[tuple[Entry, bytes]], list[dict[str, str]]]:
                 _kind(area, relative, data),
                 f"{area}/{relative.as_posix()}",
                 path.stat().st_mtime,
+                _is_protected(area, relative, data),
             )
             found.append((entry, data))
     return found, skipped
+
+
+def _is_protected(area: str, relative: PurePosixPath, data: bytes) -> bool:
+    """Whether a file is the pointer of a protected credential."""
+    if area != "credentials" or len(relative.parts) != 1 or relative.suffix != ".json":
+        return False
+    try:
+        body = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(body, dict) and "protected" in body
+
+
+def _whole(entry: Entry, data: bytes) -> bytes:
+    """What an archive holds of a file: a protected credential with its
+    value, as a plain one (a pointer would lose it with this Keychain).
+    ``infra-credential-locked`` when it cannot be read here."""
+    if not entry.protected:
+        return data
+    from piceli.infra.machines.credential_protection import resolve
+
+    body = resolve(entry.name, json.loads(data))
+    return (json.dumps(body, sort_keys=True) + "\n").encode()
 
 
 # ------------------------------------------------------------- config
@@ -350,7 +381,14 @@ def _manifest(
             "recipients": list(recipients),
             "single_recipient": single,
             "only": only,
-            "entries": [{**e.show(), "path": e.path} for e in entries],
+            "entries": [
+                {
+                    **e.show(),
+                    "path": e.path,
+                    **({"protected": True} if e.protected else {}),
+                }
+                for e in entries
+            ],
         },
         sort_keys=True,
         indent=2,
@@ -435,6 +473,8 @@ def backup(
             "secrets-backup-exists",
             "the backup file exists; pass --force to replace it",
         )
+    # Every value first: one that cannot be read refuses the whole backup.
+    entries = [(entry, _whole(entry, data)) for entry, data in entries]
     at = time.time() if now is None else now
     staged = target.with_name(f".{target.name}.partial")
     argv = [
@@ -694,6 +734,53 @@ def _rebased(name: str, data: bytes, manifest: Mapping[str, Any]) -> bytes:
     return (json.dumps(body, sort_keys=True) + "\n").encode()
 
 
+def _held(path: Path, entry: Entry) -> bytes:
+    """What the store holds at ``path``, a protected value included."""
+    data = path.read_bytes()
+    here = PurePosixPath(entry.path).relative_to(entry.area)
+    if _is_protected(entry.area, here, data):
+        data = _whole(replace(entry, protected=True), data)
+    return data
+
+
+def _restore_file(target: Path, entry: Entry, data: bytes, mtime: float) -> None:
+    """Write one file; a credential protected here stays protected."""
+    here = PurePosixPath(entry.path).relative_to(entry.area)
+    if target.is_file() and _is_protected(entry.area, here, target.read_bytes()):
+        from piceli.infra.machines.credentials import _write as write_credential
+
+        try:
+            body = json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            raise _invalid(f"credential {entry.name!r} in the archive is damaged")
+        write_credential(entry.name, body)
+        os.utime(target, (mtime, mtime))
+        return
+    _write(target, _roots()[entry.area], data, mtime)
+
+
+def _left_plain(
+    manifest: Mapping[str, Any], files: Mapping[str, tuple[bytes, float]]
+) -> list[str]:
+    """Credentials protected where the backup was made and plain here."""
+    names = []
+    for item in manifest.get("entries") or ():
+        if not isinstance(item, dict) or item.get("protected") is not True:
+            continue
+        name = str(item.get("path"))
+        if name not in files or not name.startswith("credentials/"):
+            continue
+        target, entry = _target(name, manifest)
+        here = PurePosixPath(entry.path).relative_to(entry.area)
+        if target.is_file() and not _is_protected(
+            entry.area, here, target.read_bytes()
+        ):
+            names.append(entry.name)
+    return sorted(names)
+
+
 def plan_restore(
     manifest: Mapping[str, Any], files: Mapping[str, tuple[bytes, float]], sha256: str
 ) -> dict[str, Any]:
@@ -707,7 +794,7 @@ def plan_restore(
         if not path.is_file():
             add.append(entry)
         elif (
-            hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(data).digest()
+            hashlib.sha256(_held(path, entry)).digest() == hashlib.sha256(data).digest()
         ):
             same.append(entry)
         else:
@@ -754,10 +841,19 @@ def restore(
     data, sha256 = decrypt(path, identity)
     manifest, files = parse_archive(data)
     del data
+    # A Piceli before 0.131.0 archived a protected credential's pointer, not
+    # its value: writing that would only replace something that reads.
+    empty = sorted(name for name, (body, _) in files.items()
+                   if name.startswith("credentials/")
+                   and _is_protected("credentials",
+                                     PurePosixPath(name).relative_to("credentials"),
+                                     body))  # fmt: skip
+    files = {name: found for name, found in files.items() if name not in empty}
+    without = [_target(name, manifest)[1].name for name in empty]
     plan = plan_restore(manifest, files, sha256)
     if not plan["empty_store"]:
         if approve is None:
-            return {**plan, "state": "approval-required"}
+            return {**plan, "state": "approval-required", "without_value": without}
         if approve != plan["digest"]:
             raise InfraError(
                 "secrets-restore-plan-changed",
@@ -769,7 +865,7 @@ def restore(
         target, entry = _target(name, manifest)
         if (entry.area, entry.name) in names:
             body, mtime = files[name]
-            _write(target, _roots()[entry.area], _rebased(name, body, manifest), mtime)
+            _restore_file(target, entry, _rebased(name, body, manifest), mtime)
     if (
         not config_path().exists()
         and manifest.get("recipients")
@@ -793,4 +889,6 @@ def restore(
         "identical": plan["identical"],
         "credentials_dir": str(credentials_dir()),
         "profiles_dir": str(_profiles_dir()),
+        "unprotected": _left_plain(manifest, files),
+        "without_value": without,
     }

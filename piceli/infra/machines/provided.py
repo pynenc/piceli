@@ -289,6 +289,7 @@ def _named(item: Any) -> tuple[str, str, str | None]:
 def _stored_recipient(identity: str) -> tuple[str | None, str | None]:
     """``(recipient, problem)`` of the age identity stored as ``identity``."""
     from piceli.hosts.age import AgeError, recipient
+    from piceli.infra.machines.credential_protection import unavailable
     from piceli.infra.machines.credentials import credential_present, load_credential
 
     try:
@@ -299,7 +300,9 @@ def _stored_recipient(identity: str) -> tuple[str | None, str | None]:
             return recipient(value), None
         finally:
             del value
-    except (InfraError, AgeError, ValueError):
+    except (InfraError, AgeError, ValueError) as error:
+        if isinstance(error, InfraError) and unavailable(error):
+            raise
         return None, "damaged"
 
 
@@ -481,6 +484,7 @@ def holders(environ: Mapping[str, str]) -> list[str]:
     ``SOPS_AGE_KEY_FILE``, its default key files), then each ``age-identity``
     credential of Piceli's store. In memory only; never printed."""
     from piceli.infra.machines import sops_files
+    from piceli.infra.machines.credential_protection import unavailable
     from piceli.infra.machines.credentials import (
         credentials_dir,
         load_credential,
@@ -497,7 +501,9 @@ def holders(environ: Mapping[str, str]) -> list[str]:
                 if stored_kind(path.stem)[1] != "age-identity":
                     continue
                 value = load_credential(path.stem, "age-identity")
-            except InfraError:
+            except InfraError as error:
+                if unavailable(error):
+                    raise
                 continue
             if value not in found:
                 found.append(value)
