@@ -23,8 +23,8 @@ Contract (see ``docs/access.md``):
   this app, with the hint ``piceli access stop --stale TARGET``); nothing is
   started.
 - ``access stop --stale`` stops Piceli's own processes for the app that hold
-  its declared ports (a forward's supervisor or orphaned ``kubectl``, an
-  ``access``, ``observe serve`` or ``operator serve``); never another process.
+  its declared ports (a forward's supervisor or orphaned ``kubectl``, or an
+  ``access``); never another process.
 
 Importing this module is side-effect free.
 """
@@ -46,7 +46,6 @@ from piceli.k8s.access import (
     AccessTargetError,
     KubernetesWorkloadReader,
     LivePodResolver,
-    access_ui_config,
     collect_status,
     holder_check,
     port_conflicts,
@@ -58,7 +57,6 @@ from piceli.k8s.access import (
 from piceli.k8s.cli import ui_forward
 from piceli.k8s.cli.ui_forward import access_ui
 from piceli.k8s.env_access import composition_env_target
-from piceli.k8s.ui_config import UI_CONFIG_ENV, load_ui_config
 
 TARGET_HELP = (
     "path/to/release.toml, or module:attr (file.py:attr) of an object with "
@@ -333,18 +331,6 @@ def _check_kubeconfig(resolved: AccessTarget) -> None:
         reject("access-kubeconfig-invalid")
 
 
-def _dashboard_shortcut(port: int) -> Any:
-    from piceli.k8s.ui_config import UiShortcut
-
-    return UiShortcut(
-        id="dashboard",
-        label="dashboard",
-        target="service/dashboard",
-        local_port=port,
-        remote_port=port,
-    )
-
-
 def _status_key(item: dict[str, Any]) -> tuple[Any, ...]:
     return (
         item["state"],
@@ -370,55 +356,6 @@ def _live_reader(resolved: AccessTarget) -> Any:
         return None
 
 
-def _serve_dashboard(
-    resolved: AccessTarget, supervisor: Any, port: int, ui_config: Path | None
-) -> Any:
-    from piceli.k8s.observe import KubernetesDynamicInventoryReader, PreferenceStore
-    from piceli.k8s.observe_server import LocalObserveServer
-    from piceli.k8s.operator import build_operator_report
-    from piceli.k8s.release import ReleaseCatalog
-
-    config = access_ui_config(load_ui_config(ui_config), resolved)
-    readers: list[Any] = []  # built on first use: the dynamic client calls the API
-    catalog = None
-    if resolved.spec is not None and resolved.spec.catalog_path.exists():
-        catalog = ReleaseCatalog(resolved.spec.catalog_path)
-
-    def report() -> Any:
-        if not readers:
-            readers.append(
-                KubernetesDynamicInventoryReader(
-                    kubeconfig=resolved.kubeconfig,
-                    context=resolved.context,
-                    exec_policy=resolved.exec_policy,
-                )
-            )
-        return build_operator_report(
-            readers[0],
-            resolved.namespace,
-            catalog=catalog,
-            managed_labels=config.inventory.managed_labels,
-            revision_label=config.inventory.revision_label,
-        )
-
-    server = LocalObserveServer(
-        ("127.0.0.1", port),
-        report,
-        PreferenceStore(),
-        supervisor,
-        None,
-        catalog=catalog,
-        namespace=resolved.namespace,
-        kubeconfig=resolved.kubeconfig,
-        context=resolved.context,
-        ui_config=config,
-    )
-    threading.Thread(
-        target=server.serve_forever, name="piceli-access-dashboard", daemon=True
-    ).start()
-    return server
-
-
 def access(
     target: Annotated[str, typer.Argument(help=TARGET_HELP, show_default=False)],
     only: Annotated[
@@ -433,24 +370,6 @@ def access(
     poll: Annotated[
         float, typer.Option(min=0.1, max=60, help="Status report cadence (seconds)")
     ] = 1.0,
-    dashboard: Annotated[
-        int | None,
-        typer.Option(
-            min=1,
-            max=65535,
-            help="Removed in 0.127.0. Also serve the local dashboard on this "
-            "loopback port, with these forwards as its shortcuts",
-        ),
-    ] = None,
-    ui_config: Annotated[
-        Path | None,
-        typer.Option(
-            exists=True,
-            readable=True,
-            envvar=UI_CONFIG_ENV,
-            help="Optional dashboard TOML (badges, tiers, extra shortcuts)",
-        ),
-    ] = None,
     pipeline: Annotated[
         str | None,
         typer.Option(
@@ -511,10 +430,6 @@ def access(
     from piceli.k8s.forward_watchdog import ParentWatchdog
     from piceli.k8s.observe import ForwardSupervisor
 
-    if dashboard is not None:
-        from piceli import retiring
-
-        retiring.warn("access --dashboard")
     if ui and cluster is None:
         say(
             "piceli: --ui takes the composition's cluster: add --cluster infra.py:CLUSTER"
@@ -574,16 +489,6 @@ def access(
             conflicts=[item.to_dict() for item in blocking],
             hints=(hint,) if hint else (),
         )
-    if dashboard is not None:
-        taken = port_conflicts([_dashboard_shortcut(dashboard)], recognise_owner=check)
-        if taken:
-            say(f"piceli: dashboard {taken[0].describe()}")
-            hint = stale_hint(taken, target)
-            reject(
-                "access-port-conflict",
-                conflicts=[item.to_dict() for item in taken],
-                hints=(f"{hint} --port {dashboard}",) if hint else (),
-            )
     skipped = {item.id for item in conflicts}
     start = [item for item in selected if item.id not in skipped]
     launch: str | None = None
@@ -606,13 +511,10 @@ def access(
         # 0.19: a forward moving bytes is healthy (piceli.k8s.forward_relay).
         relay=True,
     )
-    server = None
     failed = False
     try:
         for item in start:
             supervisor.quick_start(item.id, resolved.namespace)
-        if dashboard is not None:
-            server = _serve_dashboard(resolved, supervisor, dashboard, ui_config)
         started = {
             "event": "started",
             "app": resolved.name,
@@ -631,7 +533,6 @@ def access(
                 for item in start
             ],
             "skipped": [item.to_dict() for item in conflicts],
-            "dashboard": f"http://127.0.0.1:{dashboard}" if dashboard else None,
             # Added in 0.14.7 (--ui): the in-cluster UI's launch URL.
             **({"ui": launch} if launch else {}),
             # Added in 0.19.0: services reached on the tailnet, not forwarded.
@@ -655,8 +556,6 @@ def access(
                 typer.echo(_entry_line(entry, entry["via"]))
             for conflict in conflicts:
                 typer.echo(f"  skipped: {conflict.describe()}")
-            if dashboard:
-                typer.echo(f"  dashboard    http://127.0.0.1:{dashboard}")
             if launch:
                 typer.echo(f"Piceli UI: {launch}")
         ids = {item.id for item in start}
@@ -684,9 +583,6 @@ def access(
                     break
                 wake.wait(poll)
     finally:
-        if server is not None:
-            server.shutdown()
-            server.server_close()
         supervisor.close()
         close = getattr(reader, "close", None)
         if callable(close):
@@ -768,8 +664,7 @@ def stop(
             "--port",
             min=1,
             max=65535,
-            help="Also check this loopback port (a dashboard, observe serve or "
-            "operator serve port); repeatable",
+            help="Also check this loopback port; repeatable",
         ),
     ] = None,
     cluster: Annotated[
@@ -795,8 +690,8 @@ def stop(
 
     Checks every declared forward's local port (and each --port). A port held
     by Piceli's own process for this app (the ``kubectl port-forward`` it
-    started, orphaned or still supervised, or ``piceli access``, ``observe
-    serve`` or ``operator serve`` for the same target) is freed with SIGTERM
+    started, orphaned or still supervised, or ``piceli access``
+    for the same target) is freed with SIGTERM
     to that process (a forward's supervisor rather than its ``kubectl``).
     Any other holder is left alone and named by its pid only. Prints one JSON
     object; exit 1 when a Piceli process still holds its port afterwards.

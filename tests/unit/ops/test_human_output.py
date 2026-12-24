@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, cast
 
 import pytest
@@ -89,15 +88,3 @@ class _Spec:
         from pathlib import Path
 
         self.state_dir = Path("/nonexistent-piceli-state")
-
-
-def test_dashboard_clips_images_and_marks_derived_objects() -> None:
-    from piceli.k8s.observe_server import _PAGE_HTML
-
-    assert '<table class="fixed">' in _PAGE_HTML
-    assert "const shortImage" in _PAGE_HTML
-    assert "badge-derived" in _PAGE_HTML
-    assert "created by ' + derived" in _PAGE_HTML
-    # The unmanaged rows read the observation, not missing top-level fields.
-    assert "detail: r.phase ||" not in _PAGE_HTML
-    json.dumps(_PAGE_HTML)  # still one plain string

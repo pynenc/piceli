@@ -73,7 +73,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`approvers-invalid`](#error-approvers-invalid) | mcp | no |
 | [`auth-provider-refused`](#error-auth-provider-refused) | target | no |
 | [`authorization-expired`](#error-authorization-expired) | execution | no |
-| [`backup-refused`](#error-backup-refused) | observe | no |
 | [`base-image-invalid`](#error-base-image-invalid) | host-build | no |
 | [`base-image-unavailable`](#error-base-image-unavailable) | host-build | yes |
 | [`base-layer-unsupported`](#error-base-layer-unsupported) | host-build | no |
@@ -390,9 +389,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`gitops-wait-timeout`](#error-gitops-wait-timeout) | gitops | yes |
 | [`grant-expired`](#error-grant-expired) | build-spec | yes |
 | [`grant-mismatch`](#error-grant-mismatch) | artifacts-input | yes |
-| [`heavy-command-empty`](#error-heavy-command-empty) | maintenance | no |
-| [`heavy-command-missing`](#error-heavy-command-missing) | maintenance | no |
-| [`heavy-lock-timeout`](#error-heavy-lock-timeout) | maintenance | yes |
 | [`host-address-unknown`](#error-host-address-unknown) | hosts | no |
 | [`host-build-bad`](#error-host-build-bad) | hosts | no |
 | [`host-build-invalid`](#error-host-build-invalid) | host-build | no |
@@ -536,7 +532,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`invalid-propagation`](#error-invalid-propagation) | kubernetes | no |
 | [`invalid-receipt`](#error-invalid-receipt) | build-spec | no |
 | [`invalid-reference`](#error-invalid-reference) | artifacts-input | no |
-| [`invalid-release-catalog`](#error-invalid-release-catalog) | observe | no |
 | [`invalid-release-spec`](#error-invalid-release-spec) | release | no |
 | [`invalid-request`](#error-invalid-request) | kubernetes | no |
 | [`invalid-secret-data`](#error-invalid-secret-data) | secrets | no |
@@ -552,7 +547,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`kubeconfig-rejected`](#error-kubeconfig-rejected) | kubernetes | no |
 | [`kubectl-tool-required`](#error-kubectl-tool-required) | artifacts-input | no |
 | [`limit-exceeded`](#error-limit-exceeded) | kubernetes | no |
-| [`local-port-in-use`](#error-local-port-in-use) | observe | yes |
 | [`manifest-not-found`](#error-manifest-not-found) | artifacts-registry | yes |
 | [`manifest-rejected`](#error-manifest-rejected) | artifacts-registry | no |
 | [`manifests-changed`](#error-manifests-changed) | apply | no |
@@ -593,7 +587,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`not-retained`](#error-not-retained) | kubernetes | no |
 | [`nothing-to-stop`](#error-nothing-to-stop) | release | no |
 | [`operation-identity-mismatch`](#error-operation-identity-mismatch) | execution | no |
-| [`operator-state-unavailable`](#error-operator-state-unavailable) | observe | no |
 | [`orphans-approve-without-prune`](#error-orphans-approve-without-prune) | release | no |
 | [`orphans-delete-failed`](#error-orphans-delete-failed) | release | yes |
 | [`orphans-execution-running`](#error-orphans-execution-running) | release | yes |
@@ -653,7 +646,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`promote-not-in-sync`](#error-promote-not-in-sync) | gitops | yes |
 | [`promote-plan-changed`](#error-promote-plan-changed) | gitops | no |
 | [`promote-push-failed`](#error-promote-push-failed) | gitops | yes |
-| [`promote-refused`](#error-promote-refused) | observe | no |
 | [`promotion-history-unreachable`](#error-promotion-history-unreachable) | gitops | yes |
 | [`promotion-input-missing`](#error-promotion-input-missing) | gitops | no |
 | [`promotion-not-verified`](#error-promotion-not-verified) | gitops | yes |
@@ -733,7 +725,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`restore-point-unknown`](#error-restore-point-unknown) | restore | no |
 | [`restore-point-writer-unsupported`](#error-restore-point-writer-unsupported) | restore | no |
 | [`restore-point-writers-remain`](#error-restore-point-writers-remain) | restore | yes |
-| [`restore-refused`](#error-restore-refused) | observe | no |
 | [`restore-verify-cleanup-failed`](#error-restore-verify-cleanup-failed) | restore | yes |
 | [`restore-verify-failed`](#error-restore-verify-failed) | restore | yes |
 | [`restore-verify-mismatch`](#error-restore-verify-mismatch) | restore | yes |
@@ -835,7 +826,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`state-key-required`](#error-state-key-required) | state | no |
 | [`state-layout-mismatch`](#error-state-layout-mismatch) | state | no |
 | [`state-lock-lost`](#error-state-lock-lost) | state | no |
-| [`state-locked`](#error-state-locked) | observe | yes |
 | [`state-output-exists`](#error-state-output-exists) | state | no |
 | [`state-too-large`](#error-state-too-large) | state | no |
 | [`state-unavailable`](#error-state-unavailable) | state | yes |
@@ -3427,15 +3417,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Retry-safe:** no
 
 
-## Operations commands (`piceli observe …`, `piceli operator …`)
-
-(error-backup-refused)=
-### `backup-refused`
-
-**Backup refused.** The operator state could not be backed up (the message says why).
-
-- **Fix:** Check `--state-dir` and that `--output` does not exist yet.
-- **Retry-safe:** no
+## Operations commands (`piceli observe …`)
 
 (error-forward-port-conflict)=
 ### `forward-port-conflict`
@@ -3456,7 +3438,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-invalid-access-profile)=
 ### `invalid-access-profile`
 
-**Invalid access profile.** The access profile or `--ui-config` TOML could not be read or validated (the message names the field).
+**Invalid access profile.** The access profile (TOML) could not be read or validated (the message names the field).
 
 - **Fix:** Fix the TOML named in `message`.
 - **Retry-safe:** no
@@ -3485,14 +3467,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Fix or remove the file passed to `--preferences` (or the default one).
 - **Retry-safe:** no
 
-(error-invalid-release-catalog)=
-### `invalid-release-catalog`
-
-**Invalid release catalog.** The `--catalog` file is not a valid Piceli release catalog.
-
-- **Fix:** Pass the catalog written by Piceli.
-- **Retry-safe:** no
-
 (error-invalid-session-archive)=
 ### `invalid-session-archive`
 
@@ -3501,14 +3475,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Pass the session archive written by the release that deployed the objects.
 - **Retry-safe:** no
 
-(error-local-port-in-use)=
-### `local-port-in-use`
-
-**Local port in use.** The `--port` for the local server is already in use.
-
-- **Fix:** Choose another `--port`, or stop the process that owns it.
-- **Retry-safe:** yes
-
 (error-no-saved-forwards)=
 ### `no-saved-forwards`
 
@@ -3516,38 +3482,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Save one with `piceli observe forward-save`.
 - **Retry-safe:** no
-
-(error-operator-state-unavailable)=
-### `operator-state-unavailable`
-
-**Operator state unavailable.** A file in the operator state directory is corrupt, or the directory cannot be read or written.
-
-- **Fix:** Check `--state-dir` and its permissions; restore it with `piceli operator restore` if a file is corrupt.
-- **Retry-safe:** no
-
-(error-promote-refused)=
-### `promote-refused`
-
-**Promotion refused.** The promotion could not be recorded: the source release is unknown or the target name is taken or invalid (the message says which).
-
-- **Fix:** Check the names with `piceli operator status`, then retry with a new target name.
-- **Retry-safe:** no
-
-(error-restore-refused)=
-### `restore-refused`
-
-**Restore refused.** The backup archive is invalid or unsafe, or the destination is not empty.
-
-- **Fix:** Restore a backup made by `piceli operator backup` into an empty directory.
-- **Retry-safe:** no
-
-(error-state-locked)=
-### `state-locked`
-
-**Operator state locked.** Another process holds the operator state directory's writer lock.
-
-- **Fix:** Stop the other writer (for example `piceli operator serve`), then retry.
-- **Retry-safe:** yes
 
 (error-ui-approval-mismatch)=
 ### `ui-approval-mismatch`
@@ -3870,9 +3804,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-access-port-conflict)=
 ### `access-port-conflict`
 
-**Declared local port already in use.** A required forward's local port (or the `--dashboard` port) is already held by another process. Piceli never takes a port over; the rejection lists each port's owner by pid (`holder`: `piceli-forward` or `piceli-server` when it is Piceli's own process for this app, else `other`; another process's command line is never printed).
+**Declared local port already in use.** A required forward's local port is already held by another process. Piceli never takes a port over; the rejection lists each port's owner by pid (`holder`: `piceli-forward` or `piceli-server` when it is Piceli's own process for this app, else `other`; another process's command line is never printed).
 
-- **Fix:** When Piceli's own stale process holds it: `piceli access stop --stale TARGET` (add `--port N` for a dashboard port; for `piceli access ui`, `piceli access stop --stale --cluster MODULE:ATTR` or `--profile NAME`). Otherwise stop the listed pid yourself, or change `local=` in the model, then run the command again.
+- **Fix:** When Piceli's own stale process holds it: `piceli access stop --stale TARGET` (add `--port N` for another port; for `piceli access ui`, `piceli access stop --stale --cluster MODULE:ATTR` or `--profile NAME`). Otherwise stop the listed pid yourself, or change `local=` in the model, then run the command again.
 - **Retry-safe:** no
 
 (error-access-stop-incomplete)=
@@ -4719,30 +4653,6 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Run `piceli cache status` to see what is left, then raise the budget, lower `--keep-last`, or move the state directory to a larger disk.
 - **Retry-safe:** no
-
-(error-heavy-command-empty)=
-### `heavy-command-empty`
-
-**No command to run.** `piceli heavy run` was given no command after `--`.
-
-- **Fix:** Pass the command after `--`, for example `piceli heavy run -- cargo test`.
-- **Retry-safe:** no
-
-(error-heavy-command-missing)=
-### `heavy-command-missing`
-
-**Command could not be started.** The command given to `piceli heavy run` does not exist or is not executable in the current directory.
-
-- **Fix:** Check the program name and `PATH`; the command is run without a shell.
-- **Retry-safe:** no
-
-(error-heavy-lock-timeout)=
-### `heavy-lock-timeout`
-
-**Heavy-work lock still held.** Another process held the machine-wide heavy-work lock for the whole `--wait`.
-
-- **Fix:** Run `piceli heavy status` to see the holder, then retry with a larger `--wait` once it finishes.
-- **Retry-safe:** yes
 
 (error-runner-disk-low)=
 ### `runner-disk-low`

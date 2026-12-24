@@ -41,7 +41,7 @@ AREAS: Mapping[str, str] = MappingProxyType(
         "apply": "Plain manifests (`piceli apply`)",
         "mcp": "Agents and signed approvals (`piceli mcp`, `piceli approve`)",
         "release": "Release commands (`piceli release plan|apply|rollback|resume|stop|status`)",
-        "observe": "Operations commands (`piceli observe …`, `piceli operator …`)",
+        "observe": "Operations commands (`piceli observe …`)",
         "checks": "Post-deploy checks and automatic rollback (`[[checks]]`, `piceli.checks`)",
         "access": "Access and status from the model (`piceli access`, `piceli status`)",
         "target": "Release target credentials (`[target]`, kubeconfig exec plugins)",
@@ -1889,13 +1889,13 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "access-port-conflict",
         "Declared local port already in use",
-        "A required forward's local port (or the `--dashboard` port) is already "
+        "A required forward's local port is already "
         "held by another process. Piceli never takes a port over; the rejection "
         "lists each port's owner by pid (`holder`: `piceli-forward` or "
         "`piceli-server` when it is Piceli's own process for this app, else "
         "`other`; another process's command line is never printed).",
         "When Piceli's own stale process holds it: `piceli access stop --stale "
-        "TARGET` (add `--port N` for a dashboard port; for `piceli access ui`, "
+        "TARGET` (add `--port N` for another port; for `piceli access ui`, "
         "`piceli access stop --stale --cluster MODULE:ATTR` or `--profile NAME`). "
         "Otherwise stop the listed "
         "pid yourself, or change `local=` in the model, then run the command again.",
@@ -2836,7 +2836,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "invalid-access-profile",
         "Invalid access profile",
-        "The access profile or `--ui-config` TOML could not be read or validated (the message names the field).",
+        "The access profile (TOML) could not be read or validated (the message names the field).",
         "Fix the TOML named in `message`.",
         False,
         "observe",
@@ -2854,14 +2854,6 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "Forward port conflict",
         "A required forward's local port is already in use or declared twice, or a shortcut has no namespace; nothing was started (see `preflight.errors`).",
         "Stop the process that owns the port, change `local_port` in the profile, or pass `--namespace`.",
-        True,
-        "observe",
-    ),
-    _E(
-        "local-port-in-use",
-        "Local port in use",
-        "The `--port` for the local server is already in use.",
-        "Choose another `--port`, or stop the process that owns it.",
         True,
         "observe",
     ),
@@ -2911,54 +2903,6 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "A required forward's health probe failed (see `forwards[].error`).",
         "Start the forwards with `piceli observe forwards apply`, or check the service behind the port.",
         True,
-        "observe",
-    ),
-    _E(
-        "invalid-release-catalog",
-        "Invalid release catalog",
-        "The `--catalog` file is not a valid Piceli release catalog.",
-        "Pass the catalog written by Piceli.",
-        False,
-        "observe",
-    ),
-    _E(
-        "promote-refused",
-        "Promotion refused",
-        "The promotion could not be recorded: the source release is unknown or the target name is taken or invalid (the message says which).",
-        "Check the names with `piceli operator status`, then retry with a new target name.",
-        False,
-        "observe",
-    ),
-    _E(
-        "operator-state-unavailable",
-        "Operator state unavailable",
-        "A file in the operator state directory is corrupt, or the directory cannot be read or written.",
-        "Check `--state-dir` and its permissions; restore it with `piceli operator restore` if a file is corrupt.",
-        False,
-        "observe",
-    ),
-    _E(
-        "state-locked",
-        "Operator state locked",
-        "Another process holds the operator state directory's writer lock.",
-        "Stop the other writer (for example `piceli operator serve`), then retry.",
-        True,
-        "observe",
-    ),
-    _E(
-        "backup-refused",
-        "Backup refused",
-        "The operator state could not be backed up (the message says why).",
-        "Check `--state-dir` and that `--output` does not exist yet.",
-        False,
-        "observe",
-    ),
-    _E(
-        "restore-refused",
-        "Restore refused",
-        "The backup archive is invalid or unsafe, or the destination is not empty.",
-        "Restore a backup made by `piceli operator backup` into an empty directory.",
-        False,
         "observe",
     ),
     _E(
@@ -3915,30 +3859,6 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "State directory still over its budget",
         "After removing everything a prune may remove, a state directory still uses more than its budget. What is left is the release state, receipts and the runs a resume or a rollback of the last releases needs, which are never pruned.",
         "Run `piceli cache status` to see what is left, then raise the budget, lower `--keep-last`, or move the state directory to a larger disk.",
-        False,
-        "maintenance",
-    ),
-    _E(
-        "heavy-lock-timeout",
-        "Heavy-work lock still held",
-        "Another process held the machine-wide heavy-work lock for the whole `--wait`.",
-        "Run `piceli heavy status` to see the holder, then retry with a larger `--wait` once it finishes.",
-        True,
-        "maintenance",
-    ),
-    _E(
-        "heavy-command-empty",
-        "No command to run",
-        "`piceli heavy run` was given no command after `--`.",
-        "Pass the command after `--`, for example `piceli heavy run -- cargo test`.",
-        False,
-        "maintenance",
-    ),
-    _E(
-        "heavy-command-missing",
-        "Command could not be started",
-        "The command given to `piceli heavy run` does not exist or is not executable in the current directory.",
-        "Check the program name and `PATH`; the command is run without a shell.",
         False,
         "maintenance",
     ),

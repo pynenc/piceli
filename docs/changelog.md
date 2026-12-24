@@ -4,6 +4,31 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.127.0
+
+- **Removed: the commands that 0.126.0 warned about.** If you still need one, stay on
+  0.126.0 and please open an issue.
+
+  | Removed | Use instead |
+  | --- | --- |
+  | `piceli operator status` | `piceli status`, and `piceli release orphans` for leftover objects |
+  | `piceli operator serve`, `piceli observe serve`, `piceli access TARGET --dashboard` (and its `--ui-config`) | `piceli ui serve` ({doc}`ui`) |
+  | `piceli operator promote` | `piceli promote` ({doc}`gitops`) |
+  | `piceli operator approve`, `backup`, `restore` | Nothing: they only handled files of `piceli operator` |
+  | `piceli heavy run`, `piceli heavy status` | Your system's own lock tool: `flock` (Linux) or `lockf` (macOS) |
+
+- **`PICELI_HEAVY_LOCK=1` and `PICELI__UI_CONFIG` do nothing now.** Builds on one machine
+  that took turns because of `PICELI_HEAVY_LOCK` run at the same time: put `flock` or
+  `lockf` in front of them.
+- **Removed from Python:** `piceli.k8s.operator`, `piceli.k8s.operator_state`,
+  `piceli.k8s.automation`, `piceli.k8s.observe_server`, `piceli.artifacts.gc`,
+  `piceli.maintenance.heavy`, and the names `piceli.k8s` exported from them.
+- **`piceli access --json`** no longer has the `dashboard` field in its `started` line.
+- **Saved forwards** (`piceli observe forward-save`) start only with `forward-run`. An access
+  profile that also has the old dashboard's keys (`tiers`, `badges`, `inventory`) still loads.
+- **The tutorial {doc}`migrate_from_kubectl` now uses a `Pipeline`** and `piceli deploy`,
+  not `release.toml`.
+
 ## Version 0.126.0
 
 - **Commands that 0.127.0 removes now say so**, on standard error, with what to use

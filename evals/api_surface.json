@@ -2389,18 +2389,6 @@
     "with_traceback": null
    }
   },
-  "ConcurrentWriterError": {
-   "attrs": [
-    "add_note",
-    "args",
-    "with_traceback"
-   ],
-   "init": null,
-   "methods": {
-    "add_note": null,
-    "with_traceback": null
-   }
-  },
   "Config": {
    "attrs": [
     "component",
@@ -4699,35 +4687,6 @@
     "to_dict": []
    }
   },
-  "FileStateStore": {
-   "attrs": [
-    "create_backup",
-    "ensure_directories",
-    "load_data",
-    "restore_backup",
-    "save_data"
-   ],
-   "init": [
-    "base_dir"
-   ],
-   "methods": {
-    "create_backup": [
-     "target_archive"
-    ],
-    "ensure_directories": [],
-    "load_data": [
-     "key"
-    ],
-    "restore_backup": [
-     "backup_archive",
-     "destination"
-    ],
-    "save_data": [
-     "data",
-     "key"
-    ]
-   }
-  },
   "FilesImage": {
    "attr_types": {
     "DEFAULT_RESOURCES": "Resources",
@@ -6267,19 +6226,6 @@
     "spec_path"
    ],
    "methods": {}
-  },
-  "InstanceLock": {
-   "attrs": [
-    "acquire",
-    "release"
-   ],
-   "init": [
-    "lock_file"
-   ],
-   "methods": {
-    "acquire": [],
-    "release": []
-   }
   },
   "Job": {
    "attr_types": {
@@ -7844,30 +7790,6 @@
     "render_server": "Resource",
     "render_ssh_key": "Resource",
     "render_user_data": "Resource"
-   }
-  },
-  "OperatorUser": {
-   "attrs": [
-    "created_at",
-    "policies",
-    "role",
-    "salt",
-    "token_hash",
-    "username",
-    "verify_token"
-   ],
-   "init": [
-    "created_at",
-    "policies",
-    "role",
-    "salt",
-    "token_hash",
-    "username"
-   ],
-   "methods": {
-    "verify_token": [
-     "token"
-    ]
    }
   },
   "Otlp": {
@@ -11362,35 +11284,6 @@
     "describe": []
    }
   },
-  "StandingPolicy": {
-   "attrs": [
-    "allowed_branches",
-    "allowed_namespaces",
-    "allowed_operations",
-    "allowed_registries",
-    "authorize",
-    "name",
-    "require_pr_approval"
-   ],
-   "init": [
-    "allowed_branches",
-    "allowed_namespaces",
-    "allowed_operations",
-    "allowed_registries",
-    "name",
-    "require_pr_approval"
-   ],
-   "methods": {
-    "authorize": [
-     "action",
-     "approved",
-     "branch",
-     "is_pr",
-     "namespace",
-     "registry"
-    ]
-   }
-  },
   "StatefulSet": {
    "attr_types": {
     "security": "Security"
@@ -12132,36 +12025,6 @@
    ],
    "methods": {}
   },
-  "UserStore": {
-   "attrs": [
-    "authenticate",
-    "create_user",
-    "load_users",
-    "save_users"
-   ],
-   "init": [
-    "store"
-   ],
-   "methods": {
-    "authenticate": [
-     "token"
-    ],
-    "create_user": [
-     "policies",
-     "role",
-     "token",
-     "username"
-    ],
-    "load_users": [],
-    "save_users": [
-     "users"
-    ]
-   },
-   "returns": {
-    "authenticate": "OperatorUser",
-    "load_users": "OperatorUser"
-   }
-  },
   "VPA": {
    "attr_types": {
     "max_allowed": "Resources",
@@ -12562,7 +12425,6 @@
      "envs",
      "explain",
      "gitops",
-     "heavy",
      "help-json",
      "host",
      "import",
@@ -12573,7 +12435,6 @@
      "logs",
      "mcp",
      "observe",
-     "operator",
      "profiles",
      "promote",
      "publish",
@@ -12606,15 +12467,13 @@
     "flags": [
      "--all-ports",
      "--cluster",
-     "--dashboard",
      "--forward",
      "--json",
      "--kubectl",
      "--only",
      "--pipeline",
      "--poll",
-     "--ui",
-     "--ui-config"
+     "--ui"
     ],
     "subcommands": []
    },
@@ -14100,32 +13959,6 @@
     ],
     "subcommands": []
    },
-   "heavy": {
-    "arguments": [],
-    "flags": [],
-    "subcommands": [
-     "run",
-     "status"
-    ]
-   },
-   "heavy run": {
-    "arguments": [
-     "command"
-    ],
-    "flags": [
-     "--name",
-     "--wait"
-    ],
-    "subcommands": []
-   },
-   "heavy status": {
-    "arguments": [],
-    "flags": [
-     "--json",
-     "--limit"
-    ],
-    "subcommands": []
-   },
    "help-json": {
     "arguments": [
      "command"
@@ -14439,7 +14272,6 @@
      "forwards",
      "logs-command",
      "logs-run",
-     "serve",
      "status"
     ]
    },
@@ -14555,25 +14387,6 @@
     ],
     "subcommands": []
    },
-   "observe serve": {
-    "arguments": [],
-    "flags": [
-     "--allow-exec",
-     "--archive",
-     "--context",
-     "--exec-sha256",
-     "--kubeconfig",
-     "--namespace",
-     "--no-start-shortcuts",
-     "--port",
-     "--preferences",
-     "--restore-forwards",
-     "--start-shortcuts",
-     "--ui-config",
-     "--user"
-    ],
-    "subcommands": []
-   },
    "observe status": {
     "arguments": [],
     "flags": [
@@ -14583,91 +14396,6 @@
      "--exec-sha256",
      "--include-common-types",
      "--kubeconfig",
-     "--no-include-common-types"
-    ],
-    "subcommands": []
-   },
-   "operator": {
-    "arguments": [],
-    "flags": [],
-    "subcommands": [
-     "approve",
-     "backup",
-     "promote",
-     "restore",
-     "serve",
-     "status"
-    ]
-   },
-   "operator approve": {
-    "arguments": [],
-    "flags": [
-     "--approved-by",
-     "--commit",
-     "--namespace",
-     "--pr-id",
-     "--state-dir"
-    ],
-    "subcommands": []
-   },
-   "operator backup": {
-    "arguments": [],
-    "flags": [
-     "--output",
-     "--state-dir"
-    ],
-    "subcommands": []
-   },
-   "operator promote": {
-    "arguments": [],
-    "flags": [
-     "--catalog",
-     "--source",
-     "--target"
-    ],
-    "subcommands": []
-   },
-   "operator restore": {
-    "arguments": [],
-    "flags": [
-     "--archive-file",
-     "--destination"
-    ],
-    "subcommands": []
-   },
-   "operator serve": {
-    "arguments": [],
-    "flags": [
-     "--access",
-     "--allow-exec",
-     "--archive",
-     "--catalog",
-     "--context",
-     "--exec-sha256",
-     "--kubeconfig",
-     "--namespace",
-     "--no-start-access",
-     "--port",
-     "--preferences",
-     "--restore-forwards",
-     "--start-access",
-     "--state-dir",
-     "--ui-config",
-     "--user"
-    ],
-    "subcommands": []
-   },
-   "operator status": {
-    "arguments": [],
-    "flags": [
-     "--allow-exec",
-     "--archive",
-     "--catalog",
-     "--context",
-     "--exec-sha256",
-     "--include-common-types",
-     "--kubeconfig",
-     "--namespace",
      "--no-include-common-types"
     ],
     "subcommands": []
@@ -15699,7 +15427,6 @@
    "approvers-invalid",
    "auth-provider-refused",
    "authorization-expired",
-   "backup-refused",
    "base-image-invalid",
    "base-image-unavailable",
    "base-layer-unsupported",
@@ -16016,9 +15743,6 @@
    "gitops-wait-timeout",
    "grant-expired",
    "grant-mismatch",
-   "heavy-command-empty",
-   "heavy-command-missing",
-   "heavy-lock-timeout",
    "host-address-unknown",
    "host-build-bad",
    "host-build-invalid",
@@ -16162,7 +15886,6 @@
    "invalid-propagation",
    "invalid-receipt",
    "invalid-reference",
-   "invalid-release-catalog",
    "invalid-release-spec",
    "invalid-request",
    "invalid-secret-data",
@@ -16178,7 +15901,6 @@
    "kubeconfig-rejected",
    "kubectl-tool-required",
    "limit-exceeded",
-   "local-port-in-use",
    "manifest-not-found",
    "manifest-rejected",
    "manifests-changed",
@@ -16219,7 +15941,6 @@
    "not-retained",
    "nothing-to-stop",
    "operation-identity-mismatch",
-   "operator-state-unavailable",
    "orphans-approve-without-prune",
    "orphans-delete-failed",
    "orphans-execution-running",
@@ -16279,7 +16000,6 @@
    "promote-not-in-sync",
    "promote-plan-changed",
    "promote-push-failed",
-   "promote-refused",
    "promotion-history-unreachable",
    "promotion-input-missing",
    "promotion-not-verified",
@@ -16359,7 +16079,6 @@
    "restore-point-unknown",
    "restore-point-writer-unsupported",
    "restore-point-writers-remain",
-   "restore-refused",
    "restore-verify-cleanup-failed",
    "restore-verify-failed",
    "restore-verify-mismatch",
@@ -16461,7 +16180,6 @@
    "state-key-required",
    "state-layout-mismatch",
    "state-lock-lost",
-   "state-locked",
    "state-output-exists",
    "state-too-large",
    "state-unavailable",
@@ -16901,7 +16619,6 @@
    "profiles": {},
    "public_api": {},
    "restore": {},
-   "retiring": {},
    "server": {},
    "services": {},
    "state": {},
@@ -17681,15 +17398,6 @@
    }
   },
   "piceli.k8s": {
-   "ConcurrentWriterError": {
-    "class": "ConcurrentWriterError"
-   },
-   "FileStateStore": {
-    "class": "FileStateStore"
-   },
-   "InstanceLock": {
-    "class": "InstanceLock"
-   },
    "RELEASE_CATALOG_SCHEMA_VERSION": {},
    "ReleaseCatalog": {
     "class": "ReleaseCatalog"
@@ -17703,36 +17411,10 @@
    "ReleaseWorkflow": {
     "class": "ReleaseWorkflow"
    },
-   "StandingPolicy": {
-    "class": "StandingPolicy"
-   },
-   "UserStore": {
-    "class": "UserStore"
-   },
-   "health_aware_rollback": {
-    "params": [
-     "check_health_fn",
-     "executor",
-     "health_timeout_seconds",
-     "migration_compatible_fn",
-     "target_release_name",
-     "workflow"
-    ]
-   },
    "load_release_input": {
     "params": [
      "value"
     ]
-   },
-   "promote_release": {
-    "params": [
-     "catalog",
-     "policy",
-     "select",
-     "source_name",
-     "target_name"
-    ],
-    "returns": "ReleaseRecord"
    }
   },
   "piceli.k8s.ops": {
@@ -18479,7 +18161,6 @@
   "piceli.artifacts.delivery_inputs",
   "piceli.artifacts.derived_image",
   "piceli.artifacts.file_signing",
-  "piceli.artifacts.gc",
   "piceli.artifacts.host_build",
   "piceli.artifacts.host_collector",
   "piceli.artifacts.host_execution",
@@ -18652,7 +18333,6 @@
   "piceli.integrity",
   "piceli.k8s",
   "piceli.k8s.access",
-  "piceli.k8s.automation",
   "piceli.k8s.cli",
   "piceli.k8s.cli.access",
   "piceli.k8s.cli.apply",
@@ -18677,7 +18357,6 @@
   "piceli.k8s.cli.gitops_candidate",
   "piceli.k8s.cli.gitops_history",
   "piceli.k8s.cli.gitops_watch",
-  "piceli.k8s.cli.heavy",
   "piceli.k8s.cli.host",
   "piceli.k8s.cli.importing",
   "piceli.k8s.cli.infra",
@@ -18685,7 +18364,6 @@
   "piceli.k8s.cli.maintenance",
   "piceli.k8s.cli.mcp",
   "piceli.k8s.cli.observe",
-  "piceli.k8s.cli.operator",
   "piceli.k8s.cli.profiles",
   "piceli.k8s.cli.promote",
   "piceli.k8s.cli.publish",
@@ -18720,9 +18398,6 @@
   "piceli.k8s.manifest_spec",
   "piceli.k8s.manifests",
   "piceli.k8s.observe",
-  "piceli.k8s.observe_server",
-  "piceli.k8s.operator",
-  "piceli.k8s.operator_state",
   "piceli.k8s.ops",
   "piceli.k8s.ops.bounds",
   "piceli.k8s.ops.client_compat",
@@ -18791,7 +18466,6 @@
   "piceli.maintenance",
   "piceli.maintenance.cache",
   "piceli.maintenance.doctor",
-  "piceli.maintenance.heavy",
   "piceli.mcp",
   "piceli.mcp.loop",
   "piceli.mcp.server",
@@ -18824,7 +18498,6 @@
   "piceli.restore.runner",
   "piceli.restore.store",
   "piceli.restore.verify",
-  "piceli.retiring",
   "piceli.server",
   "piceli.server.app",
   "piceli.server.cluster_install",
@@ -18932,5 +18605,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.126.0"
+ "version": "0.127.0"
 }

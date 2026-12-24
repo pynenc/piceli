@@ -88,10 +88,6 @@ went wrong and how to fix it.
   and `piceli apply` takes plain manifests. `piceli release` stays: it shares
   their engine, and it is how you roll back, resume and stop. Its own input
   file, `release.toml`, keeps working and is no longer the way to start.
-- **Retire the old paths (0.127.0).** The `piceli operator` layer and its local
-  dashboard predate the GitOps controller and the web UI, which now do
-  their job. `piceli heavy` (a lock for heavy work on one machine) is not
-  about delivery at all. 0.126.0 warns and names what to use instead.
 - **A core and extras.** Since 0.120.0 the docs, `piceli --help` and the
   tables below separate them. Next: promise to keep the core stable, and
   decide which extras move to separate packages.
@@ -102,8 +98,8 @@ went wrong and how to fix it.
 ## Next, ranked
 
 1. **A smaller public API and fewer concepts.** The biggest cost for users
-   and for the maintainer is the surface itself. Retiring `operator` and
-   `heavy` shrinks it without losing a feature we know anyone relies on.
+   and for the maintainer is the surface itself. 0.127.0 removed `piceli operator`,
+   its local dashboard and `piceli heavy`, which nobody we know relied on.
 2. **A second production user.** Every feature outside the core has one
    user. A second team, ideally on a managed cluster with its own CI, shows
    which half of the surface matters, and becomes the rule: a feature is
@@ -203,9 +199,7 @@ may change faster than the core.
 | Machines with OpenTofu (Hetzner, OpenStack, Porkbun DNS) | {doc}`infrastructure` | preview |
 | NixOS hosts and their releases | {doc}`single_nixos_host`, {doc}`nix_hosts` | preview |
 | Runner hygiene (`piceli cache`, `piceli doctor`, `piceli runs`) | {doc}`maintenance` | preview |
-| Machine-wide lock for heavy work (`piceli heavy`), removed in 0.127.0 | {doc}`heavy_work` | preview |
 | Operations lens (`piceli observe`) | {doc}`operations_lens` | preview |
-| Operator workflow (`piceli operator`), removed in 0.127.0 | {doc}`operator_workflow` | experimental |
 | Cross-model eval of agents using Piceli | {doc}`contributing/evals` | experimental |
 
 ## Getting involved

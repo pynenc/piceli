@@ -45,13 +45,16 @@ def test_linux_proc_lookup_finds_the_listener_and_its_parent(
         port=18080,
         pid=4242,
         command="kubectl port-forward service/web 18080:3000",
-        parent=ProcessInfo(77, "piceli observe serve"),
+        parent=ProcessInfo(77, "piceli access app.py:pipeline"),
     )
     assert owner.describe() == (
         "pid 4242 (kubectl port-forward service/web 18080:3000), "
-        "started by pid 77 (piceli observe serve)"
+        "started by pid 77 (piceli access app.py:pipeline)"
     )
-    assert owner.to_dict()["parent"] == {"pid": 77, "command": "piceli observe serve"}
+    assert owner.to_dict()["parent"] == {
+        "pid": 77,
+        "command": "piceli access app.py:pipeline",
+    }
     assert port_owner(18081, proc=proc) is None
 
 

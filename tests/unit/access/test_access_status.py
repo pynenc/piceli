@@ -21,7 +21,7 @@ from collections.abc import Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 import jsonschema
 import pytest
@@ -30,7 +30,6 @@ from typer.testing import CliRunner
 from piceli.k8s import access as access_module
 from piceli.k8s.access import (
     AccessTargetError,
-    access_ui_config,
     collect_status,
     forward_status,
     port_conflicts,
@@ -41,7 +40,7 @@ from piceli.k8s.access import (
 from piceli.k8s.cli import access as cli_access
 from piceli.k8s.cli import app
 from piceli.k8s.port_owner import PortOwner, ProcessInfo, is_piceli_forward
-from piceli.k8s.ui_config import UiConfig, UiShortcut
+from piceli.k8s.ui_config import UiShortcut
 from tests.ports import worker_port
 
 REPO = Path(__file__).resolve().parents[3]
@@ -740,27 +739,6 @@ def test_port_conflicts_name_the_owner() -> None:
     assert port_conflicts([shortcut], in_use=lambda port: False) == []
 
 
-def test_dashboard_config_uses_the_model_shortcuts(tmp_path: Path) -> None:
-    target = resolve_target(str(write_spec(tmp_path, local=18090, upstream=80)))
-    config = access_ui_config(UiConfig(), target)
-    assert [item.id for item in config.shortcuts] == ["api", "web"]
-    (tier,) = config.tiers
-    assert tier.name == "shop"
-    assert [(c.name, c.shortcut) for c in tier.components] == [
-        ("api", "api"),
-        ("web", "web"),
-        ("worker", None),
-    ]
-    override = UiShortcut(
-        id="web", label="Web (TOML)", target="service/web", local_port=9, remote_port=1
-    )
-    merged = access_ui_config(UiConfig(shortcuts=(override,)), target)
-    assert [(item.id, item.label) for item in merged.shortcuts] == [
-        ("api", "api"),
-        ("web", "Web (TOML)"),
-    ]
-
-
 # ---------------------------------------------------------------- CLI status
 
 runner = CliRunner()
@@ -883,16 +861,10 @@ def _read_events(
     return events
 
 
-def _get(url: str, token: str | None = None) -> Any:
-    headers = {"X-Piceli-Local-Token": token} if token else {}
-    with urlopen(Request(url, headers=headers), timeout=5) as response:
-        return response.read().decode()
-
-
-def test_cli_access_supervises_declared_forwards_and_serves_the_dashboard(
+def test_cli_access_supervises_declared_forwards(
     tmp_path: Path, fake_kubectl: Path, upstream: int
 ) -> None:
-    local, dashboard = worker_port(), worker_port()
+    local = worker_port()
     spec = write_spec(tmp_path, local=local, upstream=upstream)
     process = subprocess.Popen(
         [
@@ -908,14 +880,11 @@ def test_cli_access_supervises_declared_forwards_and_serves_the_dashboard(
             str(fake_kubectl),
             "--poll",
             "0.2",
-            "--dashboard",
-            str(dashboard),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         cwd=REPO,
-        env={**os.environ, "PICELI__UI_CONFIG": ""},
     )
     try:
         events = _read_events(process, lambda event: event.get("health") == "healthy")
@@ -932,16 +901,9 @@ def test_cli_access_supervises_declared_forwards_and_serves_the_dashboard(
                 "remote_port": upstream,
             }
         ]
-        assert started["dashboard"] == f"http://127.0.0.1:{dashboard}"
         assert events[-1]["health"] == "healthy", events
-        assert _get(f"http://127.0.0.1:{local}/healthz") == "ok"
-        page = _get(f"http://127.0.0.1:{dashboard}/")
-        token = json.loads(page.split("const token = ", 1)[1].split(";", 1)[0])
-        shortcuts = json.loads(
-            _get(f"http://127.0.0.1:{dashboard}/v1/shortcuts", token)
-        )
-        assert [item["id"] for item in shortcuts["shortcuts"]] == ["api"]
-        assert shortcuts["shortcuts"][0]["health"] == "healthy"
+        with urlopen(f"http://127.0.0.1:{local}/healthz", timeout=5) as response:
+            assert response.read() == b"ok"
         # A second `piceli access` must not take the port over: it refuses and
         # names the owner (the relay started by the first one).
         second = _access(str(spec), "--only", "api", "--kubectl", str(fake_kubectl))

@@ -1,11 +1,7 @@
-"""Consumer-supplied presentation config for the local operator/observe dashboard.
+"""Access profiles: the port forwards a consumer declares in a TOML file.
 
-The library ships no application-specific shortcuts or topology.  A consumer
-describes its own one-click port-forward shortcuts, topology tiers, header
-badges, and extra "managed" label selectors in a TOML file passed with
-``--ui-config PATH`` (or the ``PICELI__UI_CONFIG`` environment variable)::
-
-    topology_subtitle = "My application tiers"
+``piceli observe forwards apply --profile PATH`` starts and supervises every
+declared shortcut. The library ships no application-specific shortcuts::
 
     [[shortcuts]]
     id = "web"
@@ -15,20 +11,7 @@ badges, and extra "managed" label selectors in a TOML file passed with
     remote_port = 3000
     path = "/login"
 
-    [[tiers]]
-    name = "Application"
-    components = ["web", { name = "worker", role = "Task worker" }]
-
-    [inventory]
-    managed_labels = { "app.kubernetes.io/part-of" = "my-app" }
-    revision_label = "my-app/revision"
-
-With no config the dashboard shows no shortcuts and groups live workloads by
-their ``app.kubernetes.io/component`` label (falling back to ``app``).
-
-The same file is an *access profile*: ``piceli observe forwards apply --profile``
-starts and supervises every declared shortcut.  A shortcut may declare a
-connection health probe and a bounded restart policy::
+A shortcut may declare a connection health probe and a bounded restart policy::
 
     [shortcuts.health]
     type = "http"             # or "tcp"
@@ -42,19 +25,20 @@ connection health probe and a bounded restart policy::
     backoff_initial = 1.0
     backoff_max = 30.0
     max_restarts = 10
+
+The keys of the local dashboard that 0.127.0 removed (``topology_subtitle``,
+``badges``, ``tiers``, ``inventory``) are still accepted, so an existing file
+keeps loading, and are not used.
 """
 
 from __future__ import annotations
 
-import os
 import re
 import tomllib
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-UI_CONFIG_ENV = "PICELI__UI_CONFIG"
 
 _NAME = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 _TARGET = re.compile(r"(?:service|pod|deployment)/[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
@@ -159,7 +143,7 @@ def legacy_health(health_path: str | None) -> HealthProbe:
 
 
 class UiShortcut(_Model):
-    """One-click loopback port forward shown in the dashboard quick-launch bar.
+    """One-click loopback port forward of an access profile or an app.
 
     ``health`` and ``restart`` make it an access-profile entry supervised with
     connection health.  ``health_path`` is kept as shorthand for an HTTP probe
@@ -353,7 +337,7 @@ class UiTier(_Model):
 
 
 class UiBadge(_Model):
-    """A short informational pill shown in the dashboard header."""
+    """A pill of the removed local dashboard (accepted, not used)."""
 
     label: str
     text: str
@@ -367,7 +351,7 @@ class InventoryConfig(_Model):
 
 
 class UiConfig(_Model):
-    """Typed dashboard configuration; an empty instance is a valid default."""
+    """A typed access profile; an empty instance is a valid default."""
 
     topology_subtitle: str = ""
     badges: tuple[UiBadge, ...] = ()
@@ -392,26 +376,8 @@ class UiConfig(_Model):
     def shortcut(self, shortcut_id: str) -> UiShortcut | None:
         return next((item for item in self.shortcuts if item.id == shortcut_id), None)
 
-    def public_dict(self) -> dict[str, Any]:
-        """Return the JSON the dashboard page needs (no inventory selectors)."""
-        return {
-            "topology_subtitle": self.topology_subtitle,
-            "badges": [badge.model_dump() for badge in self.badges],
-            "tiers": [tier.model_dump() for tier in self.tiers],
-        }
-
 
 def load_access_profile(path: Path) -> UiConfig:
-    """Load an access profile; it is the same TOML format as ``--ui-config``."""
-    return load_ui_config(path)
-
-
-def load_ui_config(path: Path | None = None) -> UiConfig:
-    """Load ``path`` (or ``$PICELI__UI_CONFIG``); return an empty config when unset."""
-    if path is None:
-        env_value = os.environ.get(UI_CONFIG_ENV)
-        path = Path(env_value) if env_value else None
-    if path is None:
-        return UiConfig()
+    """Load an access profile."""
     with path.open("rb") as handle:
         return UiConfig.model_validate(tomllib.load(handle))

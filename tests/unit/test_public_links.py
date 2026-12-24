@@ -28,7 +28,6 @@ LATEST_ONLY = {
     "mcp",
     "infrastructure",
     "gitops",
-    "heavy_work",
     "maintenance",
     "reference_app",
     "restore_points",

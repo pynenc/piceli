@@ -7,12 +7,10 @@ stderr. Refusals print ``{"state": "rejected", "reason": "<code>", "message":
 
 from __future__ import annotations
 
-import errno
 import json
-import os
 import signal
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
@@ -20,7 +18,6 @@ from typing import Annotated
 
 import typer
 
-from piceli import retiring
 from piceli.cli_contract import EXIT_FAILED, reject, rejecting, say
 from piceli.k8s.cli.cluster_access import (
     AllowExecOption,
@@ -36,7 +33,6 @@ from piceli.k8s.observe import (
     PortForward,
     PreferenceStore,
     UserPreferences,
-    archive_resources,
     forward_scope,
     kubectl_logs_command,
     observe_session,
@@ -45,14 +41,11 @@ from piceli.k8s.observe import (
     run_logs,
     run_port_forward,
 )
-from piceli.k8s.observe_server import LocalObserveServer
 from piceli.k8s.ops.exec_credentials import ExecPolicy
 from piceli.k8s.ops.session import DeploymentSessionArchive
 from piceli.k8s.ui_config import (
-    UI_CONFIG_ENV,
     UiConfig,
     load_access_profile,
-    load_ui_config,
 )
 
 MaybeString = str | None
@@ -84,9 +77,9 @@ def _reader(
         )
 
 
-def _profile(path: Path | None, *, access: bool = False) -> UiConfig:
+def _profile(path: Path) -> UiConfig:
     with rejecting(((ValueError, OSError), "invalid-access-profile")):
-        return load_access_profile(path) if access and path else load_ui_config(path)
+        return load_access_profile(path)
 
 
 def _preferences(store: PreferenceStore) -> dict[str, UserPreferences]:
@@ -103,73 +96,6 @@ def _saved(preferences: Path | None, user: str, name: str) -> PortForward:
         if forward.name == name:
             return forward
     reject("unknown-forward", "saved port forward does not exist", name=name)
-
-
-RESTORE_HELP = (
-    "Start the user's saved forwards that were saved for this cluster, context "
-    "and namespace (off by default; forwards saved elsewhere or without a "
-    "scope are never started)"
-)
-RestoreForwardsOption = Annotated[
-    bool, typer.Option("--restore-forwards", help=RESTORE_HELP)
-]
-
-
-def restore_saved_forwards(supervisor: ForwardSupervisor) -> None:
-    """Explicitly restore the scope-matching saved forwards; say what was skipped."""
-    with rejecting(((ValueError, OSError), "invalid-preference-store")):
-        _, other = supervisor.saved_forwards()
-        restored = supervisor.restore()
-    say(
-        f"piceli: restored {len(restored)} saved forward(s)"
-        + (f": {', '.join(restored)}" if restored else "")
-    )
-    if other:
-        say(
-            f"piceli: left {len(other)} saved forward(s) alone: saved for another "
-            "cluster, context or namespace, or without a scope"
-        )
-
-
-UI_CONFIG_HELP = (
-    "TOML file with dashboard shortcuts, topology tiers, and badges "
-    f"(also ${UI_CONFIG_ENV})"
-)
-
-
-def bind_local_server(
-    factory: Callable[[], LocalObserveServer],
-    port: int,
-    supervisor: ForwardSupervisor | None,
-) -> LocalObserveServer:
-    """Create the loopback server, turning an occupied port into a CLI error."""
-    try:
-        return factory()
-    except OSError as error:
-        if supervisor:
-            supervisor.close()
-        if error.errno == errno.EADDRINUSE:
-            reject(
-                "local-port-in-use",
-                f"local port {port} is already in use; choose another port or "
-                "stop the process that owns it",
-                port=port,
-            )
-        raise
-
-
-def serve_until_interrupted(
-    server: LocalObserveServer, supervisor: ForwardSupervisor | None
-) -> None:
-    """Serve until SIGINT/SIGTERM/SIGHUP, then stop owned forwards."""
-
-    try:
-        with interrupts_as_keyboard_interrupt():
-            server.serve_forever()
-    finally:
-        server.server_close()
-        if supervisor:
-            supervisor.close()
 
 
 @contextmanager
@@ -231,8 +157,7 @@ def forward_save(
         typer.Option(
             exists=True,
             readable=True,
-            help="With --context: the cluster this forward is for "
-            "(needed for --restore-forwards)",
+            help="With --context: the cluster this forward is for",
         ),
     ] = None,
     context: Annotated[
@@ -242,10 +167,9 @@ def forward_save(
 ) -> None:
     """Persist one harmless port-forward preference for a local user.
 
-    With ``--kubeconfig`` and ``--context`` the preference is scoped to that
-    cluster and context (the API server URL is stored only as a digest), and
-    ``serve --restore-forwards`` restores it there. Without them it is
-    unscoped: listed and runnable with ``forward-run``, never restored.
+    With ``--kubeconfig`` and ``--context`` the preference records that cluster
+    and context (the API server URL is stored only as a digest). Nothing
+    starts a saved forward by itself: run it with ``forward-run``.
     """
     if (kubeconfig is None) != (context is None):
         reject(
@@ -390,94 +314,6 @@ def logs_run(
     raise typer.Exit(run_logs(command))
 
 
-@app.command("serve")
-def serve(
-    archive: Annotated[Path, typer.Option(exists=True, readable=True)],
-    kubeconfig: Annotated[Path, typer.Option(exists=True, readable=True)],
-    context: ContextOption,
-    namespace: Annotated[
-        MaybeString,
-        typer.Option(help="Namespace for shortcuts and pods (default: the archive's)"),
-    ] = None,
-    preferences: Annotated[MaybePath, typer.Option()] = None,
-    user: Annotated[
-        MaybeString,
-        typer.Option(help="Local user whose saved forwards the dashboard manages"),
-    ] = None,
-    restore_forwards: RestoreForwardsOption = False,
-    port: Annotated[int, typer.Option(min=1, max=65535)] = 9876,
-    ui_config: Annotated[
-        MaybePath,
-        typer.Option(
-            exists=True, readable=True, envvar=UI_CONFIG_ENV, help=UI_CONFIG_HELP
-        ),
-    ] = None,
-    start_shortcuts: Annotated[
-        bool,
-        typer.Option(
-            help="Start and health-supervise every configured shortcut "
-            "(port-conflict preflight first)"
-        ),
-    ] = False,
-    allow_exec: AllowExecOption = False,
-    exec_sha256: ExecSha256Option = None,
-) -> None:
-    """Removed in 0.127.0 (use `piceli ui serve`). Open the local operations dashboard.
-
-    Saved forwards are started only with ``--restore-forwards`` (for
-    ``--user``, default ``$USER``), and only those saved for this cluster,
-    context and namespace.
-    """
-    retiring.warn("observe serve")
-    if restore_forwards and not user:
-        user = os.environ.get("USER") or None
-        if user is None:
-            reject("invalid-preference-store", "--restore-forwards needs --user")
-    config = _profile(ui_config)
-    session_archive = _archive(archive)
-    if namespace is None:
-        archive_namespaces = {
-            ref.namespace for ref in archive_resources(session_archive) if ref.namespace
-        }
-        namespace = archive_namespaces.pop() if len(archive_namespaces) == 1 else ""
-    reader = _reader(kubeconfig, context, exec_policy(allow_exec, exec_sha256))
-    store = PreferenceStore(preferences)
-    plan_ids: tuple[str, ...] = ()
-    if start_shortcuts:
-        plan_ids = _preflight_or_exit(config, namespace or None).start
-    supervisor = None
-    if user or start_shortcuts:
-        supervisor = ForwardSupervisor(
-            preferences=store,
-            user=user or "",
-            kubeconfig=kubeconfig,
-            context=context,
-            shortcuts=config.shortcuts,
-            namespace=namespace or None,
-            scope=forward_scope(kubeconfig, context),
-        )
-        if restore_forwards:
-            restore_saved_forwards(supervisor)
-        for shortcut_id in plan_ids:
-            supervisor.quick_start(shortcut_id, namespace or None)
-    server = bind_local_server(
-        lambda: LocalObserveServer(
-            ("127.0.0.1", port),
-            lambda: observe_session(session_archive, reader),
-            store,
-            supervisor,
-            user,
-            namespace=namespace,
-            ui_config=config,
-            preference_scope=supervisor.scope if supervisor else None,
-        ),
-        port,
-        supervisor,
-    )
-    typer.echo(json.dumps({"address": f"http://127.0.0.1:{port}", "local_only": True}))
-    serve_until_interrupted(server, supervisor)
-
-
 def _selected(config: UiConfig, only: list[str] | None) -> UiConfig:
     if not only:
         return config
@@ -517,7 +353,7 @@ def forwards_apply(
         typer.Option(
             exists=True,
             readable=True,
-            help="Access profile: the --ui-config TOML format ([[shortcuts]] "
+            help="Access profile: a TOML file ([[shortcuts]] "
             "with optional [shortcuts.health] and [shortcuts.restart])",
         ),
     ],
@@ -544,7 +380,7 @@ def forwards_apply(
     preflight fails.
     """
     verify_kubectl_target(kubeconfig, context, allow_exec, exec_sha256)
-    config = _selected(_profile(profile, access=True), only)
+    config = _selected(_profile(profile), only)
     plan = _preflight_or_exit(config, namespace)
     plan_ids = plan.start
     supervisor = ForwardSupervisor(
@@ -599,7 +435,7 @@ def forwards_status(
     running ``forwards apply`` (or any other owner of the ports).  Exits 1 when
     a required forward is unhealthy.
     """
-    config = _selected(_profile(profile, access=True), only)
+    config = _selected(_profile(profile), only)
     items = []
     healthy_required = True
     for shortcut in config.shortcuts:

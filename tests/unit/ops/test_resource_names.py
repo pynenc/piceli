@@ -11,10 +11,8 @@ import pytest
 from piceli.k8s.observe import (
     KubernetesDynamicInventoryReader,
     ObservationRef,
-    ObservedObject,
     observe_session,
 )
-from piceli.k8s.operator import build_operator_report
 from piceli.k8s.ops.discovery import (
     ApiResource,
     DiscoveredResource,
@@ -189,45 +187,6 @@ def test_dynamic_reader_lists_rbac_names_and_skips_unmodellable_objects() -> Non
         f"{RBAC}/Role: skipped 1 object(s) with names Piceli cannot model",
     )
     assert reader.drain_warnings() == ()
-
-
-def test_operator_report_includes_colon_named_rbac_and_skip_warnings() -> None:
-    reader = _dynamic_reader(
-        [
-            {"metadata": {"name": "system:controller:bootstrap-signer"}},
-            {"metadata": {"name": "a%2Fb"}},
-        ]
-    )
-
-    report = build_operator_report(reader, "kube-system", include_common_types=True)
-
-    rbac = {
-        (item.ref.kind, item.ref.name)
-        for item in report.unmanaged
-        if item.ref.api_version == RBAC
-    }
-    assert ("Role", "system:controller:bootstrap-signer") in rbac
-    assert ("RoleBinding", "system:controller:bootstrap-signer") in rbac
-    assert f"{RBAC}/Role: skipped 1 object(s) with names Piceli cannot model" in (
-        report.scan_errors
-    )
-
-
-def test_operator_report_turns_a_lazy_listing_failure_into_a_scan_error() -> None:
-    class LazyFailureReader:
-        def get(self, ref: ObservationRef) -> ObservedObject | None:
-            return None
-
-        def list(self, api_version: str, kind: str, namespace: str) -> Any:
-            yield ObservedObject(ObservationRef(api_version, kind, namespace, "ok"))
-            raise ValueError("undecodable object")
-
-    report = build_operator_report(
-        LazyFailureReader(), "default", include_common_types=True
-    )
-
-    assert report.unmanaged == ()
-    assert "v1/ConfigMap: ValueError" in report.scan_errors
 
 
 def test_observe_session_reports_reader_skip_warnings() -> None:

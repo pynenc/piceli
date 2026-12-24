@@ -131,7 +131,6 @@ from piceli.artifacts.source_identity import (
     SourceIdentityError,
     open_sources,
 )
-from piceli.maintenance import heavy
 
 if TYPE_CHECKING:
     from piceli.artifacts.multi_platform import PlatformGroup
@@ -1222,8 +1221,8 @@ class HostBuildSpec:
         ``together`` (0.114.0): this platform builds at the same time as the
         other platforms of its build
         (:class:`~piceli.artifacts.multi_platform.PlatformGroup`): the
-        group's ``stop`` is its ``cancel``, the group holds the stage and
-        heavy-work locks, and its log and progress lines start with
+        group's ``stop`` is its ``cancel``, the group holds the stage
+        lock, and its log and progress lines start with
         ``[<platform>] ``.
         """
         from piceli.artifacts.host_execution import HostExecution
@@ -1270,8 +1269,7 @@ class HostBuildSpec:
                     together.hold(self.name, cache)
                     outputs = execution.execute(output_dir)
                 else:
-                    with heavy.section(f"host build {self.name}"):
-                        outputs = execution.execute(output_dir)
+                    outputs = execution.execute(output_dir)
         finally:
             if raw_sink is not None:
                 raw_sink.flush()

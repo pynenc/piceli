@@ -234,7 +234,6 @@ registry_retention
 artifact_delivery
 release_files
 maintenance
-heavy_work
 ```
 
 ```{toctree}
@@ -253,7 +252,6 @@ ui_cluster_install
 opentelemetry
 deploy_events
 operations_lens
-operator_workflow
 ```
 
 ```{toctree}

@@ -102,7 +102,6 @@ CASES: dict[str, tuple[Argv, str]] = {
         ],
         "approvers-invalid",
     ),
-    "heavy run": (lambda p: ["heavy", "run"], "heavy-command-empty"),
     "login": (
         lambda p: ["login", "my-cluster", "--kubeconfig", str(p / "missing.yaml")],
         "profile-invalid",
@@ -419,14 +418,6 @@ CASES: dict[str, tuple[Argv, str]] = {
         ),
         "target-refused",
     ),
-    "observe serve": (
-        lambda p: (
-            ["observe", "serve", "--archive", str(p / "junk")]
-            + ["--kubeconfig", str(p / "kubeconfig"), "--context", "test"]
-            + ["--ui-config", str(p / "junk")]
-        ),
-        "invalid-access-profile",
-    ),
     "observe forwards apply": (
         lambda p: (
             ["observe", "forwards", "apply", "--profile", str(p / "junk")]
@@ -440,46 +431,6 @@ CASES: dict[str, tuple[Argv, str]] = {
             + ["--profile", str(p / "profile.toml"), "--only", "nope"]
         ),
         "unknown-shortcut",
-    ),
-    "operator status": (
-        lambda p: [
-            "operator",
-            "status",
-            "--kubeconfig",
-            str(p / "kubeconfig"),
-            "--context",
-            "test",
-        ],
-        "target-refused",
-    ),
-    "operator promote": (
-        lambda p: (
-            ["operator", "promote", "--catalog", str(p / "junk")]
-            + ["--source", "a", "--target", "b"]
-        ),
-        "invalid-release-catalog",
-    ),
-    "operator approve": (
-        lambda p: (
-            ["operator", "approve", "--state-dir", str(p / "state")]
-            + ["--pr-id", "1", "--commit", "0" * 40, "--namespace", "default"]
-            + ["--approved-by", "owner"]
-        ),
-        "operator-state-unavailable",
-    ),
-    "operator backup": (
-        lambda p: (
-            ["operator", "backup", "--state-dir", str(p / "state")]
-            + ["--output", str(p / "junk" / "backup.tar.gz")]
-        ),
-        "backup-refused",
-    ),
-    "operator restore": (
-        lambda p: (
-            ["operator", "restore", "--archive-file", str(p / "junk")]
-            + ["--destination", str(p / "restored")]
-        ),
-        "restore-refused",
     ),
     "ui forward-serve": (
         lambda p: ["ui", "forward-serve", "--launch-secret", "other"],
@@ -588,20 +539,6 @@ CASES: dict[str, tuple[Argv, str]] = {
             "0.0.0.0",
         ],
         "ui-invalid-request",
-    ),
-    "operator serve": (
-        lambda p: (
-            [
-                "operator",
-                "serve",
-                "--kubeconfig",
-                str(p / "kubeconfig"),
-                "--context",
-                "test",
-            ]
-            + ["--ui-config", str(p / "junk")]
-        ),
-        "invalid-access-profile",
     ),
     "explain": (lambda p: ["explain", "no-such-code"], "unknown-error-code"),
     "gitops enable": (
@@ -1048,9 +985,9 @@ def test_every_conforming_command_has_a_rejection_case() -> None:
     conforming = {
         path for path, item in COMMANDS.items() if item.contract == "conforms"
     }
-    # help-json, heavy status and profiles have no rejection path: they take no
+    # help-json and profiles have no rejection path: they take no
     # input (profiles only lists).
-    assert conforming - {"help-json", "heavy status", "profiles"} == set(CASES)
+    assert conforming - {"help-json", "profiles"} == set(CASES)
 
 
 def test_no_command_is_partial() -> None:
