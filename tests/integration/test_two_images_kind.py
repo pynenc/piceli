@@ -136,7 +136,8 @@ def _apply(spec: Path) -> dict:
         # A WaitForFirstConsumer claim binds after the first apply; the next
         # plan sees it bound and completes (docs/node_local_registry.md).
         code, applied = _run(spec, "apply", "--auto-approve")
-    assert code == 0, applied
+    # The whole diagnosis: pytest shortens a dict in its summary.
+    assert code == 0, json.dumps(applied.get("diagnosis") or applied, indent=1)
     return applied
 
 
