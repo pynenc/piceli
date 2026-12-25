@@ -54,6 +54,7 @@ SECONDS = {
     "test_custom_resources_kind.py": 7,
     "test_typed_rbac_kind.py": 6,
     "test_diagnosis_kind.py": 6,
+    "test_build_cache_docker.py": 9,  # on a laptop, not measured on CI yet
 }
 
 

@@ -4,6 +4,20 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.137.0
+
+- **Removing a build host's cache volume no longer breaks its builds.** When the volume
+  `piceli-build-cache` was removed while `piceli builder serve` ran, Docker made a new one that belonged to
+  root, and every image build failed with `Permission denied` until someone repaired it by hand. Now the
+  host checks before each build that the build can write the cache, and repairs it if not.
+- **A cache that cannot be repaired sends the build elsewhere.** The host records the health event
+  `cache-not-writable`, shown by `piceli gitops hosts`, and the build goes to the next host or to the
+  in-cluster fallback. Only when there is neither does the environment fail, with that reason.
+- **New command: `piceli builder cache clear --cluster MODULE:ATTR --host NAME`.** It empties a docker build
+  host's build cache, so nobody has to remove the volume by hand. It is refused while a build runs there. See
+  {ref}`the build cache <build-host-cache-clear>`.
+- To have it, update the controller and the build hosts to 0.137.0. There is nothing to configure.
+
 ## Version 0.136.0
 
 - **A deploy no longer succeeds when the app crashes right after its start.** A container without a

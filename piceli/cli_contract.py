@@ -2424,6 +2424,21 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             notes="0.100.0. Idempotent. An id that is not 40 or 64 hex "
             "characters, or not in the store, is symbols-invalid.",
         ),
+        "builder cache clear": _C(
+            "Empty a docker build host's build cache (the piceli-build-cache "
+            "volume); refused while a container uses it.",
+            reads=(
+                "MODULE:ATTR (piceli.infra.Cluster with dev=DevBuilds(hosts=[...]))",
+            ),
+            writes=("the host's piceli-build-cache volume (emptied, never removed)",),
+            contract="conforms",
+            exit_codes=(0, 1, 2),
+            notes="0.137.0. Runs on the host's container engine; needs no cluster "
+            "access. The next builds there are cold. state missing when the host "
+            "has no cache volume yet. Exit 2: builder-cache-busy (a build runs), "
+            "dev-host-unknown, dev-host-unavailable; exit 1: "
+            "builder-cache-clear-failed.",
+        ),
         "builder symbols prune": _C(
             "Remove all but the newest symbol files (--keep, default 30); "
             "pinned and deployed ones always stay.",

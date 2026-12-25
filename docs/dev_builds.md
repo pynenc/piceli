@@ -200,7 +200,7 @@ than the code, or its cache had to be repaired, `piceli dev run` records a
 | `bus-error` | `Bus error`, `SIGBUS`, `signal: 7` |
 | `machine-check` | `mce:`, `Machine check`, `Hardware Error` |
 | `link-symbol` | `undefined symbol`, `undefined hidden symbol`: only when the cache was repaired (alone it is usually the code's own error) |
-| `cache-*` | a repaired cache (`cache-link`, `cache-loader`, ...), or a cached blob whose bytes no longer match their digest (`cache-corrupt`) |
+| `cache-*` | a repaired cache (`cache-link`, `cache-loader`, ...), or a cached blob whose bytes no longer match their digest (`cache-corrupt`); 0.137.0: a build host's cache its builds cannot write (`cache-not-writable`) |
 
 The result says so (`health: {"kind", "line", "repaired"}`) and stderr
 names the host. After `quarantine_after` events within `quarantine_window`

@@ -88,6 +88,8 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`build-host-source-failed`](#error-build-host-source-failed) | composition | yes |
 | [`build-platforms-invalid`](#error-build-platforms-invalid) | host-build | no |
 | [`build-timed-out`](#error-build-timed-out) | build-spec | yes |
+| [`builder-cache-busy`](#error-builder-cache-busy) | dev | yes |
+| [`builder-cache-clear-failed`](#error-builder-cache-clear-failed) | dev | yes |
 | [`builder-not-approved`](#error-builder-not-approved) | build-spec | no |
 | [`builder-service-failed`](#error-builder-service-failed) | dev | yes |
 | [`builder-service-invalid`](#error-builder-service-invalid) | dev | no |
@@ -5914,6 +5916,22 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 
 ## Development builds on a cluster builder (`Cluster(dev=DevBuilds(...))`, `piceli dev …`)
+
+(error-builder-cache-busy)=
+### `builder-cache-busy`
+
+**The build cache is in use.** `piceli builder cache clear` (0.137.0) found a running container that uses the host's build cache, usually a build. The message names it. Nothing was removed.
+
+- **Fix:** Run the command again when the build has ended (`piceli gitops builds` shows it).
+- **Retry-safe:** yes
+
+(error-builder-cache-clear-failed)=
+### `builder-cache-clear-failed`
+
+**The build cache was not cleared.** `piceli builder cache clear` (0.137.0) could not list the host's containers, or the container that empties the cache failed or could not start. The message has its last line.
+
+- **Fix:** Fix what the message names (the image, the disk, the container engine) and run the command again: it can be repeated safely.
+- **Retry-safe:** yes
 
 (error-builder-service-failed)=
 ### `builder-service-failed`

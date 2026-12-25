@@ -431,6 +431,22 @@ BuildHost.docker("big", context="ssh://builder@big", build_cache_max="200Gi")
 
 `cache_max` is the development cache's limit, not this one.
 
+(build-host-cache-clear)=
+**Emptying a build host's cache** (0.137.0). To free the disk at once, use the command. Do not remove the
+volume by hand:
+
+```sh
+piceli builder cache clear --cluster infra.py:my_cluster --host big
+```
+
+It is refused while a build runs on that host (`builder-cache-busy`). The next builds there start cold.
+
+**A cache that builds cannot write** (0.137.0). When the volume is removed while `piceli builder serve` runs,
+Docker makes a new one that belongs to root. Before each build the host now checks that the build can
+write its cache, and repairs it if not; the build's log says so. If the repair fails, the host records the
+health event `cache-not-writable` and hands the build to the next host or to the in-cluster
+fallback; with neither, the environment fails with that reason. The host itself takes no image build for a while, as after a failure of its container engine.
+
 **What goes first** (0.121.0, on build hosts and in the cluster):
 
 1. Inside the cargo targets, the build outputs of single crates that were not used
@@ -1526,6 +1542,7 @@ defaults; `None` turns it off) the host or node is quarantined:
 NAME` ends a quarantine once the machine is sound. A build that passed but
 met a corrupt cached blob (`cache-corrupt` in a host build's log: the blob
 is discarded and fetched or written again) also counts against its host.
+So does a cache that the host could not make writable (`cache-not-writable`, 0.137.0).
 
 (gitops-nix-releases)=
 ### Nix host releases (0.25.0)

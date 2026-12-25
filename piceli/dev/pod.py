@@ -2469,6 +2469,9 @@ HEALTH_SIGNATURES = (
     ("cache-corrupt", re.compile(r"\[piceli\] cache-corrupt: ")),
     # A host build step repaired its cargo cache (piceli.artifacts.host_execution).
     ("cache-repaired", re.compile(r"\[piceli\] .*: corrupted cache \(")),
+    # 0.137.0: a build host's cache volume its build user cannot write
+    # (piceli.infra.builder_serve.ready_cache).
+    ("cache-not-writable", re.compile(r"\[piceli\] cache-not-writable: ")),
 )
 
 

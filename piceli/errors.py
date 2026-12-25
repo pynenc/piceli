@@ -7036,6 +7036,22 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "dev",
     ),
     _E(
+        "builder-cache-busy",
+        "The build cache is in use",
+        "`piceli builder cache clear` (0.137.0) found a running container that uses the host's build cache, usually a build. The message names it. Nothing was removed.",
+        "Run the command again when the build has ended (`piceli gitops builds` shows it).",
+        True,
+        "dev",
+    ),
+    _E(
+        "builder-cache-clear-failed",
+        "The build cache was not cleared",
+        "`piceli builder cache clear` (0.137.0) could not list the host's containers, or the container that empties the cache failed or could not start. The message has its last line.",
+        "Fix what the message names (the image, the disk, the container engine) and run the command again: it can be repeated safely.",
+        True,
+        "dev",
+    ),
+    _E(
         "builder-version-mismatch",
         "Build host runs another Piceli version",
         "`piceli builder serve` (0.33.0) runs another Piceli version than the GitOps controller (`controller.version` in its status). A build step may use a command or format only one of them knows, so the host claims nothing; the controller builds in the cluster (its fallback) meanwhile, and `builder serve` exits 75.",
