@@ -59,6 +59,9 @@ source but backs the host off (``controller.engine_backoff``), and this
 host claims no image build while it is backed off or blocked.
 :func:`check_sources` and :func:`scratch_check` are ``--check``'s
 ``git ls-remote`` of every source and write test inside the container.
+0.137.0: the write test also runs before each build (:func:`ready_cache`): a
+cache volume the build user cannot write is given to it again, and a host
+where that fails hands the build over as above.
 
 0.76.0: both answers carry the build's ``steps`` (each command's seconds,
 from its container's receipt; a failed build's last line lists those that
@@ -1037,6 +1040,10 @@ class BuilderServe:
     #: 0.114.0: this host's free slots now (its declared ``slots`` less the
     #: development runs running on it); ``None``: one platform at a time.
     free_slots: Callable[[], int] | None = None
+    #: 0.137.0: makes the build cache writable right before a build, with the
+    #: builder image and the build's log line (:func:`ready_cache`);
+    #: ``None``: not checked.
+    cache_ready: Callable[[str, Callable[[str], None]], None] | None = None
 
     def _skip(self, build: str, why: str) -> None:
         """Say once, plainly, why this host leaves ``build`` (0.27.1)."""
@@ -2360,6 +2367,8 @@ class BuilderServe:
 
             self._stage("build")
             try:
+                if self.cache_ready is not None:
+                    self.cache_ready(self.image, line)  # 0.137.0
                 code = self.container(
                     job_argv(entry, self.platform_slots(entry)), sources, out, line
                 )
@@ -2912,18 +2921,10 @@ mkdir -p {SOURCES}.write-test && rmdir {SOURCES}.write-test
 """
 
 
-def scratch_check(
-    cli: Any, image: str, cache_volume: str = CACHE_VOLUME
-) -> dict[str, Any]:
-    """``builder serve --check`` (0.29.0): run the builder image as the build
-    does (its user, no capabilities, a scratch archive directory and the
-    build cache mounted) and write into both. ``state`` ``writable``, or
-    ``not-writable`` with the engine's last line."""
+def _write_test(cli: Any, image: str, cache_volume: str) -> tuple[int, str]:
+    """:data:`_WRITE_TEST` as a build runs: its exit code and last error line."""
     from piceli.tempfiles import temporary_directory
 
-    if cli.run("volume", "inspect", cache_volume, timeout=60).returncode != 0:
-        # 0.56.0: the check never creates the volume (Docker would make it root's)
-        return {"state": "missing", "cache": cache_volume}
     with temporary_directory("builder-check") as scratch:
         out = Path(scratch) / "out"
         out.mkdir()
@@ -2934,14 +2935,24 @@ def scratch_check(
             "-v", f"{cache_volume}:/cache", "--entrypoint", "sh", image,
             "-c", _WRITE_TEST, timeout=300,
         )  # fmt: skip
-    if done.returncode == 0:
-        return {"state": "writable", "cache": cache_volume}
     lines = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-    return {
-        "state": "not-writable",
-        "cache": cache_volume,
-        "detail": (lines[-1] if lines else f"exit {done.returncode}")[:300],
-    }
+    return done.returncode, (lines[-1] if lines else f"exit {done.returncode}")[:300]
+
+
+def scratch_check(
+    cli: Any, image: str, cache_volume: str = CACHE_VOLUME
+) -> dict[str, Any]:
+    """``builder serve --check`` (0.29.0): run the builder image as the build
+    does (its user, no capabilities, a scratch archive directory and the
+    build cache mounted) and write into both. ``state`` ``writable``, or
+    ``not-writable`` with the engine's last line."""
+    if cli.run("volume", "inspect", cache_volume, timeout=60).returncode != 0:
+        # 0.56.0: the check never creates the volume (Docker would make it root's)
+        return {"state": "missing", "cache": cache_volume}
+    code, detail = _write_test(cli, image, cache_volume)
+    if code == 0:
+        return {"state": "writable", "cache": cache_volume}
+    return {"state": "not-writable", "cache": cache_volume, "detail": detail}
 
 
 def prepare_cache(cli: Any, image: str, cache_volume: str = CACHE_VOLUME) -> None:
@@ -2961,6 +2972,123 @@ def prepare_cache(cli: Any, image: str, cache_volume: str = CACHE_VOLUME) -> Non
         raise BuildFailed(
             f"cannot give the cache volume {cache_volume} to the build user: {tail}"
         )
+
+
+def ready_cache(
+    cli: Any,
+    image: str,
+    line: Callable[[str], None],
+    cache_volume: str = CACHE_VOLUME,
+) -> None:
+    """0.137.0, right before each build: the build user can write the cache.
+
+    A volume removed while ``builder serve`` runs comes back as root's with
+    the next container that mounts it, and every build then failed on its
+    first ``mkdir``. A cache that is missing or not writable is given to the
+    build user again (:func:`prepare_cache`), said in the build's log. One
+    that still is not writable is no fault of the build: it is handed to
+    another host (``early``), this host is backed off, and the
+    ``cache-not-writable`` line records a health event on it.
+
+    An engine that cannot start the test (exit 125) or a full disk is left to
+    the build itself, which reports the one and frees the other."""
+    from piceli.dev.model import DevError
+
+    def test() -> str | None:
+        if cli.run("volume", "inspect", cache_volume, timeout=60).returncode != 0:
+            return "the volume is missing"
+        code, detail = _write_test(cli, image, cache_volume)
+        if code in (0, ENGINE_FAILED) or "No space left on device" in detail:
+            return None
+        return detail
+
+    try:
+        problem = test()
+        if problem is None:
+            return
+        try:
+            prepare_cache(cli, image, cache_volume)
+            left = test()
+        except BuildFailed as error:
+            left = str(error)
+    except DevError as error:  # the engine does not answer
+        raise BuildFailed(str(error), early=True, cause="engine") from None
+    if left is None:
+        line(
+            f"builder: the build user could not write the cache volume "
+            f"{cache_volume} ({problem}); it can again"
+        )
+        return
+    line(f"[piceli] cache-not-writable: volume {cache_volume}: {left}")
+    raise BuildFailed(
+        f"the build user cannot write the cache volume {cache_volume}: {left}",
+        early=True,
+        cause="engine",
+    )
+
+
+#: 0.137.0: empties the cache as root. Everything moves aside first, so a
+#: build that starts meanwhile finds an empty cache, never half of one; the
+#: sources of a build (``builder-src``) stay, each build removes its own.
+_CLEAR = f"""set -eu
+free() {{ df -kP /cache | tail -n 1 | {{ read -r _ _ _ left _; echo "$left"; }}; }}
+before=$(free)
+cd /cache
+rm -rf .piceli-clearing
+mkdir .piceli-clearing
+for entry in * .[!.]*; do
+  case "$entry" in {SOURCES.rsplit("/", 1)[1]}*|.piceli-clearing) continue;; esac
+  if [ -e "$entry" ] || [ -L "$entry" ]; then mv -- "$entry" .piceli-clearing/; fi
+done
+rm -rf .piceli-clearing
+chown 65532:65532 /cache
+echo "cleared $before $(free)"
+"""
+
+
+class CacheBusy(Exception):
+    """A running container uses the build cache."""
+
+
+def clear_build_cache(
+    cli: Any, image: str, cache_volume: str = CACHE_VOLUME
+) -> dict[str, Any]:
+    """``piceli builder cache clear`` (0.137.0): empty the host's build cache
+    volume and leave it to the build user. ``state`` ``cleared`` (with the
+    disk's free bytes before and after) or ``missing`` (nothing to clear; the
+    volume is never created here).
+
+    :raises CacheBusy: a container that mounts the volume runs.
+    :raises BuildFailed: the engine or the clearing container failed."""
+    if cli.run("volume", "inspect", cache_volume, timeout=60).returncode != 0:
+        return {"state": "missing", "cache": cache_volume}
+    listed = cli.run(
+        "ps", "--filter", f"volume={cache_volume}", "--format", "{{.Names}}",
+        timeout=60,
+    )  # fmt: skip
+    if listed.returncode != 0:
+        raise BuildFailed(f"cannot list the host's containers: {_tail(listed)}")
+    running = listed.stdout.decode("utf-8", "replace").split()
+    if running:
+        raise CacheBusy(", ".join(sorted(running)))
+    done = cli.run(
+        "run", "--rm", "--user", "0", "--network", "none",
+        "-v", f"{cache_volume}:/cache", "--entrypoint", "sh", image,
+        "-c", _CLEAR, timeout=1800,
+    )  # fmt: skip
+    words = done.stdout.decode("utf-8", "replace").split()
+    if done.returncode != 0 or len(words) != 3 or words[0] != "cleared":
+        raise BuildFailed(
+            f"the cache volume {cache_volume} was not cleared: "
+            f"{_tail(done) or f'exit {done.returncode}'}"
+        )
+    before, after = (int(word) * 1024 for word in words[1:])
+    return {
+        "state": "cleared",
+        "cache": cache_volume,
+        "free_bytes_before": before,
+        "free_bytes": after,
+    }
 
 
 def clean_stale_scratch(

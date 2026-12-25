@@ -614,6 +614,18 @@ CASES: dict[str, tuple[Argv, str]] = {
         ],
         "cluster-not-found",
     ),
+    "builder cache clear": (
+        lambda p: [
+            "builder",
+            "cache",
+            "clear",
+            "--cluster",
+            "no_such_module:c",
+            "--host",
+            "b-1",
+        ],
+        "cluster-not-found",
+    ),
     "builder uninstall": (
         lambda p: ["builder", "uninstall", "--host", "Not_A_Name"],
         "builder-service-invalid",

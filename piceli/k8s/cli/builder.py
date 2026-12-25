@@ -187,6 +187,7 @@ def serve(
         ensure_image,
         node_importer,
         prepare_cache,
+        ready_cache,
     )
     from piceli.pipeline.backend import Backend, RegistryRoute
     from piceli.pipeline.model import ClusterRegistry
@@ -392,6 +393,10 @@ def serve(
             read_hold=_hold_reader(cli, chosen),
             # 0.114.0: a build's platforms at once, in the host's free slots
             free_slots=_free_slots(cli, chosen),
+            # 0.137.0: a cache volume removed meanwhile is made writable again
+            cache_ready=(lambda name, line: ready_cache(cli, name, line))
+            if cli is not None
+            else None,
         )
         symbols_running = _start_symbols(symbol_store, listen, root)
         try:
@@ -1331,6 +1336,74 @@ def symbols_index(
                 if total.not_removed
                 else ""
             )
+        )
+
+
+cache_app = typer.Typer(
+    rich_markup_mode=None,
+    help="A docker build host's build cache (0.137.0).",
+    no_args_is_help=True,
+)
+app.add_typer(cache_app, name="cache")
+
+
+@cache_app.command("clear")
+def cache_clear(
+    cluster: Annotated[
+        str,
+        typer.Option(
+            "--cluster",
+            envvar="PICELI_DEV_CLUSTER",
+            help="MODULE:ATTR of the piceli.infra.Cluster that declares the host",
+        ),
+    ],
+    host: Annotated[
+        str, typer.Option("--host", help="The docker build host whose cache to empty")
+    ],
+    image: Annotated[
+        str | None,
+        typer.Option(
+            "--image",
+            help="The image to run it in, any with a shell (default: the host's "
+            "or the cluster's declared builder image; pulled when missing)",
+        ),
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Empty a docker build host's build cache; the next builds there are cold.
+
+    Never while a build runs on the host. The volume stays, so nobody has to
+    remove it by hand."""
+    from piceli.dev.hosts import ContainerCli
+    from piceli.dev.model import DevError
+    from piceli.infra.builder_serve import BuildFailed, CacheBusy, clear_build_cache
+
+    dev = load_cluster(cluster).dev
+    chosen = dev.host(host) if dev is not None else None
+    if dev is None or chosen is None or chosen.kind != "docker":
+        reject("dev-host-unknown", f"no docker build host {host!r} is declared")
+    try:
+        found = clear_build_cache(
+            ContainerCli(chosen), image or chosen.image or dev.image
+        )
+    except CacheBusy as error:
+        reject(
+            "builder-cache-busy",
+            f"the build cache of {host} is in use by {error}; nothing was removed",
+        )
+    except DevError as error:
+        reject(error.code, str(error))
+    except BuildFailed as error:
+        reject("builder-cache-clear-failed", f"{host}: {error}", exit_code=1)
+    if as_json:
+        emit_json({"schema": "piceli.builder-cache-clear.v1", "host": host, **found})
+    elif found["state"] == "missing":
+        say(f"{host} has no build cache volume yet: nothing to clear")
+    else:
+        say(
+            f"cleared the build cache of {host}: "
+            f"{found['free_bytes_before'] / 2**30:.1f} GiB of its disk were free, "
+            f"now {found['free_bytes'] / 2**30:.1f} GiB"
         )
 
 

@@ -915,6 +915,7 @@ def cluster_tools(
         docker_container,
         ensure_image,
         prepare_cache,
+        ready_cache,
     )
     from piceli.k8s.cli.cluster import connect
     from piceli.pipeline.backend import Backend, RegistryRoute
@@ -986,6 +987,7 @@ def cluster_tools(
             image=image,
             channel=channel,
             container=docker_container(cli, image),
+            cache_ready=lambda name, line: ready_cache(cli, name, line),
             push=push,
             index=index,
             root=cache_root(None).parent / "builder",

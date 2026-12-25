@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.136
+## What's new in 0.137
 
-- **A deploy notices an app that crashes right after its start.** Changed workloads must stay ready for
+- **Build hosts repair their own cache.** A cache volume that was removed no longer fails every build, and
+  `piceli builder cache clear` empties it safely
+  ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **A deploy notices an app that crashes right after its start** (0.136). Changed workloads must stay ready for
   three seconds, also without a readiness probe
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/deploy.html)).
 - **A release that checks itself and can go back** (0.135). Between hosts, a release run can now run your own

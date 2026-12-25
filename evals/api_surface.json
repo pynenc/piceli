@@ -13295,12 +13295,30 @@
     "arguments": [],
     "flags": [],
     "subcommands": [
+     "cache",
      "install",
      "serve",
      "status",
      "symbols",
      "uninstall"
     ]
+   },
+   "builder cache": {
+    "arguments": [],
+    "flags": [],
+    "subcommands": [
+     "clear"
+    ]
+   },
+   "builder cache clear": {
+    "arguments": [],
+    "flags": [
+     "--cluster",
+     "--host",
+     "--image",
+     "--json"
+    ],
+    "subcommands": []
    },
    "builder install": {
     "arguments": [],
@@ -16011,6 +16029,8 @@
    "build-host-source-failed",
    "build-platforms-invalid",
    "build-timed-out",
+   "builder-cache-busy",
+   "builder-cache-clear-failed",
    "builder-not-approved",
    "builder-service-failed",
    "builder-service-invalid",
@@ -19283,5 +19303,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.136.0"
+ "version": "0.137.0"
 }

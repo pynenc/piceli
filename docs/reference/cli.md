@@ -82,6 +82,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli artifacts retention`](#cli-artifacts-retention) | Report which registry manifests the last releases, pins and live workloads keep, and delete the rest. | reads | yes |
 | [`piceli build job`](#cli-build-job) | Build at a commit as a Job on a builder node (plan, then --approve HASH). | writes | yes |
 | [`piceli build job-run`](#cli-build-job-run) | Inside the build Job: build and push; print the receipt line. | none | no |
+| [`piceli builder cache clear`](#cli-builder-cache-clear) | Empty a docker build host's build cache; the next builds there are cold. | none | no |
 | [`piceli builder install`](#cli-builder-install) | Run builder serve as a service on this machine (systemd or launchd). | reads | no |
 | [`piceli builder serve`](#cli-builder-serve) | Take the builds the controller publishes, build and deliver them, answer it. | writes | no |
 | [`piceli builder status`](#cli-builder-status) | List the build hosts the controller heard from and what each last did. | reads | no |
@@ -893,6 +894,29 @@ Inside the build Job: build and push; print the receipt line.
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
 - **Notes:** The command the Job runs; it prints one receipt line on stdout. The approval was the plan hash of `build job`. With --sources and --component it builds a composition's components from their piceli.toml (the Job the composition controller runs).
+
+(cli-builder-cache-clear)=
+### `piceli builder cache clear`
+
+Empty a docker build host's build cache; the next builds there are cold.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--cluster` | text | env `PICELI_DEV_CLUSTER` | MODULE:ATTR of the piceli.infra.Cluster that declares the host |
+| `--host` | text | required | The docker build host whose cache to empty |
+| `--image` | text |  | The image to run it in, any with a shell (default: the host's or the cluster's declared builder image; pulled when missing) |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** MODULE:ATTR (piceli.infra.Cluster with dev=DevBuilds(hosts=[...]))
+- **Writes:** the host's piceli-build-cache volume (emptied, never removed)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** yes
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.137.0. Runs on the host's container engine; needs no cluster access. The next builds there are cold. state missing when the host has no cache volume yet. Exit 2: builder-cache-busy (a build runs), dev-host-unknown, dev-host-unavailable; exit 1: builder-cache-clear-failed.
 
 (cli-builder-install)=
 ### `piceli builder install`
