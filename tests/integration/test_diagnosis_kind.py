@@ -10,6 +10,7 @@ Uses the explicit kubeconfig and context from ``PICELI_KIND_KUBECONFIG`` and
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,9 @@ def build(ctx):
     })
     return DeploymentComposition((DeploymentComponent("app", (crasher,)),))
 """
+
+_PROBE = re.compile(r"\n *# Never ready:.*?\"periodSeconds\": 1\}", re.DOTALL)
+UNPROBED = _PROBE.sub("", CRASHING)
 
 MISSING = """
 from piceli.k8s.ops.plan import DeploymentComponent, DeploymentComposition, ResourceIntent
@@ -95,6 +99,20 @@ def test_crashing_container_fails_fast_with_its_log(
     assert "password=[REDACTED]" in cause["logs"]
     assert "do-not-print" not in result.stdout + result.stderr
     assert 'crasher  app  exit 1  "fatal: settings file missing"' in result.stderr
+
+
+def test_a_container_without_a_probe_that_crashes_is_not_ready(
+    tmp_path: Path, kind_namespace: str
+) -> None:
+    """It is ready for the moment it runs; the deploy looks again."""
+    assert "readinessProbe" in CRASHING and "readinessProbe" not in UNPROBED
+    result, elapsed = _apply(tmp_path, kind_namespace, UNPROBED)
+    assert result.exit_code == 1, result.stdout + result.stderr
+    assert elapsed < 150, elapsed
+    applied = json.loads(result.stdout)
+    assert applied["reason"] == "apply-crashloop", applied
+    [cause] = applied["diagnosis"]["workloads"][0]["causes"]
+    assert cause["exit_code"] == 1
 
 
 def test_missing_image_fails_fast_naming_the_pull(

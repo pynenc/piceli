@@ -165,6 +165,16 @@ class ExecutionAuthorization:
             raise ValueError("cluster scope grant must name cluster resources")
 
 
+#: How long the workloads of an execution must stay ready. A container without
+#: a readiness probe counts as ready from its start, also when it crashes a
+#: moment later.
+STEADY_SECONDS = 3.0
+#: Seconds between two looks in that time.
+_STEADY_LOOK_SECONDS = 1.0
+#: Not a Job or a bare Pod: those may end when they are done.
+_STEADY_KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet"})
+
+
 @dataclass(frozen=True)
 class ExecutionLimits:
     max_actions: int = 256
@@ -183,6 +193,8 @@ class ExecutionLimits:
     fail_fast: bool = True
     crash_restarts: int = 3
     diagnose_seconds: float = 2.0
+    # The written workloads must stay ready this long; 0 looks only once.
+    steady_seconds: float = field(default_factory=lambda: STEADY_SECONDS)
 
     def __post_init__(self) -> None:
         positive(self.max_actions, "actions", 4096)
@@ -193,6 +205,10 @@ class ExecutionLimits:
             0 <= self.diagnose_seconds <= 600
         ):
             raise ValueError("diagnose seconds must be within 0..600")
+        if not isinstance(self.steady_seconds, int | float) or not (
+            0 <= self.steady_seconds <= 600
+        ):
+            raise ValueError("steady seconds must be within 0..600")
         seconds(self.write_settle_seconds, "write settle")
         positive(self.max_polls, "polls", 10000)
         seconds(self.max_seconds, "execution")
@@ -1484,6 +1500,84 @@ class PlanExecutor:
         self._timed_out(current, action, "readiness-timeout", False)
         raise ProviderError("readiness-timeout")
 
+    def _steady(
+        self,
+        execution: str,
+        rows: list[tuple[dict[str, Any], PlanAction]],
+        authorization: ExecutionAuthorization,
+        deadline: float,
+    ) -> None:
+        """Wait until the written workloads stayed ready for ``steady_seconds``.
+
+        One time for all of them. A workload that is not ready any more is
+        waited for (and diagnosed) again, and the time starts anew. When the
+        execution's own time ends first and none was lost, they count as ready.
+        """
+        window = self.limits.steady_seconds
+        rows = [
+            (row, action)
+            for row, action in rows
+            if action.resource.ref.kind in _STEADY_KINDS
+            and action.resource.expect_ready
+            and action.operation not in {PlanOperation.NOOP, PlanOperation.DELETE}
+        ]
+        if not rows or not window:
+            return
+        since = time.monotonic()
+        end = min(deadline, since + self.limits.readiness_seconds + window)
+        lost: tuple[DiscoveredResource | None, PlanAction] | None = None
+        self._note(f"checking that the workloads stay ready ({window:g}s)")
+        while True:
+            pause = max(
+                0.0, min(_STEADY_LOOK_SECONDS, since + window - time.monotonic())
+            )
+            if time.monotonic() + pause >= end:
+                if lost is None:
+                    return
+                self._timed_out(*lost, "readiness-timeout", False)
+                raise ProviderError("readiness-timeout")
+            time.sleep(pause)
+            self._guard(execution, authorization, deadline)
+            last = time.monotonic() - since >= window
+            for position, (row, action) in enumerate(rows):
+                current = self.provider.get(
+                    _identity(action.resource.ref), deadline=deadline
+                )
+                if current is not None and (
+                    self.provider.readiness(current).status is ReadinessStatus.READY
+                ):
+                    continue
+                lost, last = (current, action), False
+                payload = self.journal.actions(execution)[row["ordinal"]]["payload"]
+                self.journal.record(execution, row["ordinal"], "applied", payload)
+                self._ready_or_diagnose(
+                    execution, rows[position:], authorization, deadline
+                )
+                since = time.monotonic()
+            if last:
+                return
+
+    def _ready_or_diagnose(
+        self,
+        execution: str,
+        rows: list[tuple[dict[str, Any], PlanAction]],
+        authorization: ExecutionAuthorization,
+        deadline: float,
+    ) -> None:
+        """Wait for the first of ``rows``; when its pods crash, name the causes
+        of the others that still wait too."""
+        row, action = rows[0]
+        try:
+            self._ready(execution, row, action, authorization, deadline)
+        except _Diagnosed as error:
+            if error.category == "apply-crashloop":
+                error.workloads.extend(
+                    self._diagnose_others(
+                        rows[1:], time.monotonic() + _FINAL_DIAGNOSIS_SECONDS
+                    )
+                )
+            raise
+
     def _look(
         self,
         execution: str,
@@ -1684,17 +1778,13 @@ class PlanExecutor:
                         if not action.resource.expect_ready:
                             self._look(execution, row, action, authorization, deadline)
                             continue
-                        try:
-                            self._ready(execution, row, action, authorization, deadline)
-                        except _Diagnosed as error:
-                            if error.category == "apply-crashloop":
-                                error.workloads.extend(
-                                    self._diagnose_others(
-                                        deferred_rows[position + 1 :],
-                                        time.monotonic() + _FINAL_DIAGNOSIS_SECONDS,
-                                    )
-                                )
-                            raise
+                        self._ready_or_diagnose(
+                            execution,
+                            deferred_rows[position:],
+                            authorization,
+                            deadline,
+                        )
+                    self._steady(execution, deferred_rows, authorization, deadline)
                     deferred_rows.clear()
 
                 self._check_unchanged(execution, plan, snapshot, deadline)

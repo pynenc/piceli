@@ -168,6 +168,14 @@ def _no_foreign_process_groups(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _ready_at_the_first_look(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deploy watches its workloads for three seconds after they are ready.
+    Off here, for speed; ``test_stays_ready.py`` turns it on. The tests on a
+    real cluster keep it: see ``tests/integration/conftest.py``."""
+    monkeypatch.setattr("piceli.k8s.ops.executor.STEADY_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_keychain(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
