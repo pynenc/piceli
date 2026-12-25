@@ -892,6 +892,14 @@ piceli explain --run RUN_ID --spec app.py:pipeline          # the same
 The run journal (`state_dir/runs/`) and `release status` keep only the compact
 causes (workload, container, reason, exit code, restarts), never log lines.
 
+A container without a readiness probe counts as ready from its start, also when
+it crashes a moment later. So the Deployments, StatefulSets and DaemonSets that
+an apply changed must **stay ready for three seconds** (0.136.0). Piceli watches
+them together, once. One that stops being ready is waited for again, and fails
+the apply when it crashes. A crash after those three seconds is not seen, so a
+readiness probe is still the better test. An apply that changes no workload does
+not wait.
+
 Only pods of the new revision count: an old pod that crash-loops while the new
 one starts never fails the apply, and when the revision cannot be told apart
 (no ReplicaSet yet, the credentials cannot read pods) Piceli simply waits, as

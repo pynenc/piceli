@@ -4,6 +4,18 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.136.0
+
+- **A deploy no longer succeeds when the app crashes right after its start.** A container without a
+  readiness probe counts as ready from its start, so a deploy that looked at that moment ended well.
+  Now the workloads that a deploy changed must stay ready for three seconds; one that crashes fails
+  the deploy with `apply-crashloop` and its last log lines.
+- **A deploy that changes a workload takes about three seconds longer**, once for all of its
+  workloads. A deploy that changes none takes no longer. Tests that deploy to `piceli.testing`'s
+  fake cluster wait too.
+- Nothing to configure. Update the controller to 0.136.0 to have it in GitOps environments. Chart
+  environments have it since 0.134.0.
+
 ## Version 0.135.0
 
 - **Steps between the hosts of a release.** A `Release` can hold `Step(...)` phases between its

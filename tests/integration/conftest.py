@@ -17,3 +17,8 @@ def kind_namespace() -> Iterator[str]:
         yield name
     finally:
         kubectl("delete", "namespace", name, "--wait=false", check=False)
+
+
+@pytest.fixture(autouse=True)
+def _ready_at_the_first_look() -> None:
+    """A real cluster: the three seconds of a deploy stay on."""
