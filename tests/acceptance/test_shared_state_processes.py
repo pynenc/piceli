@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -176,6 +177,8 @@ def test_a_killed_holder_is_taken_over_after_its_lease_expires(cluster) -> None:
     time.sleep(0.5)
     victim.kill()  # SIGKILL, no cleanup: the lease stays held
     victim.communicate(timeout=30)
+    # Killed at any moment, it may leave a temporary file: not a leak of ours.
+    shutil.rmtree(root / "scratch")
     code, body, stderr = finish(start(root, "b", "--resume", lease=45))
     assert (code, body.get("reason")) == (2, "pipeline-locked"), stderr
     assert f"/{victim.pid}/" in body["lock"]["holder"]
