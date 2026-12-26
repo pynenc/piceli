@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.137
+## What's new in 0.138
 
-- **Build hosts repair their own cache.** A cache volume that was removed no longer fails every build, and
+- **A build that runs out of memory says so.** `piceli dev status` names the memory limit and how many
+  compilers to try next, and a cold build starts only as many as fit
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).
+- **Build hosts repair their own cache** (0.137). A cache volume that was removed no longer fails every build, and
   `piceli builder cache clear` empties it safely
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **A deploy notices an app that crashes right after its start** (0.136). Changed workloads must stay ready for

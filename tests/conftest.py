@@ -2,6 +2,7 @@ import difflib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 import zlib
@@ -173,6 +174,18 @@ def _ready_at_the_first_look(monkeypatch: pytest.MonkeyPatch) -> None:
     Off here, for speed; ``test_stays_ready.py`` turns it on. The tests on a
     real cluster keep it: see ``tests/integration/conftest.py``."""
     monkeypatch.setattr("piceli.k8s.ops.executor.STEADY_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _no_example_stays_imported() -> Iterator[None]:
+    """Two examples have a package named ``crds``. A test that renders one of
+    them must not hand its ``crds`` to a later test that renders the other:
+    each ``piceli`` command is a process of its own."""
+    yield
+    examples = str(Path(__file__).resolve().parents[1] / "examples")
+    sys.path[:] = [item for item in sys.path if not item.startswith(examples)]
+    for name in [key for key in sys.modules if key.partition(".")[0] == "crds"]:
+        del sys.modules[name]
 
 
 @pytest.fixture(autouse=True)

@@ -4,9 +4,10 @@ With a scheduler alive, ``piceli dev run`` creates its Job suspended. Every
 tick the scheduler:
 
 1. records each finished run (its wrapper's result from the pod log; a Job
-   that ended without one is ``dev-run-failed``, one that disappeared before
-   it ended ``dev-run-cancelled``) and deletes its Job, which removes the
-   run's scratch;
+   that ended without one has the reason its pod's status gives, for example
+   ``dev-run-out-of-memory`` since 0.138.0, else ``dev-run-failed``; one that
+   disappeared before it ended is ``dev-run-cancelled``) and deletes its Job,
+   which removes the run's scratch;
 2. un-suspends queued runs into the free slots: ``round`` before ``agent``
    before ``normal``; within a priority the requester with the fewest runs
    going first (fair share); then the oldest;
@@ -530,13 +531,18 @@ class Scheduler:
                 if result.get("first_error"):
                     entry["first_error"] = list(result["first_error"])[:RECORDED_TAIL]
                 # 0.67.0: what ended it, so a later look needs no log.
-                for key in ("signal", "cause", "health"):
+                # 0.138.0: and what its memory limit was.
+                for key in ("signal", "cause", "health", "message", "memory"):
                     if result.get(key):
                         entry[key] = result[key]
         elif state == "cancelled":
             entry.update(state="cancelled", reason=code, exit_code=None)
         else:
             entry.update(state="error", reason="dev-run-failed", exit_code=None)
+            try:  # 0.138.0: its pod's status says why (its memory limit)
+                entry.update(self.port.failure(run) or {})
+            except Exception:  # a read, never a reason to stop the queue
+                pass
         entry["finished_at"] = _iso(now)
         self.record(entry)
         self.seen.pop(run, None)

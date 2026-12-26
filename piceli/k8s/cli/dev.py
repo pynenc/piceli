@@ -568,7 +568,11 @@ def _record_health(chosen: Any, result: dict[str, Any]) -> None:
 
 def _finish_run(result: dict[str, Any], quiet: bool, as_json: bool) -> None:
     say(run_summary(result))
-    if result.get("reason") in ("dev-artifacts-too-large", "dev-cache-no-room"):
+    if result.get("reason") in (
+        "dev-artifacts-too-large",
+        "dev-cache-no-room",
+        "dev-run-out-of-memory",
+    ) or (result.get("reason") == "dev-run-failed" and result.get("message")):
         say(str(result.get("message")))
     if result.get("state") != "passed" and result.get("first_error"):
         say("first error:")
@@ -1247,6 +1251,9 @@ def status(
             f"  done    {item.get('run')} {item.get('requester')}: {item.get('state')}"
             + (f" ({item['reason']})" if item.get("reason") else "")
         )
+        if item.get("reason") in ("dev-run-out-of-memory", "dev-run-failed"):
+            if item.get("message"):  # 0.138.0
+                say(f"          {item['message']}")
     cache = view["cache"]
     if cache.get("used_bytes") is not None:
         say(

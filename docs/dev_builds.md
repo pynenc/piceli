@@ -871,7 +871,7 @@ test binary), the result says which and what it points at (0.67.0):
 
 | Signal | `cause` | Counts against the host's health |
 |---|---|---|
-| SIGKILL (9) | `out-of-memory`: the kernel's out-of-memory killer or the run's memory limit; give the profile more `memory` or fewer build jobs | no |
+| SIGKILL (9) | `out-of-memory`: the kernel's out-of-memory killer or the run's memory limit; give the profile more `memory` or fewer build jobs. When the run's own limit did it, the reason is `dev-run-out-of-memory` (0.138.0) | no |
 | SIGSEGV, SIGBUS, SIGILL | `host-or-toolchain`: a faulty machine or a crashing compiler or linker | yes |
 
 For example `"signal": {"number": 9, "name": "SIGKILL", "from": "output",
@@ -882,6 +882,25 @@ its output). A run Piceli stops itself (a timeout, the cache cap) has none.
 the pod is gone.
 A failed run stays there for 7 days after it leaves the last 50 runs
 (0.68.0; in `failed`, at most 60), so `piceli dev logs RUN` still finds it.
+
+(dev-run-memory)=
+### Memory of a run
+
+0.138.0: a run that reaches its memory limit (`run_memory`, the profile's
+`memory`, or a docker host's) ends with `dev-run-out-of-memory`. Its
+`message` names the limit and a number of compilers to try next, and
+`memory` has `limit_bytes` and `peak_bytes`. The kernel ends a run when it
+cannot get more memory, so the peak is the limit. `piceli dev status` shows
+the same.
+
+Cargo starts one compiler per CPU. The first build of a new lineage compiles
+every crate, so on a machine with many CPUs it needs the most memory. Piceli
+therefore starts at most one compiler per 2 GiB of the limit in a cold
+build, and says so in the log. It never starts more than `CARGO_BUILD_JOBS`
+in the profile's `env` or `jobs` in the project's cargo config. Later builds
+of the lineage use those numbers, and `--env CARGO_BUILD_JOBS=N` always
+counts as it is. A native host has no memory limit, so nothing changes
+there.
 
 ## Speed
 
@@ -1270,7 +1289,7 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-run-timed-out` | Over the profile's `timeout` (process group killed) | Split the command or find what hangs |
 | `dev-cache-over-cap` | The run's lineage grew past its cap (the budget less the rest of the cache), or grew while the cache's disk was under 15% free, and no other run held a lineage (0.53.0: while others do, the run pauses or continues instead); the run was stopped and the lineage evicted | Run again (cold); if it repeats, raise `cache_size` or `cache_budget`, or give the build host its own `BuildHost(cache_max="300Gi")` (0.48.0) |
 | `dev-cache-no-room` | 0.131.0: refused before the command started: the build is expected to leave the cache's disk under 15% free, or to be larger than the cache's budget, even with every idle lineage evicted and every running run ended | Free the disk, or raise the budget it names |
-| `dev-run-out-of-memory` | Killed at the memory limit | Lower `CARGO_BUILD_JOBS` or ask for a bigger profile |
+| `dev-run-out-of-memory` | Killed at the memory limit; the message names it (0.138.0) | `--env CARGO_BUILD_JOBS=N` with the number it proposes, or ask for a bigger profile |
 | `dev-run-failed` | The pod ended without a result or could not start | Check the image; report it |
 | `dev-run-cancelled` | The Job was deleted (Ctrl-C) | Run again when wanted |
 | `dev-run-client-gone` | The run's client went away; the host or queue ended the run (0.101.0) | Run again from a client that stays until the run ends |

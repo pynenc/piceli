@@ -647,18 +647,80 @@ class DevCluster:
             )
         return result
 
-    def ended(self, run: str) -> str | None:
-        """Why the run's pod ended without a result: a registered reason."""
-        if self.job(run) is None:
-            return "dev-run-cancelled"
-        pod = self.pod(run) or {}
-        for status in (pod.get("status") or {}).get("containerStatuses") or ():
-            terminated = (status.get("state") or {}).get("terminated") or {}
-            if terminated.get("reason") == "OOMKilled":
-                return "dev-run-out-of-memory"
-        if ((pod.get("status") or {}).get("reason")) == "DeadlineExceeded":
-            return "dev-run-timed-out"
-        return "dev-run-failed"
+    def failure(self, run: str) -> dict[str, Any] | None:
+        """0.138.0: why the run's pod ended, as its status says now."""
+        return pod_end(self.pod(run))
+
+    def ended(self, run: str) -> dict[str, Any]:
+        """Why the run's pod ended without a result: ``reason`` (registered)
+        and, when known, ``message``, ``cause`` and ``memory`` (0.138.0).
+
+        The log ends a moment before the pod's status says why, so this waits
+        for the status, :data:`ENDED_SECONDS` at most."""
+        deadline = time.monotonic() + ENDED_SECONDS
+        while True:
+            if self.job(run) is None:
+                return {"reason": "dev-run-cancelled"}
+            found = self.failure(run)
+            if found is not None or time.monotonic() >= deadline:
+                return found or {"reason": "dev-run-failed"}
+            time.sleep(self.poll_seconds)
+
+
+#: 0.138.0: how long :meth:`DevCluster.ended` waits for the pod's status.
+ENDED_SECONDS = 15.0
+
+
+def pod_end(pod: dict[str, Any] | None) -> dict[str, Any] | None:
+    """0.138.0: why a run's ``pod`` ended, as :meth:`DevCluster.ended`;
+    ``None`` while its status does not say that it ended."""
+    from piceli.dev.pod import out_of_memory
+
+    status = (pod or {}).get("status") or {}
+    if status.get("reason") == "DeadlineExceeded":
+        return {"reason": "dev-run-timed-out"}
+    for item in status.get("containerStatuses") or ():
+        ended = (item.get("state") or {}).get("terminated")
+        if not ended:
+            continue
+        if ended.get("reason") == "OOMKilled":
+            return out_of_memory(*_memory_and_jobs(pod or {}))
+        code = ended.get("exitCode")
+        return {
+            "reason": "dev-run-failed",
+            "message": f"the run's container ended without a result (exit {code}"
+            + (f", {ended['reason']}" if ended.get("reason") else "")
+            + ")"
+            + ("; it was killed, often for memory" if code == 137 else ""),
+        }
+    refused = pod_refusal(pod)
+    if refused is not None:
+        return {"reason": "dev-run-failed", "message": f"the run's pod: {refused}"}
+    return {"reason": "dev-run-failed"} if status.get("phase") == "Failed" else None
+
+
+def _memory_and_jobs(pod: dict[str, Any]) -> tuple[int | None, str | None]:
+    """The run container's memory limit and its ``CARGO_BUILD_JOBS``."""
+    from piceli.dev.model import bytes_of
+
+    for container in (pod.get("spec") or {}).get("containers") or ():
+        if container.get("name") != "run":
+            continue
+        limit = ((container.get("resources") or {}).get("limits") or {}).get("memory")
+        return bytes_of(str(limit)) if limit else None, build_jobs(container)
+    return None, None
+
+
+def build_jobs(container: dict[str, Any]) -> str | None:
+    """The ``CARGO_BUILD_JOBS`` a run's container was given, if any."""
+    for item in container.get("env") or ():
+        if item.get("name") == "PICELI_DEV_SPEC":
+            try:
+                env = json.loads(item.get("value") or "{}").get("env") or {}
+            except ValueError:
+                return None
+            return env.get("CARGO_BUILD_JOBS")
+    return None
 
 
 #: Reopenings of a dropped log stream before the client gives up.
