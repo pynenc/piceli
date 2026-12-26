@@ -582,7 +582,7 @@ def test_a_docker_run_runs_under_its_supervisor_and_ends_with_its_client() -> No
     port._reap("piceli-dev-mini-0")  # just ended, yet freed at once
     assert fake.calls[-1][-3:] == ["rm", "-f", "piceli-dev-mini-0"]
     port.started["r-1"] = port.started.get("r-1") or _started("piceli-dev-mini-0")
-    assert port.ended("r-1") == "dev-run-client-gone"
+    assert port.ended("r-1") == {"reason": "dev-run-client-gone"}
     ended = DockerQueue(port.cli).ended()
     assert ended == [{"run": "r-1", "state": "cancelled",
                       "reason": "dev-run-client-gone",

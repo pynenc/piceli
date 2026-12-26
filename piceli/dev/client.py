@@ -392,6 +392,8 @@ def run(
             "lineage_hint": hint,
             "artifacts": list(request.artifacts),
             **({"env": {**profile.env, **request.env}} if request.env else {}),
+            # 0.138.0: chosen for this run: a cold build does not lower it.
+            **({"build_jobs_set": True} if "CARGO_BUILD_JOBS" in request.env else {}),
             **(
                 {"artifact_max_bytes": request.artifact_max_bytes}
                 if request.artifact_max_bytes
@@ -522,10 +524,12 @@ def run(
             port.follow(pod, line)
             result = found[-1] if found else None
             if result is None:
-                reason = port.ended(run_id)
+                why = port.ended(run_id)
                 result = {
-                    "state": "cancelled" if reason == "dev-run-cancelled" else "error",
-                    "reason": reason,
+                    "state": "cancelled"
+                    if why["reason"] == "dev-run-cancelled"
+                    else "error",
+                    **why,
                     "exit_code": None,
                     "durations": {},
                 }

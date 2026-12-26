@@ -100,6 +100,9 @@ class FakePort:
     def result(self, run: str) -> dict[str, Any] | None:
         return self.results.get(run)
 
+    def failure(self, run: str) -> dict[str, Any] | None:
+        return None
+
     def node(self, name: str) -> dict[str, Any]:
         return {"status": {"allocatable": {"cpu": "8", "memory": "16Gi"}}}
 

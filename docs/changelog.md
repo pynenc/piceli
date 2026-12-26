@@ -4,6 +4,22 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.138.0
+
+- **A development run killed by its memory limit says so.** `piceli dev run` and `piceli dev status` show
+  `dev-run-out-of-memory` with the limit and how to start fewer compilers
+  (`--env CARGO_BUILD_JOBS=N`). Before, a run in the cluster ended as `dev-run-failed` with no cause. The result
+  has the limit and the peak in `memory`.
+- **A cold build starts only as many compilers as its memory allows**, one per 2 GiB. With a 10 GiB limit that is
+  5, also when the profile's `CARGO_BUILD_JOBS` or cargo's config says 10. The first build of a new lineage can
+  take longer for it. Later builds use the profile's number again, and a number given with `--env` is never
+  changed. See {ref}`memory of a run <dev-run-memory>`.
+- **An upload no longer fails in the moment its parts are joined.** The run ended with `FileNotFoundError` when a
+  part went away between being listed and being read. It now looks again.
+- A run that ends without a result for another reason says what its container's status says, for example its
+  exit code or an eviction.
+- To have the reason in `piceli dev status`, update the controller to 0.138.0. There is nothing to configure.
+
 ## Version 0.137.0
 
 - **Removing a build host's cache volume no longer breaks its builds.** When the volume

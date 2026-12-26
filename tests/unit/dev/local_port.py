@@ -114,8 +114,8 @@ class LocalPort:
         shutil.copyfile(self._work(pod) / "out" / "artifacts.tar.gz", dest)
         (self._work(pod) / "out" / "collected").touch()
 
-    def ended(self, run: str) -> str:
-        return "dev-run-failed"
+    def ended(self, run: str) -> dict[str, Any]:
+        return {"reason": "dev-run-failed"}
 
     def delete(self, run: str) -> None:
         self.deleted.append(run)

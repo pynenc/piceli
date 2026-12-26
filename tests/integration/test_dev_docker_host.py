@@ -16,6 +16,7 @@ import subprocess
 import threading
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +82,7 @@ def test_a_run_passes_streams_and_the_second_is_warm(host: Any, tmp_path: Path) 
     assert result["upload"]["mode"] in {"delta", "tree"}
     again = run(
         DockerPort(build_host, dev, cache_volume=volume, poll=0.5), dev,
-        RunRequest(SourceRequest("shop", app, None), ["true"]), host=build_host,
+        RunRequest(SourceRequest("shop", app, None), ["sh", "t.sh"]), host=build_host,
     )  # fmt: skip
     assert again["state"] == "passed" and again["cache"]["warm"] is True
     leftover = subprocess.run(
@@ -140,3 +141,19 @@ def test_the_cache_of_a_docker_host_is_cleared(host: Any, tmp_path: Path) -> Non
         RunRequest(SourceRequest("shop", app, None), ["true"]), host=build_host,
     )  # fmt: skip
     assert again["cache"]["warm"] is False
+
+
+def test_a_run_over_its_memory_limit_says_so(host: Any, tmp_path: Path) -> None:
+    """0.138.0: the kernel's own kill, counted by the container's cgroup."""
+    build_host, dev, volume = host
+    small = replace(build_host, memory="256Mi")
+    app = repo(tmp_path / "shop", {"m.py": "x = bytearray(2**30)\nprint(len(x))\n"})
+    lines: list[str] = []
+    result = run(
+        DockerPort(small, dev, cache_volume=volume, poll=0.5), dev,
+        RunRequest(SourceRequest("shop", app, None), ["python3", "m.py"]),
+        log=lines.append, host=small,
+    )  # fmt: skip
+    assert result["reason"] == "dev-run-out-of-memory", (result, lines)
+    assert result["memory"]["limit_bytes"] == 256 * 2**20
+    assert any("cold build with 0.2 GiB of memory" in line for line in lines), lines

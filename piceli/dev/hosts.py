@@ -87,6 +87,7 @@ from typing import Any
 
 from piceli.dev.jobs import PRIORITY_LABEL, REQUESTER_LABEL, RUN_LABEL
 from piceli.dev.model import BuildHost, DevBuilds, DevError
+from piceli.dev.pod import out_of_memory
 from piceli.dev.scheduler import ROUND_WAIT
 from piceli.dev.supervisor import CLIENT_GONE, CLIENT_GONE_EXIT
 
@@ -1499,22 +1500,49 @@ class DockerPort:
                 return
             self.sleep(1.0)
 
-    def ended(self, run: str) -> str:
+    def ended(self, run: str) -> dict[str, Any]:
         started = self.started.get(run)
         if started is None:
-            return "dev-run-cancelled"
+            return {"reason": "dev-run-cancelled"}
         raw = self.cli.text("inspect", "--format", "{{json .State}}", started.container)
         if not raw.strip():
-            return "dev-run-cancelled"
+            return {"reason": "dev-run-cancelled"}
         try:
             state = json.loads(raw)
         except ValueError:
-            return "dev-run-failed"
-        if state.get("OOMKilled"):
-            return "dev-run-out-of-memory"
+            return {"reason": "dev-run-failed"}
+        if state.get("OOMKilled"):  # 0.138.0: with the limit and what to do
+            return out_of_memory(*self._memory_and_jobs(started.container))
         if state.get("ExitCode") == CLIENT_GONE_EXIT:
-            return CLIENT_GONE
-        return "dev-run-failed"
+            return {"reason": CLIENT_GONE}
+        return {
+            "reason": "dev-run-failed",
+            "message": "the run's container ended without a result "
+            f"(exit {state.get('ExitCode')})",
+        }
+
+    def _memory_and_jobs(self, container: str) -> tuple[int | None, str | None]:
+        """The container's memory limit and its ``CARGO_BUILD_JOBS``."""
+        raw = self.cli.text(
+            "inspect", "--format",
+            '{"memory": {{json .HostConfig.Memory}}, "env": {{json .Config.Env}}}',
+            container,
+        )  # fmt: skip
+        try:
+            found = json.loads(raw)
+            env = [str(item).partition("=") for item in found["env"] or ()]
+            spec: dict[str, Any] = next(
+                (
+                    json.loads(value)
+                    for name, _, value in env
+                    if name == "PICELI_DEV_SPEC"
+                ),
+                {},
+            )
+            limit = int(found["memory"] or 0) or None
+        except (ValueError, KeyError, TypeError):
+            return None, None
+        return limit, (spec.get("env") or {}).get("CARGO_BUILD_JOBS")
 
     def delete(self, run: str) -> None:
         started = self.started.pop(run, None)
@@ -1724,12 +1752,12 @@ class NativePort:
             on_line(raw.decode("utf-8", "replace").rstrip("\n"))
         process.wait()
 
-    def ended(self, run: str) -> str:
+    def ended(self, run: str) -> dict[str, Any]:
         if run in self.cancelled or run not in self.processes:
-            return "dev-run-cancelled"
+            return {"reason": "dev-run-cancelled"}
         if self.processes[run].returncode == CLIENT_GONE_EXIT:
-            return CLIENT_GONE
-        return "dev-run-failed"
+            return {"reason": CLIENT_GONE}
+        return {"reason": "dev-run-failed"}
 
     def delete(self, run: str) -> None:
         process = self.processes.pop(run, None)

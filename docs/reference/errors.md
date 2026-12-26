@@ -6232,9 +6232,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-dev-run-out-of-memory)=
 ### `dev-run-out-of-memory`
 
-**Run out of memory.** The kernel killed the run's container at its memory limit (OOMKilled).
+**Run out of memory.** The kernel killed the run, or a process of its command, at the run's memory limit. The message has the limit and a number of compilers to try; `memory` has the limit and the peak (0.138.0).
 
-- **Fix:** Raise the profile's `memory` (or `DevBuilds(run_memory=...)`), or lower the build's parallelism (`CARGO_BUILD_JOBS`).
+- **Fix:** Run again with fewer compilers at once (`--env CARGO_BUILD_JOBS=N`), or raise the profile's `memory` (or `DevBuilds(run_memory=...)`).
 - **Retry-safe:** yes
 
 (error-dev-run-timed-out)=

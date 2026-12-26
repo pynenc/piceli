@@ -90,25 +90,34 @@ def install(cache: Path) -> Path:
     return path
 
 
-def configured(folders: Iterable[Path], home: Path | None) -> str | None:
-    """The ``build.rustc-wrapper`` of the cargo config that applies in
-    ``folders`` (each with its parents), then in the cargo ``home``."""
+def config_files(folders: Iterable[Path], home: Path | None) -> list[Path]:
+    """Where cargo looks for its config, nearest first: ``folders`` (each with
+    its parents), then the cargo ``home``."""
     places = [
         here / ".cargo"
         for folder in folders
         for here in (folder.absolute(), *folder.absolute().parents)
     ]
-    for place in dict.fromkeys([*places, *([home] if home else [])]):
-        for name in ("config", "config.toml"):
-            try:
-                found = _CONFIGURED.search((place / name).read_text(errors="replace"))
-            except OSError:
-                continue
-            if found and found.group(2):
-                value = found.group(2)
-                # As cargo reads it: a bare name is looked up on PATH, a
-                # relative path starts at the folder that holds .cargo/.
-                return str(place.parent / value) if "/" in value else value
+    return [
+        place / name
+        for place in dict.fromkeys([*places, *([home] if home else [])])
+        for name in ("config", "config.toml")
+    ]
+
+
+def configured(folders: Iterable[Path], home: Path | None) -> str | None:
+    """The ``build.rustc-wrapper`` of the cargo config that applies in
+    ``folders`` (each with its parents), then in the cargo ``home``."""
+    for path in config_files(folders, home):
+        try:
+            found = _CONFIGURED.search(path.read_text(errors="replace"))
+        except OSError:
+            continue
+        if found and found.group(2):
+            value = found.group(2)
+            # As cargo reads it: a bare name is looked up on PATH, a
+            # relative path starts at the folder that holds .cargo/.
+            return str(path.parent.parent / value) if "/" in value else value
     return None
 
 

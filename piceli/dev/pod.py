@@ -114,6 +114,18 @@ UPLOAD_GRACE_SECONDS = 120
 UPLOAD_HARD_SECONDS = 4 * 3600
 
 
+def _last_written(upload: Path) -> float | None:
+    """When the client last wrote to its upload, ``None`` before its first
+    part. 0.138.0: a part that goes away between the listing and its reading
+    was just joined into the archive, which counts as writing too."""
+    times = []
+    for pattern in ("part-*", ".part-*", "tree.tar.gz", ".tree.tar.gz"):
+        for item in upload.glob(pattern):
+            with contextlib.suppress(FileNotFoundError):
+                times.append(item.stat().st_mtime)
+    return max(times, default=None)
+
+
 def wait_upload(work: Path, spec: dict[str, Any], clock: Callable[[], float]) -> Path:
     """The uploaded archive once ``ready`` exists and its digest matches.
 
@@ -125,17 +137,7 @@ def wait_upload(work: Path, spec: dict[str, Any], clock: Callable[[], float]) ->
     deadline = began + float(spec.get("upload_timeout_seconds") or 600)
     while not ready.exists():
         now = clock()
-        newest = (
-            max(
-                (
-                    item.stat().st_mtime
-                    for item in [*upload.glob("part-*"), *upload.glob(".part-*")]
-                ),
-                default=None,
-            )
-            if upload.is_dir()
-            else None
-        )
+        newest = _last_written(upload)
         if newest is not None and time.time() - newest < UPLOAD_GRACE_SECONDS:
             deadline = max(
                 deadline, min(now + UPLOAD_GRACE_SECONDS, began + UPLOAD_HARD_SECONDS)
@@ -3090,6 +3092,90 @@ def _locked_crates(cwd: Path, top: Path) -> int | None:
     return None
 
 
+# ------------------------------------------------------------ memory (0.138.0)
+#: Where a run in a pod or container reads its own memory limit (cgroup v2).
+CGROUP = Path("/sys/fs/cgroup")
+#: What one compiler of a cold build is given: cargo starts one per CPU, and a
+#: machine with many CPUs then needs more memory than the run has.
+COLD_JOB_BYTES = 2 * 2**30
+_JOBS = re.compile(r"^\s*(?:build\s*\.\s*)?jobs\s*=\s*(-?\d+)", re.MULTILINE)
+_JOBS_ENV = "CARGO_BUILD_JOBS"
+
+
+def _cgroup(name: str) -> str:
+    try:
+        return (CGROUP / name).read_text()
+    except OSError:
+        return ""
+
+
+def memory_limit() -> int | None:
+    """The run's own memory limit in bytes; ``None`` when it has none."""
+    value = _cgroup("memory.max").strip()
+    return int(value) if value.isdigit() else None
+
+
+def memory_kills() -> int:
+    """How many of the run's processes the kernel killed for memory so far."""
+    for line in _cgroup("memory.events").splitlines():
+        name, _, count = line.partition(" ")
+        if name == "oom_kill" and count.strip().isdigit():
+            return int(count)
+    return 0
+
+
+def cpus() -> int:
+    """The CPUs cargo would start a compiler for."""
+    try:
+        count = len(os.sched_getaffinity(0))  # type: ignore[attr-defined,unused-ignore]
+    except AttributeError:
+        count = os.cpu_count() or 1
+    quota, _, period = _cgroup("cpu.max").strip().partition(" ")
+    if quota.isdigit() and period.isdigit() and int(period):
+        count = min(count, max(1, int(quota) // int(period)))
+    return count
+
+
+def cold_jobs(env: Mapping[str, str], cwd: Path, home: Path | None) -> int | None:
+    """How many compilers a cold build may run at once so that they fit in the
+    run's memory; ``None`` when what cargo would start fits anyway. The number
+    in ``env`` or in the project's cargo config is the most, never raised."""
+    limit = memory_limit()
+    if limit is None:
+        return None
+    wanted = env.get(_JOBS_ENV) or ""
+    for path in [] if wanted else rust_paths.config_files([cwd], home):
+        with contextlib.suppress(OSError):
+            found = _JOBS.search(path.read_text(errors="replace"))
+            if found:
+                wanted = found.group(1)
+                break
+    # Cargo reads a negative number as "all CPUs but that many".
+    most = int(wanted) if wanted.isdigit() and int(wanted) else cpus()
+    jobs = max(1, limit // COLD_JOB_BYTES)
+    return jobs if jobs < most else None
+
+
+def out_of_memory(limit: int | None, jobs: str | None = None) -> dict[str, Any]:
+    """The result of a run the kernel ended at its memory ``limit``, with what
+    to do; ``jobs`` is its ``CARGO_BUILD_JOBS``, if set. The kernel ends it
+    when it cannot get more, so its peak is the limit."""
+    fewer = None
+    if limit:
+        fewer = max(1, limit // (3 * 2**30))
+    if jobs is not None and jobs.isdigit():
+        fewer = min(int(jobs) // 2, fewer or int(jobs))
+    size = "its memory limit" + (f" of {limit / 2**30:.1f} GiB" if limit else "")
+    more = "give the profile more memory"
+    return {
+        "reason": "dev-run-out-of-memory",
+        "cause": "out-of-memory",
+        "message": f"the run reached {size} and the kernel ended it; "
+        + (f"run again with --env {_JOBS_ENV}={fewer}, or {more}" if fewer else more),
+        **({"memory": {"limit_bytes": limit, "peak_bytes": limit}} if limit else {}),
+    }
+
+
 def run_command(
     command: list[str],
     cwd: Path,
@@ -3525,6 +3611,8 @@ def main(
     min_free = float(spec.get("cache_min_free_ratio") or 0)
     slack = int(spec.get("cache_growth_slack_bytes") or GROWTH_SLACK_BYTES)
     refused = False  # 0.131.0: no room; the lineage goes back untouched
+    kills = 0  # 0.138.0: processes killed for memory before the command
+    build_jobs: str | None = None
     started_as = "new"
     tree = work / "tree"
     collected = False
@@ -3878,6 +3966,25 @@ def main(
                     "keeps a path of that lineage; downloaded crates stay built"
                 )
         cargo_home = rust_paths.cargo_home(env)
+        # 0.138.0: a cold build compiles every crate, as many at once as there
+        # are CPUs; --env CARGO_BUILD_JOBS=N is taken as it is.
+        # A lineage that ran another command keeps most crates: not cold.
+        cold = not seeded and not _read_meta(lineage.path).get("commands")
+        jobs = (
+            cold_jobs(env, cwd, cargo_home)
+            if cold and not spec.get("build_jobs_set")
+            else None
+        )
+        if jobs is not None:
+            env[_JOBS_ENV] = str(jobs)
+            result["cargo_build_jobs"] = jobs
+            emit(
+                f"[piceli-dev] cold build with {(memory_limit() or 0) / 2**30:.1f} "
+                f"GiB of memory: {_JOBS_ENV}={jobs} for this run "
+                f"(--env {_JOBS_ENV}=N chooses another)"
+            )
+        build_jobs = env.get(_JOBS_ENV)
+        kills = memory_kills()
         env["PICELI_DEV_RUN"] = str(spec.get("run"))
         declared = dict(spec.get("toolchains") or {})
         if declared and spec.get("provision_toolchains", True):
@@ -4312,10 +4419,13 @@ def main(
                         "removed and the next run starts a new one"
                     )
                 else:
+                    # 0.138.0: a build killed for memory did not finish: the
+                    # next one on this lineage is still a cold one.
+                    unfinished = watch is not None and memory_kills() > kills
                     held = lineage.release(
                         spec.get("lineage_hint"),
                         str(spec.get("run")),
-                        command_key(spec),
+                        None if unfinished else command_key(spec),
                     )
             except OSError:
                 pass
@@ -4373,6 +4483,9 @@ def main(
             result["signal"] = ended_by
             if ended_by.get("cause"):
                 result["cause"] = ended_by["cause"]
+            if ended_by["name"] == "SIGKILL" and memory_kills() > kills:
+                # 0.138.0: the kernel counted it, so it was its memory limit.
+                result.update(out_of_memory(memory_limit(), build_jobs))
     durations["total"] = round(clock() - began, 3)
     result["timeline"] = timeline.close()
     emit(RESULT_MARKER + json.dumps(result, sort_keys=True))
