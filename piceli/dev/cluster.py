@@ -10,11 +10,12 @@ Importing this module is side-effect free.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import quote
 
 from piceli.dev.jobs import RUN_LABEL
@@ -27,6 +28,7 @@ from piceli.dev.model import (
     DevError,
 )
 
+_T = TypeVar("_T")
 _CHUNK = 256 * 1024
 
 
@@ -42,6 +44,8 @@ UNSCHEDULABLE_SECONDS = 60.0
 WAITING_REPEAT_SECONDS = 30.0
 #: 0.54.0: how often a client waiting in the queue says it is still there.
 HEARTBEAT_SECONDS = 30.0
+#: 0.139.0: what a waiting client says while the API server does not answer.
+API_AWAY = "the API server does not answer; trying again"
 
 
 def unschedulable(pod: dict[str, Any] | None) -> str | None:
@@ -90,6 +94,33 @@ def job_refusal(api: Any, namespace: str, job: str) -> str | None:
         if isinstance(item, dict) and item.get("reason") == "FailedCreate"
     ]
     return messages[-1][:300] if messages else None
+
+
+class _Away:
+    """0.139.0: how long the API server has not answered this client.
+
+    A read that got no answer is tried again, for ``seconds`` at most: as
+    long as the queue waits for a client it does not hear from."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.since: float | None = None
+
+    def answered(self) -> None:
+        self.since = None
+
+    def failed(self, error: Exception) -> None:
+        """:raises DevError: ``dev-api-unreachable`` once it is too long."""
+        now = time.monotonic()
+        if self.since is None:
+            self.since = now
+        if now - self.since >= self.seconds:
+            raise DevError(
+                "dev-api-unreachable",
+                f"the API server did not answer for {round(now - self.since)}s: "
+                f"{error}",
+                failed=True,
+            ) from None
 
 
 class DevCluster:
@@ -357,12 +388,19 @@ class DevCluster:
         one again every :data:`WAITING_REPEAT_SECONDS` (0.35.0: never a
         silent wait).
 
+        A read the API server does not answer is tried again at the next
+        turn (0.139.0).
+
         :raises DevError: ``dev-run-cancelled`` (the Job went away),
             ``dev-run-failed`` (the pod ended or cannot start),
             ``dev-run-unschedulable`` (0.35.0: the scheduler found no node
             for the pod for ``unschedulable_timeout`` seconds; its reason),
-            ``dev-queue-timeout``.
+            ``dev-queue-timeout``, ``dev-api-unreachable`` (0.139.0).
         """
+        from piceli.dev.scheduler import ABANDONED_SECONDS
+        from piceli.gitops.state import ClusterUnreachable
+
+        away = _Away(ABANDONED_SECONDS)
         began = time.monotonic()
         deadline = began + timeout
         last = None
@@ -371,26 +409,37 @@ class DevCluster:
         position_at, position = 0.0, ""
         beat_at = began
         while True:
-            job = self.job(run)
+            try:
+                job = self.job(run)
+                pod = self.pod(run) if job is not None else None
+                away.answered()
+            except ClusterUnreachable as error:
+                away.failed(error)
+                now = time.monotonic()
+                if last != API_AWAY:
+                    on_wait(API_AWAY)
+                    last, said_at = API_AWAY, now
+                if now >= deadline:
+                    raise DevError(
+                        "dev-queue-timeout",
+                        f"run {run} did not start in time",
+                        failed=True,
+                    ) from None
+                time.sleep(self.poll_seconds)
+                continue
             if job is None:
                 raise DevError(
                     "dev-run-cancelled", f"run {run} was cancelled", failed=True
                 )
-            pod = self.pod(run)
             phase = ((pod or {}).get("status") or {}).get("phase")
             why = _waiting(pod)
             if pod is None and (job.get("spec") or {}).get("suspend"):
                 if time.monotonic() - position_at >= 5:
                     position_at = time.monotonic()
-                    queued = (self.status() or {}).get("queued") or ()
-                    found = next((q for q in queued if q.get("run") == run), None)
-                    position = (
-                        f"queued #{found['position']} of {len(queued)}"
-                        if found
-                        else "queued"
-                    )
-                    if found and found.get("waiting_for"):  # 0.54.0
-                        position += f": {found['waiting_for']}"
+                    # 0.139.0: only the place in the queue is read here; when
+                    # that fails, the last one known stays.
+                    with contextlib.suppress(Exception):
+                        position = self._position(run)
                 why = position or "queued"
                 if time.monotonic() - beat_at >= HEARTBEAT_SECONDS:
                     beat_at = time.monotonic()
@@ -441,6 +490,32 @@ class DevCluster:
                 raise DevError(
                     "dev-queue-timeout", f"run {run} did not start in time", failed=True
                 )
+            time.sleep(self.poll_seconds)
+
+    def _position(self, run: str) -> str:
+        """The run's place in the queue, as the scheduler published it."""
+        queued = (self.status() or {}).get("queued") or ()
+        found = next((q for q in queued if q.get("run") == run), None)
+        if not found:
+            return "queued"
+        place = f"queued #{found['position']} of {len(queued)}"
+        why = found.get("waiting_for")  # 0.54.0
+        return f"{place}: {why}" if why else place
+
+    def _patiently(self, read: Callable[[], _T]) -> _T:
+        """0.139.0: ``read()``, again while the API server does not answer.
+
+        :raises DevError: ``dev-api-unreachable`` when that lasts longer than
+            the queue waits for a running run's client."""
+        from piceli.dev.scheduler import CLIENT_GONE_SECONDS
+        from piceli.gitops.state import ClusterUnreachable
+
+        away = _Away(CLIENT_GONE_SECONDS)
+        while True:
+            try:
+                return read()
+            except ClusterUnreachable as error:
+                away.failed(error)
             time.sleep(self.poll_seconds)
 
     def _exec(self, pod: str, command: list[str], **kwargs: Any) -> int:
@@ -520,9 +595,15 @@ class DevCluster:
         A dropped stream (0.20: ``Response ended prematurely`` from a proxy or
         a flaky link) is reopened from the start and the lines already seen
         are skipped, while the pod still runs; the run is never orphaned.
+
+        0.139.0: so is one that sent nothing for :data:`QUIET_SECONDS` (a
+        quiet command, or a connection that died without a word), and one
+        that dropped as the pod ended: its last lines have the result.
         """
-        seen = 0
-        for attempt in range(FOLLOW_ATTEMPTS):
+        from urllib3.exceptions import ReadTimeoutError
+
+        seen = drops = ended = 0
+        while True:
             count = 0
             try:
                 for line in self._stream(pod):
@@ -532,20 +613,23 @@ class DevCluster:
                         on_line(line)
                 return
             except Exception as error:  # urllib3 ProtocolError, OSError, ...
-                if not self._running(pod) or attempt + 1 == FOLLOW_ATTEMPTS:
-                    if self._running(pod):
+                if not self._running(pod):
+                    ended += 1
+                    if getattr(error, "status", None) == 404 or ended > ENDED_READS:
+                        return
+                elif not isinstance(error, ReadTimeoutError):
+                    drops += 1
+                    if drops == FOLLOW_ATTEMPTS:
                         raise DevError(
                             "dev-run-failed",
                             f"the run's log stream kept dropping: "
                             f"{type(error).__name__}",
                         ) from None
-                    return
-                time.sleep(min(2.0 * (attempt + 1), 10.0))
+                time.sleep(min(2.0 * (drops + ended), 10.0))
 
     def _running(self, pod: str) -> bool:
-        found = self.api.call(
-            f"/api/v1/namespaces/{NAMESPACE}/pods/{quote(pod)}", "GET"
-        )
+        path = f"/api/v1/namespaces/{NAMESPACE}/pods/{quote(pod)}"
+        found = self._patiently(lambda: self.api.call(path, "GET"))
         phase = ((found or {}).get("status") or {}).get("phase")
         return phase in {"Running", "Pending"}
 
@@ -557,7 +641,7 @@ class DevCluster:
             header_params={"Accept": "*/*"},
             auth_settings=["BearerToken"],
             _preload_content=False,
-            _request_timeout=None,
+            _request_timeout=(CONNECT_SECONDS, QUIET_SECONDS),
         )
         raw = response[0] if isinstance(response, tuple) else response
         pending = b""
@@ -659,9 +743,9 @@ class DevCluster:
         for the status, :data:`ENDED_SECONDS` at most."""
         deadline = time.monotonic() + ENDED_SECONDS
         while True:
-            if self.job(run) is None:
+            if self._patiently(lambda: self.job(run)) is None:
                 return {"reason": "dev-run-cancelled"}
-            found = self.failure(run)
+            found = self._patiently(lambda: self.failure(run))
             if found is not None or time.monotonic() >= deadline:
                 return found or {"reason": "dev-run-failed"}
             time.sleep(self.poll_seconds)
@@ -725,6 +809,11 @@ def build_jobs(container: dict[str, Any]) -> str | None:
 
 #: Reopenings of a dropped log stream before the client gives up.
 FOLLOW_ATTEMPTS = 30
+#: 0.139.0: reads of an ended pod's log for the lines a dropped stream missed.
+ENDED_READS = 3
+#: 0.139.0: a log stream silent for this long is opened again.
+QUIET_SECONDS = 120.0
+CONNECT_SECONDS = 10.0
 #: Bytes per upload chunk, and the waits before each retry of a failed one.
 CHUNK_BYTES = 4 * 1024 * 1024
 RETRY_SECONDS = (1, 2, 4, 8, 16)

@@ -16191,6 +16191,7 @@
    "derived-base-unavailable",
    "derived-base-unrecorded",
    "derived-image-local-unsupported",
+   "dev-api-unreachable",
    "dev-artifacts-too-large",
    "dev-cache-clear-failed",
    "dev-cache-no-room",
@@ -19303,5 +19304,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.138.0"
+ "version": "0.139.0"
 }

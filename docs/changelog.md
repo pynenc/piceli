@@ -4,6 +4,18 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.139.0
+
+- **A slow API server no longer ends `piceli dev run`.** One read without an answer in time ended the client with a
+  traceback, while its run went on without it. The client now tries again, both while the run waits in the queue
+  and while it runs. It gives up with the new code `dev-api-unreachable` only after the time the queue waits for a
+  missing client: 5 minutes for a queued run, 150 seconds for a running one.
+- **A run's result is no longer lost when its log stream drops at the end.** The client reads the ended run's log
+  again. It also opens a log again that sent nothing for 2 minutes, in case the connection died without a word.
+- **A timeout has the same error everywhere.** Commands that read the cluster end with `gitops-cluster-failed` when
+  the API server's answer stops half way or never comes, not with a traceback.
+- Only the client that runs `piceli dev run` needs 0.139.0. There is nothing to configure.
+
 ## Version 0.138.0
 
 - **A development run killed by its memory limit says so.** `piceli dev run` and `piceli dev status` show

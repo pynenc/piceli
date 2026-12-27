@@ -569,6 +569,7 @@ def _record_health(chosen: Any, result: dict[str, Any]) -> None:
 def _finish_run(result: dict[str, Any], quiet: bool, as_json: bool) -> None:
     say(run_summary(result))
     if result.get("reason") in (
+        "dev-api-unreachable",
         "dev-artifacts-too-large",
         "dev-cache-no-room",
         "dev-run-out-of-memory",

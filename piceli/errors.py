@@ -7134,6 +7134,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "dev",
     ),
     _E(
+        "dev-api-unreachable",
+        "API server away for too long",
+        "0.139.0: `piceli dev run` could not read its run from the cluster's API server for as long as the queue waits for a missing client: 5 minutes while the run is queued, 150 seconds while it runs. Shorter gaps are waited out.",
+        "Check the network to the API server, then run again; `piceli dev status` shows what became of the run.",
+        True,
+        "dev",
+    ),
+    _E(
         "dev-run-unschedulable",
         "Run's pod cannot be scheduled",
         "The scheduler found no node for the run's pod for `--unschedulable-seconds` (default 60): the builder node is under disk or memory pressure, tainted, cordoned, or lacks the CPU or memory a run requests. The message carries the scheduler's reason.",

@@ -856,7 +856,15 @@ class Api:
         *,
         missing_ok: bool = True,
     ) -> Any:
+        """The JSON answer of one request; ``None`` for a 404 that may be.
+
+        :raises ClusterUnreachable: no whole answer came (0.139.0: also when
+            the body did not follow its headers in time), or the server was
+            too busy; a :class:`GitOpsError` like every refusal."""
         from kubernetes.client.exceptions import ApiException
+        from urllib3.exceptions import HTTPError
+
+        from piceli.gitops.state import NO_ANSWER, ClusterUnreachable
 
         try:
             response = self.client.call_api(
@@ -873,6 +881,8 @@ class Api:
                 _preload_content=False,
                 _request_timeout=self.request_seconds,
             )
+            raw = response[0] if isinstance(response, tuple) else response
+            data = raw.data  # not preloaded: the body is read here
         except ApiException as error:
             if error.status == 404 and missing_ok:
                 return None
@@ -882,7 +892,8 @@ class Api:
             # (an immutable field, a volume that cannot grow) says what it is.
             reason = api_reason(error)
             denied = _rbac_denied(error.status, reason)
-            raise GitOpsError(
+            kind = ClusterUnreachable if error.status in NO_ANSWER else GitOpsError
+            raise kind(
                 "gitops-cluster-failed",
                 f"the API refused {asked['verb']} {asked['resource']}{where} "
                 f"(HTTP {error.status})" + (f": {reason}" if reason else ""),
@@ -894,12 +905,13 @@ class Api:
                     }
                 },
             ) from None
-        except OSError:
-            raise GitOpsError(
-                "gitops-cluster-failed", "the API server is unreachable"
+        except (OSError, HTTPError) as error:
+            raise ClusterUnreachable(
+                "gitops-cluster-failed",
+                "the API server is unreachable or did not answer in time "
+                f"({type(error).__name__})",
             ) from None
-        raw = response[0] if isinstance(response, tuple) else response
-        return json.loads(raw.data or b"null")
+        return json.loads(data or b"null")
 
     def text(self, path: str, query: Sequence[tuple[str, str]] = ()) -> str | None:
         """A plain-text read (a pod log); ``None`` when it is missing or refused."""

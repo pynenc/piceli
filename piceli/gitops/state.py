@@ -1164,7 +1164,7 @@ class ConfigMapChannel:
                 raise _Conflict() from None
             # 0.118.0: no answer (0: TLS dropped) or a busy server is not a
             # refusal; a wait reads again.
-            kind = ClusterUnreachable if error.status in _NO_ANSWER else GitOpsError
+            kind = ClusterUnreachable if error.status in NO_ANSWER else GitOpsError
             raise kind(
                 "gitops-cluster-failed",
                 f"the API refused a ConfigMap {method} (HTTP {error.status})",
@@ -1284,7 +1284,7 @@ class _Conflict(Exception):
 
 
 #: HTTP statuses of an API server that did not answer the question.
-_NO_ANSWER = frozenset({0, 429, 500, 502, 503, 504})
+NO_ANSWER = frozenset({0, 429, 500, 502, 503, 504})
 
 
 class ClusterUnreachable(GitOpsError):
