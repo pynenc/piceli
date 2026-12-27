@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.138
+## What's new in 0.139
 
-- **A build that runs out of memory says so.** `piceli dev status` names the memory limit and how many
+- **A slow cluster no longer ends your build's client.** `piceli dev run` waits out a slow or absent API server
+  and still brings back the result
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).
+- **A build that runs out of memory says so** (0.138). `piceli dev status` names the memory limit and how many
   compilers to try next, and a cold build starts only as many as fit
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).
 - **Build hosts repair their own cache** (0.137). A cache volume that was removed no longer fails every build, and

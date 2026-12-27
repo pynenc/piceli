@@ -515,6 +515,13 @@ the run stops too, and its slot is free again:
   `dev-run-client-gone`. Jobs of clients older than 0.101.0 are left as
   before.
 
+**A slow API server does not end a run** (0.139.0). When the client cannot
+read its run from the cluster's API server, it says `the API server does not
+answer; trying again` and tries again. It gives up with
+`dev-api-unreachable` only after the time the queue waits for a missing
+client: 5 minutes while the run is queued, 150 seconds while it runs. A log
+that sends nothing for 2 minutes is opened again, and no line is shown twice.
+
 **Hold a build host** (0.103.0). `piceli dev hold` keeps a docker or native
 build host for one job, for example a benchmark that needs the whole
 machine:
@@ -1294,6 +1301,7 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-run-cancelled` | The Job was deleted (Ctrl-C) | Run again when wanted |
 | `dev-run-client-gone` | The run's client went away; the host or queue ended the run (0.101.0) | Run again from a client that stays until the run ends |
 | `dev-run-abandoned` | A queued run's client left (no mark for 5 minutes, or past its queue timeout) (0.54.0) | Run again when wanted |
+| `dev-api-unreachable` | The API server did not answer the client for 5 minutes (queued) or 150 seconds (running) (0.139.0) | Check the network to it, then run again; `piceli dev status` shows what became of the run |
 | `dev-queue-timeout` | No start within `--queue-timeout` | Wait or raise it |
 | `dev-run-unschedulable` | The run's pod found no node for `--unschedulable-seconds`; the message has the scheduler's reason | Under disk pressure, `piceli dev cache clear`; else free capacity on the node |
 | `dev-upload-failed` | The upload did not arrive intact; the message names the chunk and the cause (a dropped link after five retries, a bundle that does not apply, a commit the mirror lacks) | Run again; check `pods/exec` rights and the link |

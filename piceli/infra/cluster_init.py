@@ -426,6 +426,7 @@ def execute_init(
     """
     from piceli.gitops import GitOpsError
     from piceli.gitops.install import execute
+    from piceli.gitops.state import ClusterUnreachable
 
     done: list[dict[str, Any]] = []
     for change in plan.nodes:
@@ -448,6 +449,8 @@ def execute_init(
                 "application/merge-patch+json",
                 missing_ok=False,
             )
+        except ClusterUnreachable:
+            raise  # no answer says nothing about the node
         except GitOpsError:
             raise ClusterError(
                 "cluster-plan-changed",

@@ -250,6 +250,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`derived-base-unavailable`](#error-derived-base-unavailable) | host-build | yes |
 | [`derived-base-unrecorded`](#error-derived-base-unrecorded) | host-build | no |
 | [`derived-image-local-unsupported`](#error-derived-image-local-unsupported) | host-build | no |
+| [`dev-api-unreachable`](#error-dev-api-unreachable) | dev | yes |
 | [`dev-artifacts-too-large`](#error-dev-artifacts-too-large) | dev | yes |
 | [`dev-cache-clear-failed`](#error-dev-cache-clear-failed) | dev | yes |
 | [`dev-cache-no-room`](#error-dev-cache-no-room) | dev | yes |
@@ -5955,6 +5956,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Build host runs another Piceli version.** `piceli builder serve` (0.33.0) runs another Piceli version than the GitOps controller (`controller.version` in its status). A build step may use a command or format only one of them knows, so the host claims nothing; the controller builds in the cluster (its fallback) meanwhile, and `builder serve` exits 75.
 
 - **Fix:** Install the controller's Piceli version on the build host (`builder serve --version-file PATH` writes it into PATH for its service, for example `uv tool install --force "piceli==$(cat PATH)"` before it starts) and start `builder serve` again; `piceli builder status` shows each host's version.
+- **Retry-safe:** yes
+
+(error-dev-api-unreachable)=
+### `dev-api-unreachable`
+
+**API server away for too long.** 0.139.0: `piceli dev run` could not read its run from the cluster's API server for as long as the queue waits for a missing client: 5 minutes while the run is queued, 150 seconds while it runs. Shorter gaps are waited out.
+
+- **Fix:** Check the network to the API server, then run again; `piceli dev status` shows what became of the run.
 - **Retry-safe:** yes
 
 (error-dev-artifacts-too-large)=
