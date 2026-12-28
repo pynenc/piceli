@@ -4,6 +4,13 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.140.0
+
+- **Requests to the cluster end at their timeout with every allowed `kubernetes` package.** Versions of that Python
+  package below 36 ignored most of Piceli's timeouts without a word, so a command could wait for ever on an API
+  server that did not answer. Installations with `kubernetes` 36 were not affected
+  (`pip show kubernetes` shows the version). There is nothing to configure.
+
 ## Version 0.139.0
 
 - **A slow API server no longer ends `piceli dev run`.** One read without an answer in time ended the client with a

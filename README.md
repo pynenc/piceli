@@ -63,9 +63,11 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.139
+## What's new in 0.140
 
-- **A slow cluster no longer ends your build's client.** `piceli dev run` waits out a slow or absent API server
+- **No command waits for ever on a cluster that does not answer**, also with older versions of the `kubernetes`
+  Python package ([how](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
+- **A slow cluster no longer ends your build's client** (0.139). `piceli dev run` waits out a slow or absent API server
   and still brings back the result
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).
 - **A build that runs out of memory says so** (0.138). `piceli dev status` names the memory limit and how many
