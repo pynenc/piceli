@@ -144,6 +144,11 @@ names because a newer push arrived inside one poll ends `superseded` with
 `cause: not-named` after two completed polls; and right after `piceli gitops
 approve`, the wait goes on (`approval_pending`) until the controller serves
 the request, instead of returning `approval-required` with the same hash.
+Since 0.141.0 this holds at every moment, also with a composition controller:
+an accepted approval is in the status before its request goes away. So
+`approval-required` means that no approval of that plan is on its way. If the
+controller refused one, the output says why (`approval_refused`: `plan_hash`,
+`reason`, `message`, `at`).
 
 (gitops-enable-wait)=
 ### Wait for every environment after an install: `--wait` (0.28.0)
@@ -2370,7 +2375,8 @@ characters) and `kept_job` (that Job, kept with its pod log until the next
 build of the same branch), or `denied` (the `verb`, `resource`, `namespace`
 and HTTP `status` of the request the Kubernetes API refused, as Piceli asked
 for it; never the server's answer). Dropped requests are listed in
-`rejected_requests` with their code.
+`rejected_requests` with their code; a refused approval also names its `env`
+and `plan_hash` (0.141.0).
 
 With several clusters (0.15, {doc}`multicluster`) each environment placed on
 several has `clusters.<cluster>` (`state`, with `unreachable` while its API

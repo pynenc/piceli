@@ -88,6 +88,17 @@ REQUEST_KINDS = (
     # host's report for a release run
     "release-start", "release-resume", "nix-awaited",
 )  # fmt: skip
+#: Requests build hosts send, some every few seconds: no wait of a person
+#: reads the status for them, so they do not publish it on their own.
+HOST_KINDS = frozenset(
+    {
+        "build-claim", "built", "build-failed", "build-platform", "build-progress",
+        "build-standby", "build-host-version", "build-host-lease", "nix-published",
+        "nix-rehearsed", "nix-awaited", "candidate-step-done",
+    }
+)  # fmt: skip
+#: State key: requests served, but not removed from the channel yet (0.141.0).
+SERVED_KEY = "served_requests"
 #: Env states a status may carry.
 ENV_STATES = (
     "pending",
@@ -222,6 +233,56 @@ def remember_rejected(state: dict[str, Any], entry: Mapping[str, Any]) -> None:
     rejected = list(state.get("rejected") or [])
     rejected.append(dict(entry))
     state["rejected"] = rejected[-_KEEP_REJECTED:]
+
+
+def refusal(
+    key: str, body: Mapping[str, Any], error: GitOpsError, at: str | None
+) -> dict[str, Any]:
+    """The ``rejected_requests`` entry of a refused request. An approval's
+    names its ``env`` and ``plan_hash`` (0.141.0), so ``gitops wait`` can say
+    that it was refused and why."""
+    approval = (
+        {name: str(body.get(name))[:120] for name in ("env", "plan_hash")}
+        if body.get("kind") == "approve"
+        else {}
+    )
+    return {
+        "request": key,
+        "kind": str(body.get("kind")),
+        "reason": error.code,
+        "message": str(error),
+        "at": at,
+        **approval,
+    }
+
+
+def retire_requests(
+    state: dict[str, Any],
+    state_dir: Path,
+    channel: Channel,
+    served: Mapping[str, Mapping[str, Any]],
+    publish: Callable[[], bool],
+) -> None:
+    """Remove the ``served`` requests from ``channel``, in the one safe order
+    (0.141.0): state on the volume, then the status, then the removal.
+
+    So a reader always finds an approval queued or in the status, and a crash
+    loses none. When the status could not be published, or the removal fails,
+    the requests stay queued and :data:`SERVED_KEY` remembers that they are
+    served: the next poll does not serve them again, it only retires them.
+
+    :param publish: Publishes the status; ``False`` when it could not.
+    :raises GitOpsError: The removal failed."""
+    if not served:
+        state.pop(SERVED_KEY, None)  # gone from the channel: nothing to remember
+        return
+    state[SERVED_KEY] = sorted(served)
+    save_state(state_dir, state)
+    if {str(body.get("kind")) for body in served.values()} - HOST_KINDS:
+        if not publish():
+            return
+    channel.remove_requests(sorted(served))
+    state.pop(SERVED_KEY, None)
 
 
 # ---------------------------------------------------------------- requests

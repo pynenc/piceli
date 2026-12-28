@@ -4,6 +4,20 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.141.0
+
+- **`piceli gitops wait` no longer asks for an approval you already gave.** With a composition controller
+  (`piceli gitops enable infra.py`), a wait started right after `piceli gitops approve` could end with
+  `approval-required` for that same plan, while the deploy went on and succeeded minutes later. The controller now
+  publishes the accepted approval before it takes the request away, so the wait goes on to the end of the deploy.
+  Waits for a NixOS host's publish had the same gap.
+- **An accepted request is served once, also when the API server fails in that moment.** Before, an approval whose
+  request could not be removed was served again at the next poll and listed as refused.
+- **A refused approval says why.** When the controller refused an approval, `piceli gitops wait` names its plan, the
+  time and the reason. In the JSON it is `approval_refused`.
+- To have it, update the controller to 0.141.0. The reason of a refusal also needs the command at 0.141.0. There is
+  nothing to configure.
+
 ## Version 0.140.0
 
 - **Requests to the cluster end at their timeout with every allowed `kubernetes` package.** Versions of that Python

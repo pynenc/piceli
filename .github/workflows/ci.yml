@@ -237,6 +237,9 @@ jobs:
             echo "PICELI_FLUX_INSTALL=$RUNNER_TEMP/rel/install.yaml"
             echo "PICELI_GATEWAY_API_CRDS=$RUNNER_TEMP/rel/standard-install.yaml"
           } >> "$GITHUB_ENV"
+      - name: Pull Docker Hub images through a public cache first
+        # Before the cluster: it restarts the Docker engine.
+        run: sh scripts/hub_mirror.sh engine
       - name: Create kind cluster
         env:
           NODE_IMAGE: ${{ matrix.node.image }}
@@ -247,6 +250,8 @@ jobs:
           echo "$(cat /tmp/kubectl.sha256)  /tmp/kubectl" | sha256sum -c -
           sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
           kind create cluster --name piceli-ci --image "$NODE_IMAGE" --wait 120s
+          # The node pulls with its own containerd, not the runner's engine.
+          sh scripts/hub_mirror.sh node piceli-ci-control-plane
       - name: Name the cluster explicitly for the tests
         # The tests never use the current context: they read these variables.
         run: |
@@ -259,8 +264,8 @@ jobs:
       - run: uv sync --all-extras --python 3.12
       - name: Pull the images the registry tests push from the local engine
         run: |
-          docker pull busybox:1.36
-          docker pull "$(uv run python -c 'from piceli.k8s.templates.deployable.node_local_registry import DEFAULT_REGISTRY_IMAGE as i; print(i)')"
+          sh scripts/hub_mirror.sh pull busybox:1.36
+          sh scripts/hub_mirror.sh pull "$(uv run python -c 'from piceli.k8s.templates.deployable.node_local_registry import DEFAULT_REGISTRY_IMAGE as i; print(i)')"
       - name: Install sops (the reference app's SOPS source)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -354,6 +359,8 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: docker buildx version
+      - name: Pull Docker Hub images through a public cache first
+        run: sh scripts/hub_mirror.sh engine
       - run: uv sync --python 3.12
       - run: uv run python -m piceli artifacts build-spec preview --spec examples/builds/rust-hello/build.toml
       - run: uv run pytest -q tests/unit/test_build_spec.py -k rust_hello --timeout=1800

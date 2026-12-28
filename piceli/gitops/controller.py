@@ -51,11 +51,14 @@ from piceli.gitops.heartbeat import HEARTBEAT_SECONDS
 from piceli.gitops.ports import APPROVE_POLICY, EnvOutcome, Ports
 from piceli.gitops.repo import RemoteRefs
 from piceli.gitops.state import (
+    SERVED_KEY,
     STATUS_SCHEMA,
     Channel,
     load_state,
+    refusal,
     remember_rejected,
     remove_env_dir,
+    retire_requests,
     save_state,
     sweep_env_dirs,
     write_json,
@@ -504,6 +507,7 @@ class Controller:
         self.swept = False  # stale state is swept once, at the first poll
         # 0.16.0: the heartbeat (beat) and the step's publish never interleave.
         self.publish_lock = threading.RLock()
+        self.status_current = False  # whether the last publish arrived
         self.heartbeat_at: str | None = None
         self.recovered = False  # interrupted steps and runs marked once, at start
 
@@ -588,10 +592,11 @@ class Controller:
         except GitOpsError as error:
             self.state["last_error"] = error.code
             return
-        handled: list[str] = []
+        served = set(self.state.get(SERVED_KEY) or ())
         for key, body in sorted(pending.items()):
+            if key in served:
+                continue  # 0.141.0: served by an earlier poll, only not removed
             kind = body.get("kind")
-            handled.append(key)
             if kind == "approve":
                 self._approve(key, body)
             elif kind == "promote":
@@ -604,26 +609,17 @@ class Controller:
                     body,
                     GitOpsError("gitops-request-invalid", "unknown request kind"),
                 )
-        if handled:
-            # 0.118.0: publish what the requests changed first, so a wait never
-            # finds an approval neither queued nor in the status.
-            self._publish()
-            try:
-                self.channel.remove_requests(handled)
-            except GitOpsError as error:
-                self.state["last_error"] = error.code
+        # 0.118.0: publish what the requests changed first, so a wait never
+        # finds an approval neither queued nor in the status.
+        try:
+            retire_requests(
+                self.state, self.state_dir, self.channel, pending, self._published
+            )
+        except GitOpsError as error:
+            self.state["last_error"] = error.code
 
     def _reject(self, key: str, body: Mapping[str, Any], error: GitOpsError) -> None:
-        remember_rejected(
-            self.state,
-            {
-                "request": key,
-                "kind": str(body.get("kind")),
-                "reason": error.code,
-                "message": str(error),
-                "at": _iso(self.clock()),
-            },
-        )
+        remember_rejected(self.state, refusal(key, body, error, _iso(self.clock())))
         self.log(f"request {key}: {error} ({error.code})")
 
     def _approve(self, key: str, body: Mapping[str, Any]) -> None:
@@ -1227,9 +1223,16 @@ class Controller:
             status = self.status()
             try:
                 self.channel.publish(status)
+                self.status_current = True
             except GitOpsError as error:
+                self.status_current = False
                 self.log(f"status not published ({error.code})")
         return status
+
+    def _published(self) -> bool:
+        """Publish the status; ``False`` when the API server did not take it."""
+        self._publish()
+        return self.status_current
 
     def beat(self) -> None:
         """Publish ``controller.heartbeat_at`` only (the heartbeat thread)."""
