@@ -1633,9 +1633,9 @@ def wait(
         WAIT_SCHEMA,
         Stall,
         Unnamed,
-        approval_pending,
+        approval_refused,
         approve_command,
-        outcome,
+        look,
         retry_cause,
         still_building,
     )
@@ -1653,28 +1653,9 @@ def wait(
     with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
         while True:
             try:
-                document = channel.read_status()
-                state, body = outcome(
-                    document, env, commit, seen=seen, complete=complete
+                document, state, body = look(
+                    channel, env, commit, seen=seen, complete=complete
                 )
-                if state == "approval-required":
-                    # 0.102.0: an approval already sent, not served yet, is
-                    # waited for.
-                    try:
-                        queued = channel.requests()
-                    except ClusterUnreachable:
-                        raise
-                    except Exception:  # no right to list requests
-                        queued = {}
-                    if approval_pending(queued, env, body.get("plan_hash")):
-                        state, body["approval_pending"] = None, True
-                    else:
-                        # 0.118.0: served since the status was read? The
-                        # controller publishes before it removes the request.
-                        document = channel.read_status()
-                        state, body = outcome(
-                            document, env, commit, seen=seen, complete=complete
-                        )
             except unreadable as error:
                 # 0.48.0: a slow or dropped read of the API is retried until
                 # --timeout, never the end of the wait. 0.102.0: also until
@@ -1787,6 +1768,14 @@ def wait(
             env, result.get("plan_hash"), kubeconfig=kubeconfig, context=context,
             namespace=namespace, state_dir=state_dir, transport=transport,
         )  # fmt: skip
+        refused = approval_refused(document, env)
+        if refused is not None:
+            # 0.141.0: why the same plan still waits after an approval.
+            result["approval_refused"] = refused
+            say(
+                f"the approval of {refused['plan_hash']} was refused at "
+                f"{refused['at']}: {refused['message']} ({refused['reason']})"
+            )
         say("approve with:")
         say(f"  {result['approve_command']}")
     if as_json:

@@ -365,6 +365,53 @@ def approval_pending(requests: Mapping[str, Any], env: str, plan_hash: Any) -> b
     )
 
 
+def look(
+    channel: Any, env: str, commit: str, *, seen: bool, complete: bool = False
+) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
+    """One look of ``gitops wait`` at the controller: the status document and
+    the :func:`outcome` in it. ``approval-required`` counts only when no
+    approval of that plan is on its way: one still queued is waited for
+    (0.102.0), and one served since the status was read shows in a second
+    read, since the controller publishes before it removes a request."""
+    from piceli.gitops.state import ClusterUnreachable
+
+    document = channel.read_status()
+    state, body = outcome(document, env, commit, seen=seen, complete=complete)
+    if state != "approval-required":
+        return document, state, body
+    try:
+        queued = channel.requests()
+    except ClusterUnreachable:
+        raise
+    except Exception:  # no right to list requests
+        queued = {}
+    if approval_pending(queued, env, body.get("plan_hash")):
+        return document, None, {**body, "approval_pending": True}
+    document = channel.read_status()
+    state, body = outcome(document, env, commit, seen=seen, complete=complete)
+    return document, state, body
+
+
+def approval_refused(
+    document: Mapping[str, Any] | None, env: str
+) -> dict[str, Any] | None:
+    """The newest approval of ``env`` the controller refused since its plan
+    began to wait: ``{plan_hash, reason, message, at}`` (0.141.0), else
+    ``None``. A refusal older than the wait belongs to an earlier plan."""
+    doc = _dict(document)
+    record = _dict(_dict(doc.get("envs")).get(env))
+    since = _epoch(record.get("approval_required_since") or record.get("updated_at"))
+    for item in reversed(list(doc.get("rejected_requests") or ())):
+        entry = _dict(item)
+        if entry.get("kind") != "approve" or entry.get("env") != env:
+            continue
+        at = _epoch(entry.get("at"))
+        if since is not None and at is not None and at < since:
+            return None
+        return {key: entry.get(key) for key in ("plan_hash", "reason", "message", "at")}
+    return None
+
+
 def approve_command(
     name: str,
     plan_hash: Any,

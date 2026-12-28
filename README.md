@@ -63,10 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.140
+## What's new in 0.141
 
-- **No command waits for ever on a cluster that does not answer**, also with older versions of the `kubernetes`
-  Python package ([how](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
+- **A wait believes the approval you just gave.** `piceli gitops wait` goes on until the deploy ends, and says why
+  when an approval was refused ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **No command waits for ever on a cluster that does not answer** (0.140), also with older versions of the
+  `kubernetes` Python package ([how](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).
 - **A slow cluster no longer ends your build's client** (0.139). `piceli dev run` waits out a slow or absent API server
   and still brings back the result
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).

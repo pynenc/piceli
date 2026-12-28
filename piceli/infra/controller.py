@@ -117,12 +117,15 @@ from piceli.gitops.heartbeat import HEARTBEAT_SECONDS
 from piceli.gitops.ports import EnvOutcome
 from piceli.gitops.repo import RemoteRefs
 from piceli.gitops.state import (
+    SERVED_KEY,
     STATUS_SCHEMA,
     Channel,
     load_state,
     read_json,
+    refusal,
     remember_rejected,
     remove_env_dir,
+    retire_requests,
     save_state,
     sweep_env_dirs,
     write_json,
@@ -1136,6 +1139,7 @@ class CompositionController:
         self._reach_memory: dict[str, bool] = {}
         # 0.16.0: the heartbeat (beat) and the step's publish never interleave.
         self.publish_lock = threading.RLock()
+        self.status_current = False  # whether the last publish arrived
         self.heartbeat_at: str | None = None
         self._builds: dict[str, dict[str, Any]] = {}
         #: 0.114.0: the builds this step applied early (still wanted after it).
@@ -2290,13 +2294,14 @@ class CompositionController:
         except GitOpsError as error:
             self.state["last_error"] = error.code
             return
-        handled: list[str] = []
+        served = set(self.state.get(SERVED_KEY) or ())
         # A stop and a start waiting together: the later one wins.
         ordered = sorted(
             pending.items(), key=lambda item: (str(item[1].get("at") or ""), item[0])
         )
         for key, body in ordered:
-            handled.append(key)
+            if key in served:
+                continue  # 0.141.0: served by an earlier poll, only not removed
             kind = body.get("kind")
             try:
                 if kind == "approve":
@@ -2431,27 +2436,18 @@ class CompositionController:
             except GitOpsError as error:
                 self._host_seen(str(kind), body, ok=False)
                 remember_rejected(
-                    self.state,
-                    {
-                        "request": key,
-                        "kind": str(kind),
-                        "reason": error.code,
-                        "message": str(error),
-                        "at": _iso(self.clock()),
-                    },
+                    self.state, refusal(key, body, error, _iso(self.clock()))
                 )
                 self.log(f"request {key}: {error} ({error.code})")
-        if handled:
-            # 0.133.0: what they changed is on the volume before they go, so a
-            # crash here loses no approval and no answer of a build host.
-            save_state(self.state_dir, self.state)
-            kinds = {str(body.get("kind")) for body in pending.values()}
-            if kinds & {"release-start", "release-resume"}:
-                self._publish()  # a wait finds it queued or in the status
-            try:
-                self.channel.remove_requests(handled)
-            except GitOpsError as error:
-                self.state["last_error"] = error.code
+        # 0.133.0: what they changed is on the volume before they go, so a
+        # crash here loses no approval and no answer of a build host. 0.141.0:
+        # and in the status, so a wait finds an approval queued or served.
+        try:
+            retire_requests(
+                self.state, self.state_dir, self.channel, pending, self._published
+            )
+        except GitOpsError as error:
+            self.state["last_error"] = error.code
 
     def _preview(self, key: str, body: Mapping[str, Any]) -> None:
         """``piceli env up|down BRANCH`` (0.28.0): deploy the branch's head
@@ -6115,10 +6111,17 @@ class CompositionController:
             status = self.status()
             try:
                 self.channel.publish(status)
+                self.status_current = True
             except GitOpsError as error:
+                self.status_current = False
                 self.log(f"status not published ({error.code})")
         self._publish_history()
         return status
+
+    def _published(self) -> bool:
+        """Publish the status; ``False`` when the API server did not take it."""
+        self._publish()
+        return self.status_current
 
     def beat(self) -> None:
         """Publish ``controller.heartbeat_at`` only (the heartbeat thread)."""
