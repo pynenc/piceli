@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -12,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from kubernetes.client import ApiClient, Configuration
 
 import piceli.dev.cluster as cluster
 import piceli.dev.scheduler as scheduler
@@ -23,6 +23,7 @@ from piceli.dev.pack import SourceRequest
 from piceli.gitops import GitOpsError
 from piceli.gitops.install import Api
 from piceli.gitops.state import ClusterUnreachable
+from piceli.k8s.ops.provider_factory import api_client_from_kubeconfig
 from tests.unit.dev.local_port import LocalPort
 from tests.unit.dev.test_client import DEV
 from tests.unit.dev.test_pack import repo
@@ -30,8 +31,20 @@ from tests.unit.dev.test_pack import repo
 Answer = tuple[int, Any]
 
 
+def _kubeconfig(server: str) -> dict[str, Any]:
+    return {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [{"name": "test", "cluster": {"server": server}}],
+        "users": [{"name": "test", "user": {}}],
+        "contexts": [{"name": "test", "context": {"cluster": "test", "user": "test"}}],
+    }
+
+
 @contextmanager
-def _serving(answer: Callable[[str], Answer | None]) -> Iterator[Api]:
+def _serving(
+    answer: Callable[[str], Answer | None], seconds: float = 0.3
+) -> Iterator[Api]:
     """An :class:`Api` of a server on this machine. ``answer(path)`` is a
     status and a body (text or JSON); ``None``: headers, then no body."""
     over = threading.Event()
@@ -60,12 +73,14 @@ def _serving(answer: Callable[[str], Answer | None]) -> Iterator[Api]:
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
-    settings = Configuration()
-    settings.host = f"http://127.0.0.1:{server.server_port}"
-    settings.proxy = None
-    client = ApiClient(settings)
+    with tempfile.TemporaryDirectory() as folder:
+        config = Path(folder) / "config"
+        config.write_text(
+            json.dumps(_kubeconfig(f"http://127.0.0.1:{server.server_port}"))
+        )
+        client = api_client_from_kubeconfig(config, "test", transport="loopback-http")
     try:
-        yield Api(client, request_seconds=0.3)
+        yield Api(client, request_seconds=seconds)
     finally:
         over.set()
         server.shutdown()
@@ -74,8 +89,11 @@ def _serving(answer: Callable[[str], Answer | None]) -> Iterator[Api]:
         thread.join(5)
 
 
-def test_a_body_that_never_comes_is_the_typed_error() -> None:
-    with _serving(lambda _path: None) as api:
+@pytest.mark.parametrize("seconds", [0.3, 1.0])
+def test_a_body_that_never_comes_is_the_typed_error(seconds: float) -> None:
+    """0.140.0: with every version of ``kubernetes`` Piceli allows; before 36 it
+    dropped a ``float`` timeout and waited for ever."""
+    with _serving(lambda _path: None, seconds) as api:
         with pytest.raises(ClusterUnreachable) as raised:
             api.call("/api/v1/nodes/web-1", "GET")
     assert raised.value.code == "gitops-cluster-failed"

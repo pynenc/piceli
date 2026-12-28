@@ -485,12 +485,32 @@ def _static_client(path: Path, entries: _Entries) -> Any:
             )
         except TlsMaterialError as error:
             raise ProviderFactoryError(str(error)) from None
-    client = ApiClient(configuration)
+    client = _with_timeouts(ApiClient(configuration))
     client.rest_client.pool_manager = _direct_pool(context, configuration)
     if token_file is not None:
         TokenFileCredentialSource(
             Path(token_file), configuration, client.rest_client.pool_manager
         ).attach()
+    return client
+
+
+def _with_timeouts(client: Any) -> Any:
+    """``client``, keeping the timeout of every request (0.140.0).
+
+    ``kubernetes`` before 36 drops a timeout given as a ``float`` without a
+    word, and the request then waits for ever. It keeps a whole number, or a
+    (connect, read) pair."""
+    send = client.rest_client.request
+
+    def request(*args: Any, _request_timeout: Any = None, **kwargs: Any) -> Any:
+        if isinstance(_request_timeout, float):
+            whole = _request_timeout.is_integer()
+            _request_timeout = (
+                int(_request_timeout) if whole else (_request_timeout,) * 2
+            )
+        return send(*args, _request_timeout=_request_timeout, **kwargs)
+
+    client.rest_client.request = request
     return client
 
 
@@ -526,7 +546,7 @@ def _exec_client(path: Path, entries: _Entries, policy: ExecPolicy) -> Any:
     cluster = entries.cluster
     ca_data, ca_file = _ca(cluster, base)
     configuration = _configuration(cluster)
-    client = ApiClient(configuration)
+    client = _with_timeouts(ApiClient(configuration))
     try:
         ExecCredentialSource.attach(
             client,
