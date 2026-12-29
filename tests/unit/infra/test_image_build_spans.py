@@ -19,6 +19,7 @@ from piceli.gitops.otel import _iso_ns
 from piceli.gitops.state import (
     build_claim_request,
     build_failed_request,
+    build_stopped_request,
     built_request,
     request,
 )
@@ -215,16 +216,30 @@ def test_a_failed_build_says_whose_fault_it_was(
         assert root.attributes["piceli.build.failed_step"] == "command-1"
 
 
-def test_a_cancelled_build_is_no_error(world: dict[str, Any]) -> None:
-    _claimed(world)
+def test_a_cancelled_build_is_no_error_and_says_how_long_it_went_on(
+    world: dict[str, Any],
+) -> None:
+    wanted = _claimed(world)
     world["clock"]["now"] = T0 + 50
     world["channel"].add_request(*request("build-cancel", name="main", by="dev"))
+    world["controller"].poll_once()
+    assert not _builds(world)  # the host still builds it
+    world["clock"]["now"] = T0 + 70
+    world["channel"].add_request(
+        *build_stopped_request(
+            wanted["id"], "builder-1", stage="build",
+            started_at=_iso(T0 + 21), stopped_at=_iso(T0 + 62),
+        )
+    )  # fmt: skip
     world["controller"].poll_once()
     (root,) = _builds(world)
     assert root.attributes["cicd.pipeline.result"] == "cancellation"
     assert root.status.status_code.name == "UNSET"
     assert "error.type" not in root.attributes
-    assert _seconds(root) == (0, 50)
+    assert _seconds(root) == (0, 62)
+    assert root.attributes["piceli.build.dropped"] == "cancelled"
+    assert root.attributes["piceli.build.stop.seconds"] == 12
+    assert root.attributes["piceli.build.stage"] == "build"
 
 
 class Jobs(JobFake):

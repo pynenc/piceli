@@ -90,7 +90,8 @@ def describe(
     digest, or ``None``), ``platforms``, ``environments``, ``commits``, the
     times ``requested_at``, ``claimed_at``, ``started_at``,
     ``steps_started_at`` and ``finished_at``, the ``steps`` of its receipt,
-    and for one that failed ``early``, ``cause`` and ``stage``.
+    for one that failed ``early``, ``cause`` and ``stage``, and for one
+    nobody wanted any more ``dropped_at`` and ``dropped_why``.
     ``at`` reads a time (nanoseconds, or ``None``).
     """
     finished = min(at(build.get("finished_at")) or now, now)
@@ -110,6 +111,7 @@ def describe(
     steps = [
         dict(item) for item in build.get("steps") or () if isinstance(item, Mapping)
     ]
+    dropped = at(build.get("dropped_at"))
     reused = [s for s in steps if _mapping(s.get("reuse")).get("outcome") == "reused"]
     images = _mapping(build.get("images"))
     commits = _mapping(build.get("commits"))
@@ -166,7 +168,12 @@ def describe(
             "piceli.build.steps": len(steps),
             "piceli.build.steps.reused": len(reused),
             "piceli.build.failed_step": failing.get("kind") if failing else None,
-            "piceli.build.stage": build.get("stage") if error else None,
+            "piceli.build.stage": build.get("stage") if result != "success" else None,
+            "piceli.build.dropped": build.get("dropped_why"),
+            "piceli.build.dropped_at": build.get("dropped_at"),
+            "piceli.build.stop.seconds": None
+            if dropped is None
+            else round(max(0, finished - dropped) / _SECOND, 3),
             "piceli.sources": sorted(commits),
             "piceli.source.revisions": [str(commits[n]) for n in sorted(commits)],
         },

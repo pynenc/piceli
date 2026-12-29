@@ -134,6 +134,7 @@ Importing this module is side-effect free.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -142,6 +143,7 @@ import shutil
 import stat
 import subprocess
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1015,6 +1017,8 @@ class BuilderServe:
     #: infrastructure).
     host_status: Callable[[Any], Mapping[str, Any]] | None = None
     rehearse_poll: float = REHEARSE_POLL_SECONDS
+    #: 0.142.0: how often a running build asks whether it is still wanted.
+    cancel_poll: float = builds.CANCEL_CHECK_SECONDS
     #: 0.133.0: the hosts the ``Release(...)`` s of this host's own
     #: composition publish, ``{release: NixHost}``
     #: (:func:`piceli.gitops.release_runs.report_hosts`); a ``nix-await`` of
@@ -1698,8 +1702,7 @@ class BuilderServe:
             with self._progress.alive():
                 images = self.build(entry, tail)
         except builds.Cancelled:
-            self.answered.add(build)
-            self.say(f"builder: {build} was cancelled; stopped")
+            self._stopped(build, began)
             return build
         except BuildFailed as error:
             from piceli.dev.pod import health_signal
@@ -1785,6 +1788,41 @@ class BuilderServe:
         return builds.Progress(
             self.channel, build, self.host, clock=self.clock, tail=lambda: tail
         )
+
+    def _watched(self) -> Any:
+        """0.142.0: around a build container: it is stopped soon after the
+        controller no longer wants its build, not at the next stage."""
+        stop = getattr(self.container, "stop", None)
+        if self._progress is None or stop is None:
+            return contextlib.nullcontext()
+        progress = self._progress
+
+        def stop_it(attempt: int) -> None:
+            if attempt == 0:
+                self.say(f"builder: {progress.build} is no longer wanted; stopping it")
+            stop(attempt)
+
+        return progress.watch(stop_it, self.cancel_poll)
+
+    def _stopped(self, build: str, began: float) -> None:
+        """The build is no longer wanted and stopped: tell the controller when
+        (0.142.0), for its trace; a report that fails changes nothing."""
+        from piceli.gitops.state import build_stopped_request
+
+        self.answered.add(build)
+        self.say(f"builder: {build} was cancelled; stopped")
+        try:
+            self.channel.add_request(
+                *build_stopped_request(
+                    build,
+                    self.host,
+                    started_at=_iso(began),
+                    stopped_at=_iso(self.clock()),
+                    stage=self._progress.current if self._progress else None,
+                )
+            )
+        except Exception:
+            pass
 
     def _stage(self, name: str) -> None:
         if self._progress is not None:
@@ -2390,12 +2428,15 @@ class BuilderServe:
             try:
                 if self.cache_ready is not None:
                     self.cache_ready(self.image, line)  # 0.137.0
-                code = self.container(
-                    job_argv(entry, self.platform_slots(entry)), sources, out, line
-                )
+                with self._watched():
+                    code = self.container(
+                        job_argv(entry, self.platform_slots(entry)), sources, out, line
+                    )
             finally:
                 if early is not None:
                     early.wait()  # its archives live in the scratch directory
+            if self._progress is not None and self._progress.dropped:
+                raise builds.Cancelled(str(entry["id"]))  # 0.142.0: we stopped it
             if code == ENGINE_FAILED and not receipt_line:
                 # 0.29.0: the engine could not start the build on this host.
                 raise BuildFailed(
@@ -2822,6 +2863,11 @@ def _host_ssh(host: Any, values: Sequence[Any]) -> tuple[Any, Any]:
     return target, known
 
 
+#: 0.142.0: how many times a container's processes are asked to end (a few
+#: seconds apart) before it is killed.
+STOP_ATTEMPTS = 6
+
+
 def docker_container(
     cli: Any,
     image: str,
@@ -2852,12 +2898,19 @@ def docker_container(
 
     0.121.0: each build first keeps the cache volume off a nearly full disk,
     and under ``cache_max_bytes`` (``BuildHost(build_cache_max=)``) when given
-    (:mod:`piceli.artifacts.cache_budget`)."""
+    (:mod:`piceli.artifacts.cache_budget`).
+
+    0.142.0: the callable has ``stop(attempt)``, which ends the running
+    build: ``SIGTERM`` to every process in the container, so its script still
+    cleans up and what cargo compiled stays in the cache; the container is
+    killed when it is still there after :data:`STOP_ATTEMPTS` of them."""
 
     from piceli.artifacts.cache_budget import container_env
     from piceli.dev.hosts import BUILD_LABEL, HOST_LABEL
     from piceli.dev.hosts import CACHE_VOLUME as DEV_CACHE_VOLUME
     from piceli.dev.outputs import OUTPUTS, OUTPUTS_ENV
+
+    current: dict[str, str] = {}
 
     def run(
         argv: list[str],
@@ -2871,8 +2924,10 @@ def docker_container(
             for item in ("-v", f"{path}:/work/src/{name}:ro")
         ]
         build = build_id() or "build"  # 0.103.0
+        name = f"piceli-build-{uuid.uuid4().hex[:16]}"  # 0.142.0: to stop it
+        current["name"] = name
         command = cli.argv(
-            "run", "--rm",
+            "run", "--rm", "--name", name,
             "--user", "65532:65532", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
             *mounts, "-v", f"{out}:/work/out",
@@ -2893,10 +2948,25 @@ def docker_container(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
         )
         assert process.stdout is not None
-        for raw in process.stdout:
-            line(raw.decode("utf-8", "replace").rstrip("\n"))
-        return process.wait()
+        try:
+            for raw in process.stdout:
+                line(raw.decode("utf-8", "replace").rstrip("\n"))
+            return process.wait()
+        finally:
+            current.pop("name", None)
 
+    def stop(attempt: int) -> None:
+        name = current.get("name")
+        if name is None:
+            return
+        if attempt < STOP_ATTEMPTS:
+            # Every process but the container's script (its first process),
+            # which then removes its copy of the sources and ends.
+            cli.run("exec", name, "sh", "-c", "kill -TERM -1", timeout=30)
+        else:
+            cli.run("kill", name, timeout=30)
+
+    run.stop = stop  # type: ignore[attr-defined]
     return run
 
 

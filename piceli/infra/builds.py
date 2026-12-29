@@ -29,6 +29,7 @@ import contextlib
 import re
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,6 +74,11 @@ PROGRESS_SECONDS = 15.0
 #: prints nothing, so its claim never looks dead (the controller drops a
 #: claim after 10 min without a report).
 KEEPALIVE_SECONDS = 120.0
+#: 0.142.0: how often a running image build asks whether it is still wanted.
+CANCEL_CHECK_SECONDS = 10.0
+#: 0.142.0: a build missing from the status for this long, without the
+#: controller saying it was dropped, is not wanted either.
+MISSING_SECONDS = 30.0
 _NAMED = {"hourly": "0 * * * *", "daily": "0 0 * * *", "weekly": "0 0 * * 1"}
 _FIELDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 6))
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -229,7 +235,8 @@ class Progress:
     and log tail (``build-progress``, at each stage and at most every
     :data:`PROGRESS_SECONDS` while it logs), and whether the build is still
     wanted (``piceli gitops cancel`` drops it): :meth:`stage` raises
-    :class:`Cancelled` then, so the host stops before its next stage.
+    :class:`Cancelled` then, so the host stops before its next stage;
+    0.142.0: :meth:`watch` stops a build container while it runs.
 
     :param channel: The controller's channel (``add_request``,
         ``read_status``).
@@ -251,6 +258,8 @@ class Progress:
         self.tail = tail
         self.current: str | None = None
         self._sent = 0.0
+        #: 0.142.0: set once :meth:`watch` found the build unwanted.
+        self.dropped = False
         self._lock = threading.Lock()
 
     def report(self, force: bool = False) -> None:
@@ -294,6 +303,67 @@ class Progress:
         finally:
             stop.set()
             thread.join(timeout=5)
+
+    @contextlib.contextmanager
+    def watch(
+        self,
+        stop: Callable[[int], None],
+        every: float = CANCEL_CHECK_SECONDS,
+    ) -> Any:
+        """0.142.0: while the block runs a build, ask every ``every`` seconds
+        whether it is still wanted. When it is not, ``stop(attempt)`` is
+        called (0, 1, … every few seconds) until the block ends; the block's
+        caller then finds :attr:`dropped`."""
+        done = threading.Event()
+
+        def look() -> None:
+            missing: float | None = None
+            while not done.wait(every):
+                said = self.dropped_by_controller()
+                if said is None:  # not said either way
+                    if self.wanted():
+                        missing = None
+                        continue
+                    missing = time.monotonic() if missing is None else missing
+                    if time.monotonic() - missing < MISSING_SECONDS:
+                        continue
+                self.dropped = True
+                attempt = 0
+                while not done.is_set():
+                    try:
+                        stop(attempt)
+                    except Exception:  # tried again
+                        pass
+                    attempt += 1
+                    done.wait(min(every, 5.0))
+                return
+
+        thread = threading.Thread(target=look, name="build-wanted", daemon=True)
+        thread.start()
+        try:
+            yield self
+        finally:
+            done.set()
+            thread.join(timeout=60)
+
+    def dropped_by_controller(self) -> str | None:
+        """0.142.0: why the controller dropped this build (``builds_dropped``
+        of its status): ``replaced`` or ``cancelled``; ``None``: it does not
+        say so, or only that no step waits for it now (a step that failed
+        for another reason asks again soon)."""
+        try:
+            status = self.channel.read_status() or {}
+        except Exception:
+            return None
+        for item in (status.get("controller") or {}).get("builds_dropped") or ():
+            if (
+                isinstance(item, Mapping)
+                and item.get("id") == self.build
+                and item.get("host") == self.host
+                and item.get("why") in ("replaced", "cancelled")
+            ):
+                return str(item.get("why"))
+        return None
 
     def wanted(self) -> bool:
         """Whether the controller still wants this build (``True`` when the

@@ -990,6 +990,12 @@ def _deployed_symbols(envs: Mapping[str, Any]) -> list[str]:
     return sorted(found)
 
 
+def _dropped_builds(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    from piceli.infra.remote_builds import public_dropped
+
+    return public_dropped(state)
+
+
 def _wanted_builds(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
     from piceli.infra.remote_builds import public
 
@@ -2105,6 +2111,22 @@ class CompositionController:
                         (self.state.get("delivered_builds") or {}).pop(name, None)
         self._wake_waiting()
 
+    def _build_stopped(self, body: Mapping[str, Any]) -> None:
+        """0.142.0: a host stopped a build that nobody wants any more: say how
+        long that took, and send its trace."""
+        from piceli.infra import remote_builds
+
+        entry = remote_builds.stopped(self.state, body)
+        if entry is None:
+            return  # wanted again meanwhile, or forgotten
+        dropped = entry["dropped"]
+        self.log(
+            f"build host {body.get('host')}: stopped build {entry.get('id')} "
+            f"({dropped['why']} at {dropped['at']}, stopped at "
+            f"{body.get('finished_at')})"
+        )
+        self._host_build_span(entry, body.get("host"), "cancelled", body)
+
     def _host_build_span(
         self,
         asked: Mapping[str, Any],
@@ -2146,6 +2168,8 @@ class CompositionController:
                 "early": bool(told.get("early")),
                 "cause": remote_builds.early_cause(told) if told.get("early") else None,
                 "stage": told.get("stage"),
+                "dropped_at": (asked.get("dropped") or {}).get("at"),
+                "dropped_why": (asked.get("dropped") or {}).get("why"),
             }
         )
 
@@ -2510,6 +2534,9 @@ class CompositionController:
                     self._build_failed_health(body)
                     self._wake_waiting()
                     self._completing()  # 0.114.0: an early apply's build failed
+                elif kind == "build-stopped":  # 0.142.0
+                    self._refuse_undeclared(body)
+                    self._build_stopped(body)
                 elif kind == "build-standby":  # 0.29.0: builder serve --take-next
                     from piceli.infra import remote_builds
 
@@ -2984,9 +3011,6 @@ class CompositionController:
                 "in the cluster",
             )
         for key in found:
-            held = wanted[key].get("claimed") or {}
-            if held and not wanted[key].get("failed"):  # 0.142.0: it was building
-                self._host_build_span(wanted[key], held.get("host"), "cancelled", {})
             remote_builds.cancel(self.state, key, body.get("by"), self.clock())
         for key in jobs:
             cluster_builds.cancel(
@@ -5048,6 +5072,7 @@ class CompositionController:
                     str(record.get("branch")),
                     # 0.114.0: an early apply's build goes on (other platforms).
                     keep=[item.build for item in self._early],
+                    now=self.clock(),
                 )
                 # 0.42.0: nor a build Job.
                 cluster_builds.settle(
@@ -5929,6 +5954,7 @@ class CompositionController:
                 # Added in 0.21.0: what this controller waits for build hosts
                 # to build (piceli builder serve reads it).
                 "builds_wanted": _wanted_builds(self.state, self.clock()),
+                "builds_dropped": _dropped_builds(self.state),  # 0.142.0
                 # Added in 0.101.0: the symbol build ids of the images the
                 # environments run; builder serve keeps those symbol files.
                 "symbols_deployed": _deployed_symbols(self._envs()),

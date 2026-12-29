@@ -1995,7 +1995,8 @@ def cancel(
     transport: TransportOption = "https",
 ) -> None:
     """Cancel NAME's queued or running build: unclaimed it is dropped,
-    claimed the build host stops at its next stage."""
+    claimed the build host stops: an image build within a minute, a publish
+    at its next stage."""
     from piceli.gitops.state import build_cancel_request
 
     with _guard():

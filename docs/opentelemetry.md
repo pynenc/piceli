@@ -219,6 +219,7 @@ host, or the node of the Job; also as `cicd.worker.name`), `cicd.pipeline.name`
 | `piceli.build.queue.wait` | Seconds in the queue. |
 | `piceli.build.steps`, `piceli.build.steps.reused` | How many steps it had, and how many a stored output replaced. |
 | `piceli.build.failed_step`, `piceli.build.stage` | Where it failed. |
+| `piceli.build.dropped`, `piceli.build.dropped_at`, `piceli.build.stop.seconds` | A build nobody wanted any more: why (`replaced` by a newer commit, `cancelled`, `settled`: its environment waits for nothing, `unasked`), since when, and how long it still held the host. |
 | `piceli.sources`, `piceli.source.revisions` | The commits it was built from. |
 
 | Attribute of a step | Value |
@@ -243,6 +244,9 @@ GROUP BY 1, 2
 
 Steps of different platforms can run at the same time, so their sum can be
 longer than the build.
+
+A build that was dropped has no step spans: its container was stopped before
+it could list them.
 
 Not sent: a build whose host disappeared and never answered, an in-cluster
 Job that a newer commit replaced, and images a merge train had already built.

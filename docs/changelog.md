@@ -6,7 +6,13 @@ For detailed information on each version, please visit the [Piceli GitHub Releas
 
 ## Version 0.142.0
 
-More of what builds do is sent as OpenTelemetry. Names and examples: {doc}`opentelemetry`.
+- **A replaced image build stops within a minute.** When a newer commit replaced a build, or you cancelled it, the
+  build host went on until its compile ended and then threw the result away. On a busy day that kept the only builder
+  for an hour or more. The host now asks every 10 seconds whether the build is still wanted, and ends it when it is not.
+  What cargo had already compiled stays in the cache for the next build. The controller's log and the build's trace say
+  when the build was replaced and when it stopped.
+
+The rest is about seeing what builds do, with OpenTelemetry. Names and examples: {doc}`opentelemetry`.
 
 - **Each image build is a trace of its own.** It says which build host or node built it, how long it waited, and how
   long each step took on each platform. One build often makes several images; their `build <image>` spans now link to
@@ -23,7 +29,7 @@ More of what builds do is sent as OpenTelemetry. Names and examples: {doc}`opent
 - **`piceli dev hold` is sent as a span**: who held the host, why, how long it took to drain, and who waited for how
   long.
 - **`piceli dev run` joins its caller's trace** when `TRACEPARENT` is in its environment.
-- For the build traces, update the controller and the build hosts to 0.142.0. With an older builder image, a build's
+- Update the controller and the build hosts to 0.142.0 for the stop and for the build traces. With an older builder image, a build's
   steps are placed a little early, by the time it took to fetch the sources.
 
 ## Version 0.141.0

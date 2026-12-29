@@ -65,6 +65,8 @@ objects).
 
 ## What's new in 0.142
 
+- **A replaced build frees the builder.** When a newer commit arrives, the build host stops the old build within a
+  minute, not when its compile ends ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **See where your builds spend their time.** Each image build and development run is a trace: which host, how long
   it waited, each step per platform, and whether your change or the machine failed
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
