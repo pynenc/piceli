@@ -434,13 +434,37 @@ def test_a_step_waits_for_the_run_that_makes_its_output(
     assert site.read_text() == "from the dev run\n"
     reuse = _shared(receipt)["reuse"]
     assert reuse["outcome"] == "reused" and reuse["waited_for"] == "run-7"
-    assert reuse["waited_seconds"] >= 0
+    assert reuse["waited_seconds"] >= 0 and reuse["waited_outcome"] == "taken"
     (start,) = [line for line in said if "waiting for run" in line]
     assert "waiting for run run-7, which is making site" in start
     assert any(
         "reused site" in line and "after waiting" in line and "run-7" in line
         for line in said
     )
+
+
+def test_a_wait_whose_output_cannot_be_copied_says_so(
+    project: Path, tmp_path: Path, dev_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored = tmp_path / "published"
+    stored.mkdir()
+    (stored / "app.wasm").write_text("from the dev run\n")
+    claim = outputs.announce(dev_cache, "site", _key(), "run-7")
+
+    def full(*_: Any, **__: Any) -> None:
+        raise OSError("no space")
+
+    def finish() -> None:
+        outputs.store(dev_cache, "site", _key(), stored, {"run": "run-7"})
+        monkeypatch.setattr(outputs, "replace_into", full)
+        claim.close()
+
+    receipt, runner, _ = _when_waiting(
+        monkeypatch, _spec(project, tmp_path / "cache"), tmp_path / "out", finish
+    )
+    assert sum("/runs" in argv[-1] for argv in runner.argv) == 1
+    reuse = _shared(receipt)["reuse"]
+    assert (reuse["outcome"], reuse["waited_outcome"]) == ("built", "not-copied")
 
 
 def test_the_step_builds_when_the_run_ends_without_the_output(
@@ -453,6 +477,7 @@ def test_the_step_builds_when_the_run_ends_without_the_output(
     assert sum("/runs" in argv[-1] for argv in runner.argv) == 1
     reuse = _shared(receipt)["reuse"]
     assert reuse["outcome"] == "built" and reuse["waited_for"] == "run-7"
+    assert reuse["waited_outcome"] == "maker-ended"
     assert any("built site (no stored output" in line for line in said)
 
 
@@ -513,6 +538,7 @@ def test_the_wait_has_an_end(
     claim.close()
     reuse = _shared(receipt)["reuse"]
     assert reuse["outcome"] == "built" and reuse["waited_seconds"] >= 1
+    assert reuse["waited_outcome"] == "gave-up"
     assert any("still waiting for run run-7" in line for line in said)
 
 

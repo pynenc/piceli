@@ -475,6 +475,12 @@ _REUSE_KEY = re.compile(r"[0-9a-f]{64}")
 _REUSE_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
+#: What a step's wait for a run that made its output gave (0.149.0): the
+#: output; the run ended without it; the wait reached its limit; the output
+#: was there but could not be copied.
+WAITED = ("taken", "maker-ended", "gave-up", "not-copied")
+
+
 def _step_reuse(value: Any) -> dict[str, Any] | None:
     """0.103.0: a step's valid ``reuse`` (``None``: none, or invalid)."""
     import math
@@ -502,6 +508,13 @@ def _step_reuse(value: Any) -> dict[str, Any] | None:
         ):
             found["waited_for"] = run
             found["waited_seconds"] = round(float(seconds), 3)
+            # 0.149.0: what the wait gave. An older builder image does not
+            # say it; a step that reused the output took it.
+            gave = value.get("waited_outcome")
+            if gave in WAITED:
+                found["waited_outcome"] = str(gave)
+            elif outcome == "reused":
+                found["waited_outcome"] = "taken"
         return found
     return None
 

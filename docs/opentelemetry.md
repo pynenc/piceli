@@ -208,6 +208,7 @@ environments waited for it.
 | `queue` | Asked for, until a host claimed it (a Job: until its container started). |
 | `fetch` | The host fetched the sources and prepared the build. |
 | `shared-N`, `command-N`, `image-NAME`, … | One step of the build, for one platform. |
+| `wait` (0.149.0) | A step waited for a development run that was making its output ({ref}`why <host-builds-reuse-wait>`). `piceli.build.wait.step` names the step. |
 | `deliver` | After the last step: pushes, symbols. |
 
 Every one of them carries `piceli.build.id`, `piceli.build.host` (the build
@@ -235,6 +236,7 @@ host, or the node of the Job; also as `cicd.worker.name`), `cicd.pipeline.name`
 | `piceli.build.platform` | `linux/amd64`, …; `any` for a shared command. |
 | `piceli.build.step.tool`, `piceli.build.step.seconds`, `piceli.build.step.exit_code` | What ran, how long, how it ended. |
 | `piceli.build.step.reuse`, `piceli.build.step.reuse.name` | `reused` (a stored output replaced the command) or `built`; empty for a command that stores nothing. |
+| `piceli.build.step.waited.for`, `.seconds`, `.outcome` (0.149.0) | The development run whose output the step waited for, how long, and what that gave: `taken` (it took the output), `maker-ended` (the run ended without it, so the step built it), `gave-up` (the wait reached its limit) or `not-copied`. Also on the `wait` span. A step that built starts after its wait. |
 
 0.143.0 adds what the machine did to the build. These attributes are only
 there when they were measured or known:

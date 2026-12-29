@@ -626,9 +626,11 @@ which has the outputs read-only. The run's client and the builder must both
 be 0.124.0 or newer; with an older one, both build, as before.
 
 The receipt's step carries `reuse` (`name`, `key`, `outcome`: `reused` or
-`built`, and after a wait `waited_for` and `waited_seconds`); `builder
+`built`, and after a wait `waited_for`, `waited_seconds` and, 0.149.0,
+`waited_outcome`: `taken`, `maker-ended`, `gave-up` or `not-copied`); `builder
 serve` sends it with the steps and `piceli gitops builds` shows it after the
-command times (`; reused site after waiting 320s for run <id>`).
+command times (`; reused site after waiting 320s for run <id>`). In the
+build's trace the wait is a span of its own ({doc}`opentelemetry`).
 
 (host-builds-derived)=
 ## Derived images (0.89.0)

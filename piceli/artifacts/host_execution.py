@@ -49,7 +49,8 @@ never fails the build. The step carries ``reuse``: ``name``, ``key`` and
 
 0.124.0: when a live development run on the host is making that key, the step
 waits for it and takes its output; the log names the run and the time waited,
-and the step's ``reuse`` has ``waited_for`` and ``waited_seconds``. It runs
+and the step's ``reuse`` has ``waited_for`` and ``waited_seconds``, 0.149.0:
+and ``waited_outcome`` (``taken``, ``maker-ended``, ``gave-up`` or ``not-copied``). It runs
 its command when the run ends without the output, or after the command's time
 limit (or half the time the build has left, if less).
 
@@ -1171,6 +1172,8 @@ class HostExecution:
                 outputs.replace_into(entry, into)
                 found["outcome"] = "reused"
             except OSError as error:
+                if waited:
+                    found["waited_outcome"] = "not-copied"
                 why = (
                     f"the stored output for key {key[:16]} could not be copied "
                     f"({type(error).__name__})"
@@ -1230,7 +1233,15 @@ class HostExecution:
                 )
         if run is None:
             return entry, {}
-        return entry, {"waited_for": run, "waited_seconds": round(waited, 3)}
+        return entry, {
+            "waited_for": run,
+            "waited_seconds": round(waited, 3),
+            "waited_outcome": "taken"
+            if entry is not None
+            else "maker-ended"
+            if maker is None
+            else "gave-up",
+        }
 
     def _reuse_toolchain(
         self, reuse: CommandReuse, cwd: Path, env: Mapping[str, str]
