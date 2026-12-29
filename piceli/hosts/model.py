@@ -293,17 +293,20 @@ class HostReport:
 MAX_REPORTS = 8
 
 
-def _reports(value: Any) -> HostReport | tuple[HostReport, ...] | None:
-    """``NixHost(report=)``: one report, or several as a tuple."""
+def _reports(
+    value: Any, owner: str = "NixHost"
+) -> HostReport | tuple[HostReport, ...] | None:
+    """``NixHost(report=)``: one report, or several as a tuple (0.142.0:
+    ``BuildHost(report=)`` too, ``owner`` in the refusals)."""
     if value is None or isinstance(value, HostReport):
         return value
     reports = tuple(value) if isinstance(value, list | tuple) else ()
     if not reports or not all(isinstance(item, HostReport) for item in reports):
-        raise _invalid("NixHost(report=) is a HostReport or a list of them")
+        raise _invalid(f"{owner}(report=) is a HostReport or a list of them")
     if len(reports) > MAX_REPORTS:
-        raise _invalid(f"NixHost(report=) takes at most {MAX_REPORTS} endpoints")
+        raise _invalid(f"{owner}(report=) takes at most {MAX_REPORTS} endpoints")
     if len({item.describe()["endpoint"] for item in reports}) != len(reports):
-        raise _invalid("NixHost(report=): two reports have the same endpoint")
+        raise _invalid(f"{owner}(report=): two reports have the same endpoint")
     return reports[0] if len(reports) == 1 else reports
 
 

@@ -4888,7 +4888,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-gitops-build-cancelled)=
 ### `gitops-build-cancelled`
 
-**Build cancelled.** `piceli gitops cancel NAME` (or the UI's Cancel) dropped the build: unclaimed it was never built; a build host that held it stopped before its next stage and its answer was refused.
+**Build cancelled.** `piceli gitops cancel NAME` (or the UI's Cancel) dropped the build: unclaimed it was never built; a build host that held it stopped (an image build within a minute, a publish before its next stage) and its answer was refused.
 
 - **Fix:** Start it again with `piceli gitops build NAME` (or `piceli gitops sync NAME`); a NixRelease also publishes its next new tag or head.
 - **Retry-safe:** yes

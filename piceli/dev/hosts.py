@@ -258,6 +258,23 @@ class Entry:
 class HostQueue:
     """The slots and waiting runs of one host (see the module doc)."""
 
+    #: 0.142.0: sends the holds that end here
+    #: (:class:`piceli.dev.telemetry.HoldReport`), for a host with ``report``.
+    report: Any = None
+
+    def _hold_ended(
+        self, record: Mapping[str, Any], waiting: Sequence[Entry] | None = None
+    ) -> None:
+        """0.142.0: this queue just removed the hold ``record`` (``waiting``:
+        the runs queued then; ``None``: read now). Never raises."""
+        if self.report is None:
+            return
+        try:
+            found = self.waiting() if waiting is None else waiting
+            self.report.ended(record, _summaries(found))
+        except Exception:  # telemetry never stops a run or a hold
+            pass
+
     def running(self) -> list[Entry]:  # pragma: no cover - interface
         raise NotImplementedError
 
@@ -286,6 +303,18 @@ class HostQueue:
     def builds(self) -> list[str]:
         """0.103.0: the ids of the ``builder serve`` builds running here."""
         return []
+
+
+def _summaries(entries: Sequence[Entry]) -> list[dict[str, Any]]:
+    return [
+        {
+            "run": item.run,
+            "requester": item.requester,
+            "priority": item.priority,
+            "created_at": item.created,
+        }
+        for item in entries
+    ]
 
 
 def _same_hold(found: Mapping[str, Any] | None, only: Mapping[str, Any]) -> bool:
@@ -499,7 +528,16 @@ def host_queue(host: BuildHost) -> HostQueue:
     root = Path(
         host.state_dir or Path.home() / ".cache" / "piceli" / "dev" / host.name
     ).expanduser()
-    return FileQueue(root / "queue")
+    return FileQueue(root / "queue", host)
+
+
+def _hold_report(host: BuildHost | None) -> Any:
+    """0.142.0: what sends ``host``'s holds, or ``None`` without ``report``."""
+    if host is None or not host.report:
+        return None
+    from piceli.dev.telemetry import HoldReport
+
+    return HoldReport(host)
 
 
 class ClusterQueue(HostQueue):
@@ -640,8 +678,9 @@ class MachineQueue(HostQueue):
 class FileQueue(HostQueue):
     """A native host's queue: lock files in ``directory`` (this machine)."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, host: BuildHost | None = None) -> None:
         self.directory = directory
+        self.report = _hold_report(host)  # 0.142.0
         (directory / "slots").mkdir(parents=True, exist_ok=True)
         (directory / "waiting").mkdir(parents=True, exist_ok=True)
         self.held: dict[int, int] = {}
@@ -694,7 +733,11 @@ class FileQueue(HostQueue):
             return None
         live = live_hold(found)
         if live is None:  # expired or unreadable: no hold, removed
-            self.hold_path.unlink(missing_ok=True)
+            try:
+                self.hold_path.unlink()
+            except FileNotFoundError:  # another reader removed it (and says so)
+                return None
+            self._hold_ended(found)
         return live
 
     def take_hold(self, record: Mapping[str, Any], image: str = "") -> bool:
@@ -720,7 +763,12 @@ class FileQueue(HostQueue):
             return False
         if only is not None and not _same_hold(found, only):
             return False
-        self.hold_path.unlink(missing_ok=True)
+        waiting = self.waiting() if self.report is not None else None
+        try:
+            self.hold_path.unlink()
+        except FileNotFoundError:  # it expired and another reader removed it
+            return True
+        self._hold_ended(found, waiting)
         return True
 
     def _alive(self, pid: int) -> bool:
@@ -876,6 +924,7 @@ class DockerQueue(HostQueue):
     def __init__(self, cli: ContainerCli) -> None:
         self.cli = cli
         self.host = cli.host.name
+        self.report = _hold_report(cli.host)  # 0.142.0
 
     def _list(self, label: str) -> list[dict[str, Any]]:
         listed = self.cli.text(
@@ -967,8 +1016,17 @@ class DockerQueue(HostQueue):
             return None
         live = live_hold(self._hold_of(labels))
         if live is None:  # expired: no hold, removed
-            self.cli.run("rm", "-f", hold_name(self.host), timeout=60)
+            self._remove_hold(self._hold_of(labels))
         return live
+
+    def _remove_hold(
+        self, record: Mapping[str, Any], waiting: Sequence[Entry] | None = None
+    ) -> None:
+        """Remove the marker. 0.142.0: the engine answers ``rm`` with the name
+        it removed, so of several clients only that one reports its end."""
+        done = self.cli.run("rm", "-f", hold_name(self.host), timeout=60)
+        if done.returncode == 0 and (done.stdout or b"").strip():
+            self._hold_ended(record, waiting)
 
     def take_hold(self, record: Mapping[str, Any], image: str = "") -> bool:
         """The marker is a container created from ``image`` (one the host
@@ -1008,7 +1066,9 @@ class DockerQueue(HostQueue):
             return False
         if only is not None and not _same_hold(self._hold_of(labels), only):
             return False
-        self.cli.run("rm", "-f", hold_name(self.host), timeout=60)
+        self._remove_hold(
+            self._hold_of(labels), self.waiting() if self.report is not None else None
+        )
         return True
 
     def builds(self) -> list[str]:
@@ -1577,7 +1637,7 @@ class NativePort:
         self.root = Path(
             host.state_dir or Path.home() / ".cache" / "piceli" / "dev" / host.name
         ).expanduser()
-        self.queue = FileQueue(self.root / "queue")
+        self.queue = FileQueue(self.root / "queue", host)
         self.clock = clock
         self.sleep = sleep
         self.poll = poll
@@ -2018,7 +2078,8 @@ def probe(host: BuildHost, cluster_up: Callable[[], bool] | None = None) -> Host
     if host.kind == "native":
         queue = FileQueue(
             Path(host.state_dir or Path.home() / ".cache/piceli/dev" / host.name)
-            .expanduser() / "queue"
+            .expanduser() / "queue",
+            host,
         )  # fmt: skip
         view = queue_view(queue, host.slots)
         return HostState(

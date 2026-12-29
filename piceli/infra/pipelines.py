@@ -747,6 +747,14 @@ def read_platform_marker(text: str) -> tuple[str, dict[str, dict[str, Any]]] | N
     return body["platform"], {str(k): dict(v) for k, v in images.items()}
 
 
+def _iso_ms(seconds: float) -> str:
+    """0.142.0: an ISO 8601 UTC time with milliseconds."""
+    from datetime import UTC, datetime
+
+    found = datetime.fromtimestamp(seconds, UTC).isoformat(timespec="milliseconds")
+    return found.replace("+00:00", "Z")
+
+
 def run_spec_build(
     request: SpecBuildRequest,
     roots: Mapping[str, Path],
@@ -869,6 +877,7 @@ def run_spec_build(
             )
             # 0.75.0: the steps that ran, the failing one last (0.114.0:
             # those of the platforms built, in the order of `platforms`).
+            failed.steps_started_at = _iso_ms(build_start)  # type: ignore[attr-defined]
             failed.steps = [  # type: ignore[attr-defined]
                 *(
                     dict(item)
@@ -1016,6 +1025,8 @@ def run_spec_build(
         "images": results,
         "commands": commands,
         "steps": ran_steps,
+        # 0.142.0: what each step's ``start_seconds`` counts from.
+        "steps_started_at": _iso_ms(build_start),
     }
     if shared:
         built["shared_commands"] = shared

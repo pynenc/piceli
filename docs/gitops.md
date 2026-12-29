@@ -1513,6 +1513,14 @@ characters of its log (`build-progress`, at each stage and at most every
 15 seconds), so the record of a running build shows its stage and a live
 log tail. At each stage it also checks that the build is still wanted:
 one cancelled, or superseded by a newer commit, stops there.
+While an image build's container runs, it checks every 10 seconds
+(0.142.0) and stops the container of one that is not: the running command
+gets `SIGTERM`, and is killed if it is still there after about half a
+minute. What cargo already compiled stays in the build cache, and the host
+takes the next build. A build that nobody waits for at the moment, for
+example because its step failed for another reason, is stopped only after 30
+seconds without being asked for again. The controller's log says when a
+build was replaced and when it stopped.
 
 `piceli gitops build NAME [--ref TAG|COMMIT]` starts a build by hand: a
 NixRelease plans the ref ({ref}`below <gitops-nix-releases>`), an

@@ -244,7 +244,14 @@ _OUTCOMES = {
     "nix-rehearsed": "rehearsed",  # 0.99.0
     "nix-awaited": "reported",  # 0.133.0
     "candidate-step-done": "step-done",  # 0.99.0
+    "build-stopped": "stopped",  # 0.142.0
 }
+#: 0.142.0: state key of the claimed builds that are no longer wanted, so
+#: their host stops at once and says when (:func:`drop`).
+DROPPED_KEY = "host_builds_dropped"
+#: How many of them are kept, and how long for a host that says nothing.
+MAX_DROPPED = 16
+DROPPED_SECONDS = 2 * 3600.0
 #: 0.76.0: steps kept of a host's answer (as the history keeps).
 MAX_STEPS = 64
 #: 0.76.0: a step longer than this (seconds) is not a real step.
@@ -1033,7 +1040,7 @@ class HostBuilds:
                 for key, item in wanted.items()
                 if key != found and item.get("owner") == owner
             ]:
-                old = wanted.pop(key)
+                old = drop(self.state, key, now, "replaced")
                 held = live_claim(old, now)
                 if held is not None and set(old.get("images") or ()) & set(names):
                     # 0.42.0: offered first to the live host that held it.
@@ -1047,6 +1054,8 @@ class HostBuilds:
                     }
         entry = wanted.get(found)
         if entry is None:
+            # 0.142.0: wanted again: a host that still builds it goes on.
+            (self.state.get(DROPPED_KEY) or {}).pop(found, None)
             entry = wanted[found] = {
                 "id": found,
                 "kind": kind,
@@ -1575,7 +1584,58 @@ def _failure_error(failure: Mapping[str, Any], build: str = "") -> CompositionEr
     return error
 
 
-def settle(state: dict[str, Any], owner: str, keep: Sequence[str] = ()) -> list[str]:
+def drop(state: dict[str, Any], build: str, now: float, why: str) -> dict[str, Any]:
+    """0.142.0: ``build`` is no longer wanted; the entry it was. ``why``:
+    ``replaced`` (a newer commit's build), ``cancelled`` (``piceli gitops
+    cancel``), ``settled`` (its environment waits for nothing) or
+    ``unasked`` (no step asked for it any more).
+
+    One that a host holds is remembered until the host says it stopped
+    (:func:`stopped`), and published (:func:`public_dropped`)."""
+    entry = dict((state.get(STATE_KEY) or {}).pop(build, None) or {})
+    if not entry.get("claimed") or entry.get("failed"):
+        return entry
+    kept = state.setdefault(DROPPED_KEY, {})
+    kept[build] = {
+        **{key: value for key, value in entry.items() if key != "progress"},
+        "dropped": {"why": why, "at": _iso(now), "epoch": now},
+    }
+    for key in list(kept):
+        if now - float(kept[key]["dropped"]["epoch"]) > DROPPED_SECONDS:
+            del kept[key]
+    for key in list(kept)[:-MAX_DROPPED]:
+        del kept[key]
+    return entry
+
+
+def public_dropped(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """``builds_dropped`` in the controller's status (0.142.0): the builds a
+    host still holds and nobody wants: ``id``, ``host``, ``why``, ``at``."""
+    return [
+        {
+            "id": key,
+            "host": (item.get("claimed") or {}).get("host"),
+            "why": item["dropped"]["why"],
+            "at": item["dropped"]["at"],
+        }
+        for key, item in (state.get(DROPPED_KEY) or {}).items()
+    ]
+
+
+def stopped(state: dict[str, Any], body: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A host's ``build-stopped`` (0.142.0): the dropped build it held, no
+    longer remembered; ``None`` when this host held no such build."""
+    kept = state.get(DROPPED_KEY) or {}
+    entry = kept.get(str(body.get("id")))
+    if entry is None or (entry.get("claimed") or {}).get("host") != body.get("host"):
+        return None
+    del kept[str(body.get("id"))]
+    return dict(entry)
+
+
+def settle(
+    state: dict[str, Any], owner: str, keep: Sequence[str] = (), now: float = 0.0
+) -> list[str]:
     """``owner``'s step ended without waiting for a build (deployed, failed,
     stopped): the builds it asked for are no longer wanted (0.22.0).
     0.114.0: but those in ``keep``, builds it applied early, and those
@@ -1589,7 +1649,7 @@ def settle(state: dict[str, Any], owner: str, keep: Sequence[str] = ()) -> list[
         and not (item.get("early") and item.get("early_owner") != owner)
     ]
     for key in gone:
-        del wanted[key]
+        drop(state, key, now, "settled")
     return gone
 
 
@@ -1606,7 +1666,7 @@ def prune(state: dict[str, Any], now: float, max_age: float) -> list[str]:
         > max_age
     ]
     for key in gone:
-        del wanted[key]
+        drop(state, key, now, "unasked")
     return gone
 
 
@@ -1898,13 +1958,12 @@ def public_hosts(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 def cancel(state: dict[str, Any], build: str, by: Any, now: float) -> None:
     """``piceli gitops cancel`` of an image build (0.26.0): it is no longer
-    wanted (a host that holds it stops at its next stage; its answer is
+    wanted (a host that holds it stops within a minute; its answer is
     refused) and its inputs count as failed, so the waiting step fails with
     ``cancelled`` instead of asking again, until ``piceli gitops sync``."""
-    wanted = state.get(STATE_KEY) or {}
-    entry = wanted.pop(build, None)
-    if entry is None:
+    if build not in (state.get(STATE_KEY) or {}):
         return
+    entry = drop(state, build, now, "cancelled")
     failures = state.setdefault(FAILED_KEY, {})
     failures[build] = {
         "host": (entry.get("claimed") or {}).get("host") or "none",

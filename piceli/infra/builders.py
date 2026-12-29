@@ -1212,6 +1212,17 @@ def _failed_steps(text: str | None) -> list[dict[str, Any]]:
     return receipt_steps({"steps": receipt.get("steps") or []}, "")
 
 
+def _steps_start(text: str | None) -> str | None:
+    """0.142.0: ``steps_started_at`` of a failed build Job's last line."""
+    from piceli.artifacts.cluster_build import decode_receipt
+
+    try:
+        receipt = decode_receipt(text) if text else {}
+    except (ValueError, OSError, EOFError):
+        return None
+    return str(receipt.get("steps_started_at") or "") or None
+
+
 def _job_times(
     began: str, seconds: float, cluster: Any, fetch: Any
 ) -> dict[str, float]:
@@ -1275,6 +1286,8 @@ class JobBuilder:
         #: 0.75.0: the steps of the last spec build Job (its receipt's
         #: ``steps``), by its first image; the controller takes them.
         self.steps: dict[str, list[dict[str, Any]]] = {}
+        #: 0.142.0: what the last build's ``start_seconds`` count from.
+        self.steps_started_at: str | None = None
         #: 0.35.0: the last build Job's cache budget check (its receipt's
         #: ``cache``, with the claim); the controller publishes it.
         self.cache_report: dict[str, Any] | None = None
@@ -1464,10 +1477,12 @@ class JobBuilder:
         from piceli.artifacts.cluster_build import decode_receipt
 
         self.steps = {}
+        self.steps_started_at = None
         if outcome.state != "passed" or self.cluster.receipt_text is None:
             failed = _job_failed(outcome, "image" if kind == "spec" else "component")
             # 0.75.0: a failed build's last line lists the steps that ran.
             ran = _failed_steps(self.cluster.receipt_text)
+            self.steps_started_at = _steps_start(self.cluster.receipt_text)
             if ran:
                 failed.steps = ran  # type: ignore[attr-defined]
             raise failed
@@ -1499,6 +1514,7 @@ class JobBuilder:
                     },
                 )
             return built
+        self.steps_started_at = str(receipt.get("steps_started_at") or "") or None
         found = receipt.get("images") or {}
         job_times = _job_times(
             began, seconds, self.cluster, receipt.get("fetch_seconds")

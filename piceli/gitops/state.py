@@ -87,6 +87,8 @@ REQUEST_KINDS = (
     # 0.133.0: piceli gitops release start|resume; a build host read a
     # host's report for a release run
     "release-start", "release-resume", "nix-awaited",
+    # 0.142.0: a build host stopped an image build nobody wants any more
+    "build-stopped",
 )  # fmt: skip
 #: Requests build hosts send, some every few seconds: no wait of a person
 #: reads the status for them, so they do not publish it on their own.
@@ -94,7 +96,7 @@ HOST_KINDS = frozenset(
     {
         "build-claim", "built", "build-failed", "build-platform", "build-progress",
         "build-standby", "build-host-version", "build-host-lease", "nix-published",
-        "nix-rehearsed", "nix-awaited", "candidate-step-done",
+        "nix-rehearsed", "nix-awaited", "candidate-step-done", "build-stopped",
     }
 )  # fmt: skip
 #: State key: requests served, but not removed from the channel yet (0.141.0).
@@ -698,6 +700,9 @@ def build_failed_request(
     stage: str | None = None,
     cause: str | None = None,
     steps: Sequence[Mapping[str, Any]] = (),
+    started_at: str | None = None,
+    finished_at: str | None = None,
+    steps_started_at: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The wanted build ``build`` failed on ``host`` (its output's tail).
 
@@ -708,8 +713,17 @@ def build_failed_request(
     ``push``). 0.75.0: ``cause`` of an early failure, ``engine`` or
     ``source`` (a controller before 0.75.0 ignores it). 0.76.0: ``steps``,
     those that ran when the build ran commands (a controller before 0.76.0
-    ignores them)."""
+    ignores them). 0.142.0: when the host started it, ended it and started
+    its first step, for the build's trace (an older controller ignores
+    them)."""
     extra: dict[str, Any] = _steps_field(steps)
+    for name, value in (
+        ("started_at", started_at),
+        ("finished_at", finished_at),
+        ("steps_started_at", steps_started_at),
+    ):
+        if value:
+            extra[name] = str(value)[:40]
     if early:
         extra["early"] = True
         if source:
@@ -757,6 +771,26 @@ def candidate_step_done_request(
         # or its timeout), and the commit the pushed one stands on.
         **({"ran": True} if answer.get("ran") is True else {}),
         **({"parent": str(answer["parent"])[:40]} if answer.get("parent") else {}),
+    )
+
+
+def build_stopped_request(
+    build: str,
+    host: str,
+    *,
+    started_at: str,
+    stopped_at: str,
+    stage: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """0.142.0: ``host`` stopped the image build ``build``, which the
+    controller no longer wants: when it had started it and when it stopped."""
+    return request(
+        "build-stopped",
+        id=_build_id(build),
+        host=str(host)[:64],
+        started_at=str(started_at)[:40],
+        finished_at=str(stopped_at)[:40],
+        **({"stage": str(stage)[:16]} if stage else {}),
     )
 
 
@@ -904,7 +938,8 @@ def build_cancel_request(
 ) -> tuple[str, dict[str, Any]]:
     """Cancel ``name``'s queued or running build (0.26.0, ``piceli gitops
     cancel``): unclaimed, it is dropped; claimed, the build host stops at
-    its next stage and its answer is refused."""
+    its next stage, or (0.142.0) within a minute in an image build, and its
+    answer is refused."""
     if via not in APPROVAL_VIA:
         raise GitOpsError("gitops-request-invalid", "unknown request origin")
     fields: dict[str, Any] = {"name": _label(name, "target"), "via": via, "at": _now()}

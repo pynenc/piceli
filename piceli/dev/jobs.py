@@ -39,6 +39,9 @@ QUEUE_TIMEOUT_ANNOTATION = "piceli.io/dev-queue-timeout"
 #: 0.101.0: ``running``: the client beats (``CLIENT_AT_ANNOTATION``) for the
 #: whole run, so the scheduler ends a running run whose client is gone.
 CLIENT_BEATS_ANNOTATION = "piceli.io/dev-client-beats"
+#: 0.142.0: the caller's W3C ``traceparent`` (``TRACEPARENT`` of ``piceli dev
+#: run``): the scheduler puts the run's trace under it.
+TRACEPARENT_ANNOTATION = "piceli.io/dev-traceparent"
 SCHEDULER = "piceli-dev-scheduler"
 #: The Git credentials the fetch init container uses (0.19.0): kept by the
 #: controller from its own, limited to the composition's source URLs.

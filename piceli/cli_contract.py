@@ -1921,7 +1921,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             contract="conforms",
             exit_codes=(0, 2),
             notes="0.26.0. Unclaimed, the build is dropped; claimed, the build "
-            "host stops at its next stage and its answer is refused. A cancelled "
+            "host stops (an image build within a minute, a publish at its next "
+            "stage) and its answer is refused. A cancelled "
             "image build fails its step until piceli gitops sync; a cancelled "
             "publish waits for a newer tag, a sync or a build. Nothing running: "
             "gitops-build-not-running in gitops status.",

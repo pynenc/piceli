@@ -182,8 +182,10 @@ class ClusterBuilds:
             built = self.inner.collect(
                 kind, work, record, max(0.0, now - float(record["started_epoch"]))
             )
-        except Exception:
+        except Exception as error:
             jobs.pop(found, None)
+            # 0.142.0: the build that failed, for its trace (OpenTelemetry).
+            error.cluster_build = dict(record)  # type: ignore[attr-defined]
             raise
         if built is None:
             raise BuildPending(waiting(record))

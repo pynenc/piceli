@@ -5402,7 +5402,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
     _E(
         "gitops-build-cancelled",
         "Build cancelled",
-        "`piceli gitops cancel NAME` (or the UI's Cancel) dropped the build: unclaimed it was never built; a build host that held it stopped before its next stage and its answer was refused.",
+        "`piceli gitops cancel NAME` (or the UI's Cancel) dropped the build: unclaimed it was never built; a build host that held it stopped (an image build within a minute, a publish before its next stage) and its answer was refused.",
         "Start it again with `piceli gitops build NAME` (or `piceli gitops sync NAME`); a NixRelease also publishes its next new tag or head.",
         True,
         "gitops",

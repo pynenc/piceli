@@ -401,6 +401,7 @@ def run(
             publish=_publish(publish or ()),
             reads=list(reads or ()),
             key_toolchain=key_toolchain,
+            traceparent=_caller_trace(),
         )
     except DevError as error:
         reject(error.code, str(error))
@@ -540,6 +541,23 @@ def run(
             continue
         break
     _finish_run(result, quiet, as_json)
+
+
+def _caller_trace() -> str | None:
+    """0.142.0: ``TRACEPARENT`` of the environment, the W3C trace context of
+    whoever started this run; an invalid one is ignored, said once."""
+    from piceli.dev.nix_verify import traceparent_ids
+
+    value = os.environ.get("TRACEPARENT", "").strip()
+    if not value:
+        return None
+    if traceparent_ids(value) is None:
+        say(
+            "piceli: TRACEPARENT ignored: it is not "
+            "00-<32 hex>-<16 hex>-<2 hex>, ids not all zeros"
+        )
+        return None
+    return value
 
 
 def _record_health(chosen: Any, result: dict[str, Any]) -> None:
@@ -1170,6 +1188,8 @@ def _hold(
                 timeout=float(drain_seconds),
                 on_wait=lambda line: say(f"build host {host}: {line}"),
             )
+            if getattr(queue, "report", None) is not None:  # 0.142.0
+                queue.report.drained(record, len(still))
             say(
                 f"build host {host}: drained: nothing runs"
                 if not still

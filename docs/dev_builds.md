@@ -978,7 +978,10 @@ and cache use, the cache's size) and, with `Controller(telemetry=Otlp(...))`,
 in OpenTelemetry: one trace per run (`DEV <profile> <requester>`) with a
 span per phase (`queue`, `sync`, `fetch`, `build`, `test`), an event
 `piceli.dev.run.finished`, and the histograms `piceli.dev.run.duration` and
-`piceli.dev.queue.wait` (see {doc}`opentelemetry`).
+`piceli.dev.queue.wait` (see {doc}`opentelemetry`). (0.142.0) A docker or
+native host with `BuildHost(report=HostReport(...))` gets the same trace and
+event for its runs, sent by the client; holds are sent too, and `TRACEPARENT`
+in the environment of `piceli dev run` puts the run in its caller's trace.
 
 ## The result
 

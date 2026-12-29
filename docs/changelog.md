@@ -4,6 +4,34 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.142.0
+
+- **A replaced image build stops within a minute.** When a newer commit replaced a build, or you cancelled it, the
+  build host went on until its compile ended and then threw the result away. On a busy day that kept the only builder
+  for an hour or more. The host now asks every 10 seconds whether the build is still wanted, and ends it when it is not.
+  What cargo had already compiled stays in the cache for the next build. The controller's log and the build's trace say
+  when the build was replaced and when it stopped.
+
+The rest is about seeing what builds do, with OpenTelemetry. Names and examples: {doc}`opentelemetry`.
+
+- **Each image build is a trace of its own.** It says which build host or node built it, how long it waited, and how
+  long each step took on each platform. One build often makes several images; their `build <image>` spans now link to
+  it, so a shared compile is counted once. This covers build hosts and in-cluster build Jobs. It is on wherever the
+  controller already sends OpenTelemetry.
+- **A result says whose fault it was.** `cicd.pipeline.result` of a build or a development run is `failure` when the
+  change's own command failed, and `error` when the machine did (out of memory, disk, a lost host). `timeout` and
+  `cancellation` are told apart too.
+- **Development runs on a docker or native build host can be sent.** `BuildHost(report=HostReport(...))` names one or
+  more OTLP/HTTP (OpenTelemetry Protocol) endpoints. They get the same trace and `piceli.dev.run.finished` event as a
+  run in the cluster. The machine that runs `piceli dev run` sends them, so the endpoint and the headers file must be
+  usable there. It never changes a run's result and takes at most 2 seconds; what an endpoint did not take is
+  dropped, with one line on stderr.
+- **`piceli dev hold` is sent as a span**: who held the host, why, how long it took to drain, and who waited for how
+  long.
+- **`piceli dev run` joins its caller's trace** when `TRACEPARENT` is in its environment.
+- Update the controller and the build hosts to 0.142.0 for the stop and for the build traces. With an older builder image, a build's
+  steps are placed a little early, by the time it took to fetch the sources.
+
 ## Version 0.141.0
 
 - **`piceli gitops wait` no longer asks for an approval you already gave.** With a composition controller

@@ -1262,6 +1262,7 @@
     "quarantine_after",
     "quarantine_policy",
     "quarantine_window",
+    "report",
     "roots_dir",
     "runs",
     "slots",
@@ -1284,6 +1285,7 @@
     "platforms",
     "quarantine_after",
     "quarantine_window",
+    "report",
     "roots_dir",
     "runs",
     "slots",
@@ -18925,6 +18927,7 @@
   "piceli.dev.rust_paths",
   "piceli.dev.scheduler",
   "piceli.dev.supervisor",
+  "piceli.dev.telemetry",
   "piceli.dev.toolchains",
   "piceli.dev.worktree",
   "piceli.envs",
@@ -18943,6 +18946,7 @@
   "piceli.gcp.gke",
   "piceli.gitops",
   "piceli.gitops.alarms",
+  "piceli.gitops.build_spans",
   "piceli.gitops.canary",
   "piceli.gitops.candidate_releases",
   "piceli.gitops.candidate_steps",
@@ -19304,5 +19308,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.141.0"
+ "version": "0.142.0"
 }

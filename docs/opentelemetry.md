@@ -125,7 +125,7 @@ cancelled run or build. Only a build that failed carries
 
 ### Times
 
-Every start and end is a recorded time, never an estimate:
+Every start and end of a deploy's spans is a recorded time, never an estimate:
 
 - `plan`, `restore point`, `pre-rollout`, `apply` and `checks`: the run
   journal's `started_at` and `finished_at` of that stage;
@@ -175,12 +175,85 @@ Stage spans carry `cicd.pipeline.task.name`, `cicd.pipeline.task.run.id`,
 `cancellation`), `cicd.pipeline.task.type`, `piceli.stage`, `error.type`
 and the run's `cicd.pipeline.name`, `cicd.pipeline.run.id`,
 `deployment.environment.name` and `k8s.namespace.name`. Build spans add
-`piceli.image` and `piceli.image.digest`; check spans `piceli.check.name`,
+`piceli.image`, `piceli.image.digest` and, when a build made the image,
+`piceli.build.id` and `piceli.build.host` ({ref}`below <image-build-traces>`);
+check spans `piceli.check.name`,
 `piceli.check.type`, `piceli.check.attempts` and, when failed,
 `piceli.check.detail` (its short detail line, at most 300 characters);
 `rollback` adds `piceli.rollback.from`, `.to` and `.state`; `prune` adds
 `piceli.pruned` (`Kind/name`) and `piceli.pruned.count`; `apply` adds the
 `k8s.*` workloads and `piceli.release.id`.
+
+(image-build-traces)=
+## Image builds
+
+A build often makes several images: one compile, five images. So each build
+is a trace of its own (0.142.0), and the `build <image>` spans of the
+deploys that waited for it have a span link to its root. Count compile time
+on the build's trace, never on `build <image>`: those five spans cover the
+same work.
+
+This covers builds on a build host (`piceli builder serve`) and in-cluster
+build Jobs. A build is sent when it ends, once, also when several
+environments waited for it.
+
+| Span | When |
+| --- | --- |
+| `BUILD <composition>` | The build, from when it was asked for to its end. |
+| `queue` | Asked for, until a host claimed it (a Job: until its container started). |
+| `fetch` | The host fetched the sources and prepared the build. |
+| `shared-N`, `command-N`, `image-NAME`, … | One step of the build, for one platform. |
+| `deliver` | After the last step: pushes, symbols. |
+
+Every one of them carries `piceli.build.id`, `piceli.build.host` (the build
+host, or the node of the Job; also as `cicd.worker.name`), `cicd.pipeline.name`
+(`<composition>/build`) and `cicd.pipeline.run.id` (the build's id).
+
+| Attribute of the root | Value |
+| --- | --- |
+| `cicd.pipeline.result` | `success`; `failure`: one of the build's own commands failed; `error`: the machine did (out of memory, the container engine, a fetch, a push); `timeout`; `cancellation`. |
+| `error.type` | `command-failed`, `killed` (exit code 137, what a memory limit does), `timeout`, `build-engine`, `build-source`, `build-failed`. |
+| `piceli.build.builder` | `host` or `cluster-job`. |
+| `piceli.build.platforms`, `piceli.build.images`, `piceli.image.digests` | What it built. |
+| `piceli.build.environments` | The environments that waited for it. |
+| `piceli.build.queue.wait` | Seconds in the queue. |
+| `piceli.build.steps`, `piceli.build.steps.reused` | How many steps it had, and how many a stored output replaced. |
+| `piceli.build.failed_step`, `piceli.build.stage` | Where it failed. |
+| `piceli.build.dropped`, `piceli.build.dropped_at`, `piceli.build.stop.seconds` | A build nobody wanted any more: why (`replaced` by a newer commit, `cancelled`, `settled`: its environment waits for nothing, `unasked`), since when, and how long it still held the host. |
+| `piceli.sources`, `piceli.source.revisions` | The commits it was built from. |
+
+| Attribute of a step | Value |
+| --- | --- |
+| `cicd.pipeline.task.name`, `cicd.pipeline.task.run.result` | `command-1`; the same results as above. |
+| `piceli.build.step.kind` | `shared`, `command`, `image`, … |
+| `piceli.build.platform` | `linux/amd64`, …; `any` for a shared command. |
+| `piceli.build.step.tool`, `piceli.build.step.seconds`, `piceli.build.step.exit_code` | What ran, how long, how it ended. |
+| `piceli.build.step.reuse`, `piceli.build.step.reuse.name` | `reused` (a stored output replaced the command) or `built`; empty for a command that stores nothing. |
+
+The minutes of compile per platform of each build are then one query on the
+spans, with no join (here for a table with the attributes as a map):
+
+```sql
+SELECT attributes['piceli.build.id']       AS build,
+       attributes['piceli.build.platform'] AS platform,
+       sum(duration_seconds) / 60          AS minutes
+FROM spans
+WHERE attributes['piceli.build.step.kind'] IN ('command', 'shared')
+GROUP BY 1, 2
+```
+
+Steps of different platforms can run at the same time, so their sum can be
+longer than the build.
+
+A build that was dropped has no step spans: its container was stopped before
+it could list them.
+
+Not sent: a build whose host disappeared and never answered, an in-cluster
+Job that a newer commit replaced, and images a merge train had already built.
+A builder image before 0.142.0 does not say when its first step started: the
+steps are then placed from the build's start. One before 0.78.0 gives no
+start for each step: they are laid out one after the other and carry
+`piceli.build.step.start_estimated`.
 
 ## Events
 
@@ -262,12 +335,78 @@ their queue and sends each finished run as its own trace:
   `piceli.dev.tests.failed`;
 - child spans `queue` (created to started) and, one after the other from
   the start, `sync`, `fetch`, `build` and `test` (their durations as the run
-  measured them);
+  measured them). A run that ended in the queue has only `queue`;
+- (0.142.0) on every span the OpenTelemetry names for CI/CD (continuous
+  integration and delivery): `cicd.pipeline.name` (`dev/<profile>`),
+  `cicd.pipeline.run.id` (the run) and `cicd.worker.name` (the builder node or
+  the build host); on each phase `cicd.pipeline.task.name`; on the root
+  `cicd.pipeline.result`: `success`, `failure` (the change's own red: a
+  command or test failed), `error` (the machine's: memory limit, disk, lost
+  host, a crashed compiler), `timeout` (the run's or the queue's limit) or
+  `cancellation`;
 - the event `piceli.dev.run.finished` on the root span (same attributes).
   Its severity is `ERROR` only when the run went wrong. A cancelled run is
   `INFO`: `piceli.dev.state` is `cancelled` and `error.type` says why;
 - histograms `piceli.dev.run.duration` (by profile and state) and
   `piceli.dev.queue.wait` (by priority).
+
+**Runs on docker and native build hosts** (0.142.0) never pass through the
+controller. Give the host its own endpoint, with the same `HostReport` a
+`NixHost` takes (one, or a list of up to 8):
+
+```python
+from piceli.infra import BuildHost, HostReport
+
+BuildHost.docker(
+    "mini",
+    context="ssh://me@mini.example.org",
+    report=HostReport(
+        "https://collector.example.org:4318",
+        headers_file="/etc/piceli/otlp-headers",
+    ),
+)
+```
+
+The client of the run (`piceli dev run`, `piceli dev nix build`, `piceli
+builder serve`) then sends the same trace and event when the run ends, with
+`service.name` `piceli-dev` and also `piceli.dev.host`, `piceli.dev.host.kind`
+and `piceli.dev.host.machine`. It sends no histogram: the spans have the
+times. Things to know:
+
+- the client sends, so the endpoint must be reachable from the machine that
+  runs `piceli dev run`, and `headers_file` is an absolute path on that
+  machine, readable only by its user (mode `0600`): `Name: value` lines;
+- a run's result and exit code never depend on it. The client spends at most 2
+  seconds on it. What an endpoint did not take in that time is **dropped**,
+  after one line on stderr; nothing is kept to send later;
+- a cancelled run, a run ended by a limit, a lost host and a client ended by
+  `Ctrl-C`, `SIGTERM` or `SIGHUP` are sent. A client killed with `SIGKILL`, or
+  whose machine went down, sends nothing.
+
+**A run in its caller's trace** (0.142.0). `piceli dev run` reads
+`TRACEPARENT` from its environment (the W3C trace context,
+`00-<trace id>-<span id>-<flags>`): the run's root span is then a child of
+that span, on every kind of host. A value that is not valid is ignored, with
+one line on stderr. The variable is not passed on to the command of the run.
+
+**Holds** (0.142.0). `piceli dev hold` gives one trace per hold, for a host
+with `report` and, through the controller, for the cluster's builder node:
+
+- root span `HOLD <host>`, from when it was taken to its end, with
+  `piceli.dev.hold.host`, `.reason`, `.by`, `.until`, `.ended` (`released` or
+  `expired`), `.waited.count`, `.waited.seconds` (all waits added up) and
+  `.waited` (the 50 longest: run, requester and seconds behind the hold);
+- child span `drain`, until nothing ran on the host any more, with
+  `piceli.dev.hold.drained`, `.still_running` and `.drain.seconds`.
+
+On a docker or native host, the command that releases the hold sends it. A
+hold that ends by its `--for` is sent by the first client that looks at the
+host afterwards (a waiting run, `piceli dev hosts`, `builder serve`), with its
+real end; when nobody looks at the host again, it is not sent. The runs listed are
+those still waiting when the hold's end is noticed; `builder serve` builds that waited are
+not listed. For the builder node the scheduler follows the hold every few
+seconds, so it also counts runs that gave up; a hold that ends while no
+scheduler runs is not sent.
 
 ## Nix host releases
 

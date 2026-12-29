@@ -126,7 +126,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli gitops build`](#cli-gitops-build) | Ask the controller to build NAME now: a NixRelease plans --ref, an environment rebuilds its images; the same gate, plan and approval apply. | writes | no |
 | [`piceli gitops builds`](#cli-gitops-builds) | List every build the controller knows (NixRelease publishes, image builds, train handoffs): trigger, commit, host, stage, step times, log tail, targets. | reads | no |
 | [`piceli gitops cache clear`](#cli-gitops-cache-clear) | Ask the controller to empty its build cache (a corrupted cargo cache). | writes | no |
-| [`piceli gitops cancel`](#cli-gitops-cancel) | Cancel NAME's queued or running build: unclaimed it is dropped, claimed the build host stops at its next stage. | writes | no |
+| [`piceli gitops cancel`](#cli-gitops-cancel) | Cancel NAME's queued or running build: unclaimed it is dropped, claimed the build host stops: an image build within a minute, a publish at its next stage. | writes | no |
 | [`piceli gitops candidate list`](#cli-gitops-candidate-list) | Each candidate the controller holds, newest first, and its state. | reads | no |
 | [`piceli gitops candidate release`](#cli-gitops-candidate-release) | Mark the ready candidate of COMMIT released: it stays, with its digests. | writes | no |
 | [`piceli gitops candidate request`](#cli-gitops-candidate-request) | Prepare the candidate of COMMIT now: no quiet time to wait for. | writes | no |
@@ -2192,7 +2192,7 @@ Ask the controller to empty its build cache (a corrupted cargo cache).
 (cli-gitops-cancel)=
 ### `piceli gitops cancel`
 
-Cancel NAME's queued or running build: unclaimed it is dropped, claimed the build host stops at its next stage.
+Cancel NAME's queued or running build: unclaimed it is dropped, claimed the build host stops: an image build within a minute, a publish at its next stage.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2213,7 +2213,7 @@ Cancel NAME's queued or running build: unclaimed it is dropped, claimed the buil
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `2` rejected before any change (stdout: the rejection object)
 - **Output contract:** conforms
-- **Notes:** 0.26.0. Unclaimed, the build is dropped; claimed, the build host stops at its next stage and its answer is refused. A cancelled image build fails its step until piceli gitops sync; a cancelled publish waits for a newer tag, a sync or a build. Nothing running: gitops-build-not-running in gitops status.
+- **Notes:** 0.26.0. Unclaimed, the build is dropped; claimed, the build host stops (an image build within a minute, a publish at its next stage) and its answer is refused. A cancelled image build fails its step until piceli gitops sync; a cancelled publish waits for a newer tag, a sync or a build. Nothing running: gitops-build-not-running in gitops status.
 
 (cli-gitops-candidate-list)=
 ### `piceli gitops candidate list`
