@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.148
+## What's new in 0.149
 
-- **See every build machine's runs, with no secret on it.** A build host can report its runs through your cluster's
+- **Did waiting for another build help?** When a build step waits for a run that makes the same output, its trace now shows
+  the run, the time and whether it got the output
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
+- **See every build machine's runs, with no secret on it.** (0.148) A build host can report its runs through your cluster's
   controller, which already knows where your OpenTelemetry collector is
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
 - **Why does this deploy wait for me?** (0.147) A deploy outside your approval policy now names the rule and the object, such as

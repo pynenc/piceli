@@ -4,6 +4,14 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.149.0
+
+- **The trace of an image build shows when a step waited for a development run.** A step can wait for a run that is
+  making the same output ({ref}`one build per key <host-builds-reuse-wait>`). The trace only had a gap there, once of
+  37 minutes. Now it has a span `wait`, and the step has `piceli.build.step.waited.for`, `.seconds` and `.outcome`:
+  `taken`, `maker-ended` (the run ended without the output, so the wait gave nothing), `gave-up` or `not-copied`. What
+  waits, and for how long, did not change.
+
 ## Version 0.148.0
 
 - **Runs on your build hosts reach OpenTelemetry without a secret on them.** `BuildHost(report="controller")`: when a

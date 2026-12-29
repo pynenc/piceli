@@ -207,7 +207,17 @@ def test_the_wait_of_a_reuse_step_is_kept_and_shown() -> None:
     found = remote_builds.host_steps(
         [{**STEPS[0], "reuse": item} for item in (waited, *odd)]
     )
-    assert [item["reuse"] for item in found] == [waited, reuse, reuse, reuse]
+    # 0.149.0: an older builder image does not say what the wait gave.
+    taken = {**waited, "waited_outcome": "taken"}
+    assert [item["reuse"] for item in found] == [taken, reuse, reuse, reuse]
+    built = {**waited, "outcome": "built"}
+    for told, kept in (
+        (built, built),
+        ({**built, "waited_outcome": "<b>"}, built),
+        ({**built, "waited_outcome": "gave-up"},) * 2,
+    ):
+        (step,) = remote_builds.host_steps([{**STEPS[0], "reuse": told}])
+        assert step["reuse"] == kept
     assert _commands_line(found[:1]).endswith(
         "; reused site after waiting 322s for run 20261223t144946-588b"
     )

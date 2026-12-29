@@ -342,3 +342,37 @@ def test_the_result_of_a_step() -> None:
     assert step_result({"state": "succeeded"}) == "success"
     assert step_result({"state": "odd"}) == "error"
     assert build_result({"state": "failed", "steps": []}) == "error"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "gave", "start", "seconds"),
+    [("built", "maker-ended", 70.0, 5.0), ("reused", "taken", 10.0, 61.0)],
+)
+def test_a_wait_for_the_run_that_makes_the_output_is_a_span(
+    outcome: str, gave: str, start: float, seconds: float
+) -> None:
+    """0.149.0: before the step that then built, or inside the one that took it."""
+    reuse = {
+        "name": "site", "key": "a" * 64, "outcome": outcome,
+        "waited_for": "run-7", "waited_seconds": 60.0, "waited_outcome": gave,
+    }  # fmt: skip
+    step = {
+        "platform": "any", "kind": "shared-1", "state": "succeeded", "exit_code": 0,
+        "start_seconds": start, "seconds": seconds, "reuse": reuse,
+    }  # fmt: skip
+    _root, children = _described(
+        requested_at=_iso(T0), started_at=_iso(T0 + 10),
+        steps_started_at=_iso(T0 + 10), finished_at=_iso(T0 + 150), steps=[step],
+    )  # fmt: skip
+    spans = {item.name: item for item in children}
+    wait, built = spans["wait"], spans["shared-1"]
+    second = 1_000_000_000
+    assert (wait.end - wait.start) / second == 60
+    assert built.start == (wait.end if outcome == "built" else wait.start)
+    assert wait.path != built.path
+    assert wait.attributes["piceli.build.wait.step"] == "shared-1"
+    for item in (wait, built):
+        found = item.attributes
+        assert found["piceli.build.step.waited.for"] == "run-7"
+        assert found["piceli.build.step.waited.seconds"] == 60.0
+        assert found["piceli.build.step.waited.outcome"] == gave

@@ -324,6 +324,22 @@ def describe(
     return root, children
 
 
+_WAITED = "piceli.build.step.waited"
+
+
+def _waited(reuse: Mapping[str, Any]) -> dict[str, Any]:
+    """0.149.0: the run whose output the step waited for, how long, and what
+    that gave (:data:`piceli.infra.remote_builds.WAITED`)."""
+    run, seconds = reuse.get("waited_for"), reuse.get("waited_seconds")
+    if not run or not isinstance(seconds, int | float):
+        return {}
+    return {
+        f"{_WAITED}.for": run,
+        f"{_WAITED}.seconds": seconds,
+        f"{_WAITED}.outcome": reuse.get("waited_outcome"),
+    }
+
+
 def _step_spans(
     steps: Sequence[Mapping[str, Any]],
     base: int,
@@ -354,6 +370,23 @@ def _step_spans(
         reuse = _mapping(step.get("reuse"))
         cold = _mapping(step.get("cache"))
         result = step_result(step)
+        waited = _waited(reuse)
+        if waited:
+            # 0.149.0: the wait for a run that made the step's output. A step
+            # that took it started with the wait; one that built, after it.
+            pause = round(float(waited[f"{_WAITED}.seconds"]) * _SECOND)
+            before = begin if reuse.get("outcome") == "reused" else begin - pause
+            child(
+                f"step/{index}/wait",
+                "wait",
+                max(base, before),
+                min(before + pause, finished),
+                attributes={
+                    "piceli.build.platform": platform,
+                    "piceli.build.wait.step": kind,
+                    **waited,
+                },
+            )
         child(
             f"step/{index}",
             kind,
@@ -371,6 +404,7 @@ def _step_spans(
                 "piceli.build.step.exit_code": step.get("exit_code"),
                 "piceli.build.step.reuse": reuse.get("outcome"),
                 "piceli.build.step.reuse.name": reuse.get("name"),
+                **waited,
                 "piceli.build.step.start_estimated": None if measured else True,
                 "piceli.build.step.cache.cold.cause": cold.get("cold"),
                 "piceli.build.step.cache.cold.evicted_for": cold.get("evicted_for"),
