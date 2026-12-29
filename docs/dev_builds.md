@@ -643,7 +643,8 @@ cannot be reached costs one line on stderr and nothing else.
 **What a job is expected to use** is the highest of the last five runs of the
 same command: the cores of the busiest minute, and the memory its programs held.
 Until it ran once, the declared values count (`cpu` and `memory` of the profile
-or the host). On a machine with more work than cores a job gets fewer cores than
+or the host). They also stay for the Nix builds Piceli starts, because the host's
+Nix daemon does that work outside of the run. On a machine with more work than cores a job gets fewer cores than
 it would use alone, so the learned number is then too low.
 
 ### A command Piceli does not start: `piceli dev exec`

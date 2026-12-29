@@ -123,7 +123,10 @@ def machine_attributes(record: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **memory_attributes("piceli.dev.memory", record.get("memory")),
         **cpu_attributes("piceli.dev.cpu", record.get("cpu")),  # 0.145.0
-        **ledger_attributes(record.get("ledger"), measured_of(record)),
+        # Facts of a run of the cluster are from before it ended.
+        **ledger_attributes(
+            record.get("ledger"), None if record.get("host") else measured_of(record)
+        ),
         **load_attributes("piceli.dev.host.load", record.get("host_load")),
         "piceli.dev.cache.cold.cause": _text(cold.get("cause"), 32),
         "piceli.dev.cache.cold.lineage": _text(cold.get("lineage"), 128),
@@ -752,7 +755,8 @@ class HoldReport:
     """The telemetry of a docker or native host's holds. The process that
     ends a hold sends it, on a thread of its own: a run waiting for the host
     starts at once, and a command that exits waits for the thread, at most
-    :data:`REPORT_TIMEOUT` seconds."""
+    :data:`REPORT_TIMEOUT` seconds and, 0.145.0, a few more for the machine's
+    ledger when that does not answer."""
 
     def __init__(self, host: Any, say: Callable[[str], None] | None = None) -> None:
         self.reports = reports_of(host)

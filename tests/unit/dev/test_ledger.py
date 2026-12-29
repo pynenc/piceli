@@ -362,6 +362,26 @@ def test_a_run_has_its_entry_and_its_span_says_so(
     assert found["piceli.ledger.capacity.cores"] >= 1
 
 
+def test_a_nix_run_never_teaches_what_its_client_used(tmp_path: Path) -> None:
+    """The host's daemon does the work: the run itself uses nearly nothing."""
+    host = _quiet(tmp_path)
+    source = repo(tmp_path / "shop", {"t.sh": "sleep 1\n"})
+    dev = DevBuilds(
+        node=None, image=IMAGE, hosts=[host],
+        profiles=[DevProfile("sh", tools=["sh"], toolchain=None, nix=True, cpu="6")],
+    )  # fmt: skip
+    request = RunRequest(SourceRequest("shop", source, None), ["sh", "t.sh"])
+    for _ in range(2):
+        result = run(
+            NativePort(host, dev, poll=0.05), dev, request, host=host,
+            ledger=ledger.home_of(host, dev),
+        )  # fmt: skip
+        assert result["state"] == "passed", result
+        expected = result["ledger"]["expected"]
+        assert (expected["source"], expected["cores"]) == ("declared", 6.0)
+        assert "measured" not in result["ledger"]
+
+
 def test_a_run_whose_ledger_is_broken_is_the_same_run(tmp_path: Path) -> None:
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "ledger").write_text("a file, not a directory")

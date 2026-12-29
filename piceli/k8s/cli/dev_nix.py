@@ -516,12 +516,17 @@ def build(
         if not quiet:
             say(line)
 
+    from piceli.dev.ledger import home_of
+
     port: Any = (
         DockerPort(chosen, dev) if chosen.kind == "docker" else NativePort(chosen, dev)
     )
     try:
         with held:
-            result = run_on(port, dev, request, say=say, log=log, host=chosen)
+            result = run_on(
+                port, dev, request, say=say, log=log, host=chosen,
+                ledger=home_of(chosen, dev),
+            )  # fmt: skip
     except DevError as error:
         reject(error.code, str(error))
     say(run_summary(result))

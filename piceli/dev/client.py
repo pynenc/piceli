@@ -530,9 +530,10 @@ def _run(
             """0.145.0: the command ended: so does the run's ledger entry."""
             if not in_ledger or "ledger" in body:
                 return
-            facts = in_ledger[0].leave(
-                measured_of(value), str(value.get("state") or "ended")
-            )
+            # A Nix build's work is done by the host's daemon, outside of the
+            # run: what the run used says nothing of it.
+            used = {} if profile.nix else measured_of(value)
+            facts = in_ledger[0].leave(used, str(value.get("state") or "ended"))
             body["ledger"] = facts
             if facts and beats:
                 try:
