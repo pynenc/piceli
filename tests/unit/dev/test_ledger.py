@@ -243,6 +243,19 @@ def test_a_job_whose_client_died_leaves(tmp_path: Path) -> None:
     assert _ended(tmp_path)["a"]["state"] == "gone"
 
 
+def test_an_end_that_was_written_is_not_written_again(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    entry = _enter(home, "a", [])
+    left = (tmp_path / "live" / "a.json").read_text()
+    entry.leave({"average_cores": 2.0}, "passed")
+    _until(lambda: not list((tmp_path / "live").iterdir()), "it is still there")
+    # As if its program was killed between the two writes of its end.
+    (tmp_path / "live" / "a.json").write_text(left)
+    assert ledger.view(home)["jobs"] == []
+    assert not list((tmp_path / "live").iterdir())
+    assert _ended(tmp_path)["a"]["state"] == "passed"
+
+
 def test_a_job_whose_program_was_killed_is_ended_by_the_next(tmp_path: Path) -> None:
     home, said = _home(tmp_path), list[str]()
     entry = _enter(home, "a", said)

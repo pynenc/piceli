@@ -374,6 +374,12 @@ class Ledger:
                 if not alive:  # damaged: nothing to keep
                     path.unlink(missing_ok=True)
                 continue
+            if not alive and any(
+                item["id"] == path.stem and item["arrived"] == job["arrived"]
+                for item in ended
+            ):  # killed after it wrote the job's end, before it let go of it
+                path.unlink(missing_ok=True)
+                continue
             if job.get("detached"):
                 until = number(job.get("until"))
                 if now < until:
@@ -386,8 +392,8 @@ class Ledger:
             else:
                 last, state = path.stat().st_mtime, "gone"
             job.update(ended=max(job["arrived"], min(now, last)), state=state)
+            ended = self._keep(ended, job)  # first: a kill between loses nothing
             path.unlink(missing_ok=True)
-            ended = self._keep(ended, job)
         return running, ended
 
     def _keep(
@@ -473,12 +479,13 @@ class Ledger:
         job.update(ended=max(job["arrived"], now), state=str(state)[:32])
         if isinstance(measured, dict) and measured:
             job["measured"] = measured
+        ended = self._keep(ended, job)
         (self.live / f"{run}.json").unlink(missing_ok=True)
         descriptor = self.mine.pop(run, None)
         if descriptor is not None:
             os.close(descriptor)
         running = [item for item in running if item is not job]
-        return self._facts(job, running, self._keep(ended, job), now)
+        return self._facts(job, running, ended, now)
 
     def view(self, now: float) -> dict[str, Any]:
         """What is on the machine now, and what is free."""
