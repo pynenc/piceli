@@ -4,6 +4,13 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.146.1
+
+- **Fixed: a Rust package with a hyphen in its name failed to compile its tests** in a development run or image build
+  whose image is based on Debian or Ubuntu (`environment variable CARGO_BIN_EXE_my-tool not defined at compile time`).
+  Piceli runs rustc through a small script, and the `sh` of those images drops variables with such names. The script now
+  runs with `bash` where there is one. Since 0.128.0. Nothing has to compile again.
+
 ## Version 0.146.0
 
 The build that your most important environment waits for keeps its place, and finished work is not thrown away.
