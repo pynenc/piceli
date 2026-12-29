@@ -421,9 +421,8 @@ def _failed_receipt(
             began = getattr(error, "steps_started_at", None)
             if began:  # 0.142.0
                 receipt["steps_started_at"] = began
-            load = getattr(error, "host_load", None)
-            if load:  # 0.143.0
-                receipt["host_load"] = load
+            # 0.143.0: the machine's load; 0.145.0: what the build used.
+            receipt.update(getattr(error, "machine", None) or {})
             if budget is not None:
                 receipt["cache"] = dict(budget)
             sys.stdout.write("\n" + encode_receipt(receipt) + "\n")

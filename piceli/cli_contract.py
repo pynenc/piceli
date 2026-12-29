@@ -2576,6 +2576,28 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "piceli.dev-hold.v1 (host, reason, by, at, until, drained, "
             "still_running; exit_code and released with CMD).",
         ),
+        "dev exec": _C(
+            "Run a command that Piceli does not start itself (a nix build, host "
+            "tests) with an entry in its machine's ledger: what it is expected "
+            "to use, what it used, and how long it would have waited.",
+            reads=(
+                "MODULE:ATTR (piceli.infra.Cluster with dev=)",
+                "/proc and the cgroup of --measure-unit, for what it used",
+            ),
+            writes=(
+                "the machine's ledger (the piceli-machine-ledger volume of a "
+                "docker host, ledger/ in a native host's state_dir)",
+            ),
+            safe_to_retry=False,
+            contract="conforms",
+            exit_codes=(0, 1, 2),
+            notes="0.145.0. Never contacts the cluster. The command runs on this "
+            "machine, at once: the ledger is a shadow and holds nobody back, and "
+            "one that cannot be reached is only said. The exit code is the "
+            "command's (127: it did not start; 128 and more: a signal ended "
+            "it). With BuildHost(report=) it is sent as one span. --json prints "
+            "piceli.dev-exec.v1.",
+        ),
         "dev release-host": _C(
             "Clear a docker or native build host's health events: it is no "
             "longer quarantined, so runs and builder serve use it again.",
@@ -2591,10 +2613,12 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
         ),
         "dev status": _C(
             "Show the development-run queue: slots, running and queued runs with "
-            "their position, the last finished runs and the cache use.",
+            "their position, the last finished runs, the cache use and each "
+            "machine's ledger.",
             reads=(
                 "MODULE:ATTR (piceli.infra.Cluster with dev=)",
                 "credential profile",
+                "each machine's ledger (0.145.0), through its docker or native host",
             ),
             cluster="reads",
             contract="conforms",

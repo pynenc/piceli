@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -51,7 +52,7 @@ from tests.unit.infra.test_image_build_spans import (
     _seconds,
 )
 from tests.unit.infra.test_remote_builds import _images, _next_try, _world
-from tests.unit.infra.test_stop_unwanted_build import _sleeping
+from tests.unit.infra.test_stop_unwanted_build import _sleeping, _worker
 from tests.unit.test_host_build import build
 from tests.unit.test_registry_delivery import FakeRegistry
 
@@ -275,6 +276,78 @@ def test_a_build_says_what_its_machine_did(world: dict[str, Any]) -> None:
     assert shared["piceli.build.step.memory.source"] == "sampled"
     assert "piceli.build.step.memory.shared" not in shared
     assert "piceli.build.step.cache.cold.cause" not in shared
+
+
+LEDGER = {
+    "id": "b1", "kind": "build", "class": "image", "key": "build/k",
+    "expected": {"cores": 8.0, "source": "learned", "runs": 3},
+    "capacity": {"cores": 16.0, "memory_bytes": 64 * GIB},
+    "committed": {"jobs": 2, "cores": 12.0, "by": ["r1 run round ann"], "x": "private"},
+    "peak": {"cores": 20.0}, "over_seconds": 60.0,
+    "wait": {"seconds": 240.0, "open": False, "for": ["r1 run round ann"]},
+}  # fmt: skip
+
+
+def test_a_build_says_what_its_machines_ledger_says(world: dict[str, Any]) -> None:
+    """0.145.0: under the same names as a run, a hold and a command."""
+    wanted = _claimed(world)
+    world["clock"]["now"] = T0 + 120
+    receipt = {
+        **_receipt(wanted), "ledger": LEDGER,
+        "cpu": {"average_cores": 4.5, "peak_cores": 9.0, "x": 1},
+        "memory": {"anon_peak_bytes": 5 * GIB, "peak_bytes": "many"},
+    }  # fmt: skip
+    world["channel"].add_request(
+        *built_request(wanted["id"], "builder-1", _images(wanted), receipt, STEPS)
+    )
+    world["controller"].poll_once()
+    (root,) = _builds(world)
+    found = root.attributes
+    assert found["piceli.build.cpu.peak_cores"] == 9.0
+    assert found["piceli.ledger.class"] == "image"
+    assert found["piceli.ledger.measured.cores"] == 9.0
+    assert found["piceli.ledger.measured.memory_bytes"] == 5 * GIB
+    assert found["piceli.ledger.wait.seconds"] == 240.0
+    assert list(found["piceli.ledger.wait.for"]) == ["r1 run round ann"]
+    assert found["piceli.ledger.over.seconds"] == 60.0
+    assert "private" not in json.dumps({k: str(v) for k, v in found.items()})
+
+
+def test_a_build_enters_and_leaves_the_ledger(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    from piceli.dev import ledger
+
+    directory = tmp_path / "ledger"
+    asked: list[str] = []
+
+    def home(image: str) -> ledger.Home:
+        asked.append(image)
+        argv = (sys.executable, "-I", "-c", ledger.agent_source(), str(directory))
+        return ledger.Home("builder-1", argv)
+
+    world["controller"].poll_once()
+    host = _worker(world, tmp_path, {}, 1)
+    host.ledger = home
+    inside: list[str] = []
+
+    def run(argv: Any, sources: Any, out: Path, line: Any) -> int:
+        deadline = time.monotonic() + 20
+        while not inside and time.monotonic() < deadline:
+            live = directory / "live"
+            inside.extend(
+                p.read_text() for p in live.glob("*.json") if p.stat().st_size
+            )
+            time.sleep(0.02)
+        return 1  # it fails: its facts go with the answer all the same
+
+    host.container = run
+    host.once()
+    assert asked == [host.image] and json.loads(inside[0])["class"] == "image"
+    assert host.facts["ledger"]["kind"] == "build"
+    assert not list((directory / "live").iterdir())
+    (kept,) = map(json.loads, (directory / "jobs.jsonl").read_text().splitlines())
+    assert kept["state"] == "failed"
 
 
 def test_a_failed_build_says_it_too(world: dict[str, Any]) -> None:
@@ -570,10 +643,12 @@ def test_a_failed_build_prints_its_facts(capsys: pytest.CaptureFixture[str]) -> 
     from piceli.k8s.cli.build import _failed_receipt
 
     error = RuntimeError("cargo")
-    error.steps, error.host_load = [STEPS[1]], LOAD  # type: ignore[attr-defined]
+    error.steps = [STEPS[1]]  # type: ignore[attr-defined]
+    error.machine = {"host_load": LOAD, "cpu": {"peak_cores": 3}}  # type: ignore[attr-defined]
     with _failed_receipt(error, CACHE):
         pass
     facts = _failed_facts(capsys.readouterr().out.splitlines()[-1:])
     assert facts["cache"]["evicted_count"] == 1
     assert facts["host_load"]["end"]["load1"] == 9.0
+    assert facts["cpu"] == {"peak_cores": 3}
     assert _failed_facts([]) == {}

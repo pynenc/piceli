@@ -1,6 +1,6 @@
 """What a machine did to a run or a build: memory and load, measured (0.143.0).
 
-Two readings, used by the development run's wrapper (:mod:`piceli.dev.pod`,
+Readings used by the development run's wrapper (:mod:`piceli.dev.pod`,
 which bundles this file) and by image build steps:
 
 - :class:`MemoryWatch`: the most memory a cgroup (a container) held while
@@ -8,6 +8,11 @@ which bundles this file) and by image build steps:
   cache too, which the kernel gives back under pressure, so a build that reads
   much can touch its limit without needing it. The ``anon`` peak beside it is
   what programs allocated and cannot be given back; it is sampled.
+- :class:`CpuWatch` (0.145.0): the cores it used, on average and in its busiest
+  minute. On a machine with more work than cores a job gets less than it would
+  use alone, so both are then too low.
+- :class:`TreeWatch` (0.145.0): the same two for a command and everything it
+  starts, without a container (``piceli dev exec``).
 - :func:`host_load`: the machine's load, free memory and memory pressure now.
   Inside a container these are the machine's, not the container's (with Docker
   Desktop: its virtual machine's).
@@ -25,13 +30,19 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 CGROUP = Path("/sys/fs/cgroup")
 PROC = Path("/proc")
+_TICKS = os.sysconf("SC_CLK_TCK")
 #: Seconds between two samples of a cgroup's memory.
 SAMPLE_SECONDS = 0.5
+#: Seconds between two readings of the CPU time used, and the span whose
+#: highest average is the peak: shorter bursts say little of what a job needs.
+CPU_SECONDS = 5.0
+PEAK_SECONDS = 60.0
 
 
 def _read(path: Path) -> str:
@@ -128,6 +139,180 @@ class MemoryWatch:
             "source": "kernel" if kernel else "sampled",
             **({"anon_peak_bytes": self.anon} if self.anon else {}),
             **({"limit_bytes": limit} if limit else {}),
+        }
+
+
+def _cpu_seconds(cgroup: Path) -> float | None:
+    """The CPU time a cgroup used so far. ``None`` for the machine's own
+    (outside a container): it says nothing of one job."""
+    if not _read(cgroup / "memory.current"):
+        return None
+    match = re.search(r"^usage_usec (\d+)$", _read(cgroup / "cpu.stat"), re.MULTILINE)
+    return int(match[1]) / 1e6 if match else None
+
+
+def _children_seconds() -> float:
+    """The CPU time of this process's ended children, theirs included."""
+    now = os.times()
+    return now.children_user + now.children_system
+
+
+class CpuWatch:
+    """0.145.0: the cores used from ``start()`` to ``stop()``.
+
+    ``read`` gives the CPU seconds used so far (default: the cgroup's).
+    Outside a container only the average is known, of the commands that ended.
+    ``stop()``: ``average_cores`` and, when it could be sampled,
+    ``peak_cores``, the average of the busiest :data:`PEAK_SECONDS`.
+    """
+
+    def __init__(
+        self,
+        *,
+        cgroup: Path | None = None,
+        read: Callable[[], float | None] | None = None,
+        every: float = CPU_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        where = CGROUP if cgroup is None else cgroup
+        self.read = read or (lambda: _cpu_seconds(where))
+        self.every = every
+        self.clock = clock
+        self.seen: list[tuple[float, float]] = []
+        self.first: tuple[float, float] | None = None
+        self.peak = 0.0
+        self._children = 0.0
+        self._began = 0.0
+        self._done = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def sample(self) -> None:
+        used = self.read()
+        if used is None:
+            return
+        at = self.clock()
+        if self.seen:
+            used = max(used, self.seen[-1][1])  # a process that left the sum
+        self.seen.append((at, used))
+        self.first = self.first or (at, used)
+        while len(self.seen) > 1 and at - self.seen[1][0] >= PEAK_SECONDS:
+            self.seen.pop(0)
+        since, before = self.seen[0]
+        if at - since >= PEAK_SECONDS:
+            self.peak = max(self.peak, (used - before) / (at - since))
+
+    def start(self) -> CpuWatch:
+        self._began, self._children = self.clock(), _children_seconds()
+        self.sample()
+        if self.first is not None:
+            self._thread = threading.Thread(
+                target=self._loop, name="piceli-cpu", daemon=True
+            )
+            self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        while not self._done.wait(self.every):
+            self.sample()
+
+    def stop(self) -> dict[str, float]:
+        self._done.set()
+        if self._thread is not None:
+            self._thread.join(2)
+            self._thread = None
+            self.sample()
+        return self.report()
+
+    def report(self) -> dict[str, float]:
+        if self.first is None:
+            spent = _children_seconds() - self._children
+            lasted = self.clock() - self._began
+            if spent <= 0 or lasted <= 0:
+                return {}
+            return {"average_cores": round(spent / lasted, 2)}
+        (began, before), (at, used) = self.first, self.seen[-1]
+        if at <= began:
+            return {}
+        average = (used - before) / (at - began)
+        return {
+            "average_cores": round(average, 2),
+            # Shorter than one span: all of it is its busiest part.
+            "peak_cores": round(max(average, self.peak), 2),
+        }
+
+
+class TreeWatch:
+    """0.145.0: the cores and the memory of process ``pid`` and everything it
+    started, from ``/proc`` (Linux; elsewhere only the average cores, once
+    the command ended). A process that left the tree (a daemon) is not in it.
+    """
+
+    def __init__(
+        self, pid: int, *, proc: Path | None = None, every: float = 2.0
+    ) -> None:
+        self.pid = pid
+        self.proc = PROC if proc is None else proc
+        self.memory = 0
+        self.cpu = CpuWatch(read=self._look, every=every)
+
+    def _look(self) -> float | None:
+        parents: dict[int, int] = {}
+        times: dict[int, float] = {}
+        for entry in self.proc.glob("[0-9]*/stat"):
+            # The name, in brackets, may hold spaces and brackets itself.
+            fields = _read(entry).rpartition(")")[2].split()
+            if len(fields) > 14:
+                pid = int(entry.parent.name)
+                parents[pid] = int(fields[1])
+                times[pid] = sum(int(i) for i in fields[11:15]) / _TICKS
+        if self.pid not in parents:
+            return None if not self.cpu.seen else self.cpu.seen[-1][1]
+        tree, more = {self.pid}, True
+        while more:
+            found = {p for p, parent in parents.items() if parent in tree} - tree
+            tree |= found
+            more = bool(found)
+        held = 0
+        for pid in tree:
+            match = re.search(
+                r"^RssAnon:\s+(\d+) kB", _read(self.proc / str(pid) / "status"), re.M
+            )
+            held += int(match[1]) * 1024 if match else 0
+        self.memory = max(self.memory, held)
+        return sum(times[pid] for pid in tree)
+
+    def start(self) -> TreeWatch:
+        self.cpu.start()
+        return self
+
+    def stop(self) -> dict[str, Any]:
+        """``average_cores``, ``peak_cores`` and ``anon_peak_bytes``."""
+        found: dict[str, Any] = dict(self.cpu.stop())
+        return {**found, **({"anon_peak_bytes": self.memory} if self.memory else {})}
+
+
+class MachineWatch:
+    """0.145.0: what the machine did to the work of one container, from
+    ``start()`` to ``stop()``: ``host_load`` at both ends, ``memory``
+    (:class:`MemoryWatch`) and ``cpu`` (:class:`CpuWatch`)."""
+
+    def __init__(self, cgroup: Path | None = None) -> None:
+        self.memory = MemoryWatch(whole=True, cgroup=cgroup)
+        self.cpu = CpuWatch(cgroup=cgroup)
+        self.load: dict[str, Any] = {}
+
+    def start(self) -> MachineWatch:
+        self.load = {"start": host_load()}
+        self.memory.start()
+        self.cpu.start()
+        return self
+
+    def stop(self) -> dict[str, Any]:
+        memory, cpu = self.memory.stop(), self.cpu.stop()
+        return {
+            "host_load": {**self.load, "end": host_load()},
+            **({"memory": memory} if memory else {}),
+            **({"cpu": cpu} if cpu else {}),
         }
 
 
@@ -253,4 +438,25 @@ def memory_attributes(prefix: str, memory: Any) -> dict[str, Any]:
     return found
 
 
-__all__ = ["MemoryWatch", "host_load", "load_attributes", "memory_attributes"]
+def cpu_attributes(prefix: str, cpu: Any) -> dict[str, Any]:
+    """:meth:`CpuWatch.report` as span attributes: ``<prefix>.average_cores``
+    and ``<prefix>.peak_cores``."""
+    if not isinstance(cpu, dict):
+        return {}
+    return {
+        f"{prefix}.{key}": cpu[key]
+        for key in ("average_cores", "peak_cores")
+        if _amount(cpu.get(key))
+    }
+
+
+__all__ = [
+    "CpuWatch",
+    "MachineWatch",
+    "MemoryWatch",
+    "TreeWatch",
+    "cpu_attributes",
+    "host_load",
+    "load_attributes",
+    "memory_attributes",
+]

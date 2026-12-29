@@ -3766,8 +3766,8 @@ def main(
     timeline = Timeline()
     timeline.phase("upload")
     # 0.143.0: what the machine did to the run; the container is the run's own.
-    memory = measure.MemoryWatch(whole=True, cgroup=CGROUP).start()
-    load = {"start": measure.host_load()}
+    # 0.145.0: and the cores it used.
+    machine = measure.MachineWatch(CGROUP).start()
     durations: dict[str, float] = {}
     result: dict[str, Any] = {
         "schema": SCHEMA,
@@ -4682,10 +4682,7 @@ def main(
             if ended_by["name"] == "SIGKILL" and memory_kills() > kills:
                 # 0.138.0: the kernel counted it, so it was its memory limit.
                 result.update(out_of_memory(memory_limit(), build_jobs))
-    measured = memory.stop()
-    if measured:
-        result["memory"] = measured
-    result["host_load"] = {**load, "end": measure.host_load()}
+    result.update(machine.stop())
     durations["total"] = round(clock() - began, 3)
     result["timeline"] = timeline.close()
     emit(RESULT_MARKER + json.dumps(result, sort_keys=True))

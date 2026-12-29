@@ -393,10 +393,13 @@ def build_facts(value: Any) -> dict[str, Any]:
     """0.143.0: what a build's receipt says of its machine and its cache, as
     far as it is valid (it may come from a build host): ``host_load``
     (``start``, ``end``: :func:`piceli.dev.measure.host_load`) and ``cache``
-    (its check before the build: :mod:`piceli.artifacts.cache_budget`)."""
+    (its check before the build: :mod:`piceli.artifacts.cache_budget`);
+    0.145.0: ``cpu`` and ``memory``, what the whole build used, and
+    ``ledger`` (:mod:`piceli.dev.ledger`)."""
     import math
 
     from piceli.artifacts.cache_budget import UNLIMITED
+    from piceli.dev.ledger import clean, number
 
     if not isinstance(value, Mapping):
         return {}
@@ -422,6 +425,22 @@ def build_facts(value: Any) -> dict[str, Any]:
             load[when] = found
     if load:
         facts["host_load"] = load
+    # 0.145.0: what the whole build used, and what the ledger says of it.
+    for key, names in (
+        ("cpu", ("average_cores", "peak_cores")),
+        ("memory", ("peak_bytes", "anon_peak_bytes")),
+    ):
+        item = value.get(key)
+        used = {
+            name: item[name]
+            for name in names
+            if isinstance(item, Mapping) and 0 < number(item.get(name)) <= _MAX_BYTES
+        }
+        if used:
+            facts[key] = used
+    ledger = clean(value.get("ledger"))
+    if ledger:
+        facts["ledger"] = ledger
     report = value.get("cache")
     if isinstance(report, Mapping):
         cache: dict[str, Any] = {

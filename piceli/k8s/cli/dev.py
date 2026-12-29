@@ -31,6 +31,7 @@ import getpass
 import os
 import re
 import socket
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -445,6 +446,7 @@ def run(
     if node is not None and node != dev.node:
         reject("dev-run-invalid", f"--node {node}: runs go to the builder {dev.node}")
     from piceli.dev.hosts import UNAVAILABLE, HostState, candidates, probe
+    from piceli.dev.ledger import home_of
 
     probed: list[HostState] = []
 
@@ -514,9 +516,12 @@ def run(
                                 + "; ".join(drift)
                                 + "); piceli cluster init applies it"
                             )
+                    # 0.145.0: the machine's ledger is kept by the docker
+                    # host declared on the same machine (none: no ledger).
                     result = run_on(
                         port, installed, request, say=say,
                         log=None if quiet else say, host=chosen,
+                        ledger=home_of(chosen, dev),
                     )  # fmt: skip
             else:
                 from piceli.dev.hosts import DockerPort, NativePort
@@ -529,6 +534,7 @@ def run(
                 result = run_on(
                     host_port, dev, request, say=say,
                     log=None if quiet else say, host=chosen,
+                    ledger=home_of(chosen, dev),
                 )  # fmt: skip
         except DevError as error:
             reject(error.code, str(error))
@@ -997,14 +1003,47 @@ def _held_queue(
         )
 
 
-def _let_go(queue: Any, record: Any, host: str) -> bool:
+@contextmanager
+def _ledger_left(
+    queue: Any, home: Any, record: Any, entered: Any = None
+) -> Iterator[None]:
+    """0.145.0: around the release of the hold ``record``: its entry leaves
+    the machine's ledger once it is released, and its facts go with its
+    report. Without a report it leaves here."""
+    from piceli.dev.ledger import leave_hold
+
+    if home is None or record is None:
+        yield
+        return
+    queues = [queue, *(mate for _host, mate in getattr(queue, "mates", ()))]
+    reports = [r for q in queues if (r := getattr(q, "report", None)) is not None]
+    lock = threading.Lock()
+    facts: dict[str, dict[str, Any]] = {}
+
+    def leave(_record: Any = None) -> dict[str, Any]:
+        with lock:  # one entry a machine, however many of its hosts report
+            if not facts:
+                facts["said"] = leave_hold(home, record, entered)
+            return facts["said"]
+
+    for report in reports:
+        report.ledger = leave
+    yield
+    if not reports:
+        leave()
+
+
+def _let_go(
+    queue: Any, record: Any, host: str, home: Any = None, entered: Any = None
+) -> bool:
     """0.103.0: end this command's own hold (one taken since by someone else
     stays); said, also when the host cannot be reached (it then ends at
     its ``until``)."""
     from piceli.dev.model import DevError
 
     try:
-        released = bool(queue.release_hold(only=record))
+        with _ledger_left(queue, home, record, entered):
+            released = bool(queue.release_hold(only=record))
     except DevError as error:
         say(
             f"build host {host}: the hold could not be removed ({error}); it ends "
@@ -1126,14 +1165,19 @@ def _hold(
     import subprocess
 
     from piceli.dev import hosts as dev_hosts
+    from piceli.dev.ledger import LedgerJob, enter_hold, home_of
     from piceli.dev.model import DevError, parse_seconds
+
+    home = home_of(chosen, dev)  # 0.145.0: the machine's ledger
+    entered: LedgerJob | None = None
 
     if release:
         if command:
             reject("dev-hold-invalid", "--release runs no command")
         try:
             found = queue.hold()
-            released = queue.release_hold()
+            with _ledger_left(queue, home, found):
+                released = queue.release_hold()
         except DevError as error:
             reject(error.code, str(error))
         say(
@@ -1179,6 +1223,7 @@ def _hold(
             + (dev_hosts.hold_text(current) if current else "held by someone else"),
             hold=current,
         )
+    entered = enter_hold(home, record)  # returns at once
     where = dev_hosts.machine_text(chosen)  # 0.105.0
     say(
         f"build host {host}: {dev_hosts.hold_text(record)}"
@@ -1221,16 +1266,20 @@ def _hold(
                     say(f"build host {host}: {command[0]} did not start ({error})")
                     code = 127
     except KeyboardInterrupt:
-        _let_go(queue, record, host)
+        _let_go(queue, record, host, home, entered)
         say(f"build host {host}: interrupted")
         raise typer.Exit(EXIT_FAILED) from None
     except DevError as error:  # the host stopped answering: no hold left behind
-        _let_go(queue, record, host)
+        _let_go(queue, record, host, home, entered)
         reject(error.code, str(error))
     if command:
         say(f"build host {host}: {command[0]} exited {code}")
-        result |= {"exit_code": code, "released": _let_go(queue, record, host)}
+        result |= {
+            "exit_code": code,
+            "released": _let_go(queue, record, host, home, entered),
+        }
     else:
+        entered.wait()  # the entry is on its way: it outlives this command
         say(
             f"build host {host}: held until {record['until']} (piceli dev hold "
             f"--host {host} --release ends it sooner)"
@@ -1239,6 +1288,98 @@ def _hold(
         emit_json(result)
     if code:
         raise typer.Exit(code)
+
+
+@app.command("exec")
+def exec_(
+    cluster: ClusterOption,
+    host: Annotated[
+        str,
+        typer.Option("--host", help="A declared build host of the machine it runs on"),
+    ],
+    command: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="The command, after --; it runs here, at once, with this "
+            "terminal (with --json its stdout goes to stderr)",
+            show_default=False,
+        ),
+    ] = None,
+    class_: Annotated[
+        str, typer.Option("--class", help="round, agent or normal")
+    ] = "normal",
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name",
+            help="What it is called; commands of one name share what they are "
+            "expected to use (default: the program's name, and only the same "
+            "words share it)",
+        ),
+    ] = None,
+    cores: Annotated[
+        str | None,
+        typer.Option("--cores", help="Cores expected until it ran once (8, 500m)"),
+    ] = None,
+    memory: Annotated[
+        str | None,
+        typer.Option("--memory", help="Memory expected until it ran once (16Gi)"),
+    ] = None,
+    measure_unit: Annotated[
+        str | None,
+        typer.Option(
+            "--measure-unit",
+            help="A systemd service that does the work for it (nix-daemon.service): "
+            "what it uses is counted too",
+        ),
+    ] = None,
+    requester: Annotated[
+        str | None,
+        typer.Option(
+            "--requester",
+            help="Who runs it (default PICELI_DEV_REQUESTER or user-host)",
+        ),
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Run a command that Piceli does not start itself (a nix build, host
+    tests) with an entry in its machine's ledger (0.145.0). It never waits;
+    its exit code is this command's."""
+    from piceli.dev.command import CLASSES, UNIT, run_command
+    from piceli.dev.model import bytes_of, cpu_of
+
+    if not command:
+        reject("dev-exec-invalid", "give the command after --")
+    if class_ not in CLASSES:
+        reject("dev-exec-invalid", f"--class is one of {', '.join(CLASSES)}")
+    if cores is not None and cpu_of(cores) <= 0:
+        reject("dev-exec-invalid", "--cores is a CPU quantity (8, 500m)")
+    if memory is not None and bytes_of(memory) <= 0:
+        reject("dev-exec-invalid", "--memory is a size (16Gi)")
+    if measure_unit is not None and not UNIT.fullmatch(measure_unit):
+        reject("dev-exec-invalid", "--measure-unit is a service (nix-daemon.service)")
+    dev = load_cluster(cluster).dev
+    chosen = dev.host(host) if dev is not None else None
+    if chosen is None:
+        reject("dev-host-unknown", f"no build host {host!r} is declared")
+    result = run_command(
+        chosen,
+        dev,
+        command,
+        class_=class_,
+        name=name,
+        cores=cpu_of(cores) if cores else None,
+        memory=bytes_of(memory) if memory else None,
+        unit=measure_unit,
+        requester=requester_label(requester),
+        traceparent=_caller_trace(),
+        say=say,
+        stdout=2 if as_json else None,
+    )
+    if as_json:
+        emit_json(result)
+    if result["exit_code"]:
+        raise typer.Exit(result["exit_code"])
 
 
 @app.command("status")
@@ -1254,6 +1395,10 @@ def status(
 
     with _port(cluster, transport, allow_exec, exec_sha256) as (port, dev):
         view = queue_view(port, dev, time.time())
+    from piceli.dev.ledger import homes, view_lines, views
+
+    # 0.145.0: every job on each machine, what it holds and what is free.
+    view["ledger"] = views(homes(dev))
     scheduler = view["scheduler"]
     say(
         f"dev builds on {view['node']}: {len(view['running'])}/{view['slots']} slots busy, "
@@ -1288,6 +1433,9 @@ def status(
         )
         # 0.53.0: what each lineage held at that time, and which run held it.
         for line in lineage_lines(cache, time.time()):
+            say(line)
+    for machine in view["ledger"]:
+        for line in view_lines(machine):
             say(line)
     if as_json:
         emit_json(view)

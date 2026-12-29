@@ -607,6 +607,87 @@ status (`queue_history`). Records stay after the run ends; runs from before
 and p90 of the wait per host and priority (*Cycle report* in
 [GitOps](gitops.md)).
 
+(machine-ledger)=
+## One ledger for the whole machine (0.145.0)
+
+Development runs, image builds, holds and the commands you start yourself are
+each let in by a rule of their own, and none knows of the others. So one
+machine can end up with a run, four builds and a `nix build` at once, and all of
+them become slow.
+
+The ledger lists every job of a machine in one place: what it is expected to
+use, what it used, and how long it would have waited in one queue for the whole
+machine. **It is a shadow: it holds nobody back.** Use it to see whether one
+queue would help before you have one.
+
+`piceli dev status` shows it:
+
+```text
+ledger of web-1 (shadow, holds nobody back): 14.0 cores, 30.0 GiB expected of 16.0 cores, 62.7 GiB; free: 2.0 cores, 32.7 GiB
+  run 20261229t112501-4be1 agent-1 (round, rust): 8.0 cores, 18.0 GiB, learned, 6 min
+  build 7c1f builder (image, web): 6.0 cores, 12.0 GiB, learned, 2 min
+  command exec-20261229t112903-51aa-09f1 ci (round, nix): 8.0 cores, 16.0 GiB, declared, 1 min; would still be waiting
+```
+
+**Which jobs are in it.** Development runs, image builds of `piceli builder
+serve` and holds enter on their own. Not in it: image builds that run as a Job
+in the cluster, and a builder's Nix publishes and release steps.
+
+**Where it is.** On the machine, so it also works while the cluster's API server
+is down: in the volume `piceli-machine-ledger` of a docker host, which runs and
+builds never mount, or in `state_dir/ledger` of a native host. The cluster's
+builder node, and a native host, use the docker host that declares the same
+`machine`. A builder node without such a docker host has no ledger. A ledger that
+cannot be reached costs one line on stderr and nothing else.
+
+**What a job is expected to use** is the highest of the last five runs of the
+same command: the cores of the busiest minute, and the memory its programs held.
+Until it ran once, the declared values count (`cpu` and `memory` of the profile
+or the host). On a machine with more work than cores a job gets fewer cores than
+it would use alone, so the learned number is then too low.
+
+### A command Piceli does not start: `piceli dev exec`
+
+```bash
+# Until it ran once, the numbers you give are expected; then what it used.
+piceli dev exec --host web-1 --class round --cores 8 --memory 16Gi \
+  --name site --measure-unit nix-daemon.service -- nix build .#site
+```
+
+The command starts at once, on the machine you are on, with your terminal. The
+exit code is the command's. The entry ends when the command does, or when
+`piceli dev exec` itself is killed.
+
+- `--name`: commands of one name share what they are expected to use. Without it
+  only the same words do, and a command with a new path in it is always new.
+- `--measure-unit`: `nix build` asks a system service to do the work, so
+  the command itself uses nearly nothing. This adds what the service used,
+  including what it did for others at the same time.
+- Use is measured on Linux, when you are on the host's own machine. From another
+  one (`piceli dev exec --host web-1 -- ssh web-1 ...`) the entry is there, but
+  nothing is measured and the declared numbers stay. On macOS only the average
+  cores are known.
+- With `BuildHost(report=...)` the command is sent as a trace of one span. It
+  has the name, never the command's words.
+
+### How long it would have waited
+
+The shadow queue is simple on purpose. Jobs start in the order they came. Each
+starts once its expected cores and memory fit beside those that still run, nobody
+overtakes, and a hold takes the whole machine. Each job lasts as long as it
+really did.
+
+A short job is often over before the one it would have waited for. Its wait is
+then marked `open`, with an estimate from how long that other command usually
+takes.
+
+So read the wait as an estimate, and rather a high one: on a crowded machine
+every job lasted longer than it would have in a queue. A job whose use is not
+known takes no room, and `committed.unknown` counts those. The span also has the
+plain facts (expected, measured, committed, class), so you can work out
+another rule from the same data. {ref}`The attributes <ledger-attributes>` have
+the names and an example query.
+
 ## The shared cache
 
 Each run builds in a **lineage**: a stable directory holding the synced
@@ -1064,6 +1145,10 @@ in the environment of `piceli dev run` puts the run in its caller's trace.
   `memory_pressure_full` (percent of the last 10 seconds in which some or all
   work waited for memory), on macOS `memory_pressure_level`. With Docker Desktop
   it is the virtual machine's.
+- `cpu` (0.145.0): `average_cores`, and `peak_cores`, the average of the busiest
+  minute. A native host gives only the average.
+- `ledger` (0.145.0): what the machine's ledger says of the run
+  ({ref}`above <machine-ledger>`); absent when the machine has none.
 - `cache.cold` (0.143.0): why the build did not start warm; see
   {ref}`below <why-a-run-was-cold>`.
 - `queue` (0.143.0, docker and native hosts): how many runs were `running` and
@@ -1339,6 +1424,7 @@ push another's out. The plan lists them under `tag_patterns`.
 | `dev-artifacts-too-large` | The command passed, but files that match `--artifact` do not fit in the limit (0.129.0) | Raise `--artifact-max`, or copy fewer or smaller files |
 | `dev-cache-clear-failed` | `dev cache clear`'s Job ended without a result | Check its pod in `piceli-dev`; run it again |
 | `dev-registry-src-damaged` | A crate's extracted source in the cargo home was damaged again after a fresh extraction, or could not be removed (0.77.0) | Check the build host's disk and memory; `piceli dev cache clear --registry-src` |
+| `dev-exec-invalid` | `piceli dev exec` got no command after `--`, or an option it cannot use (0.145.0) | Correct the option the message names |
 | `dev-run-timed-out` | Over the profile's `timeout` (process group killed) | Split the command or find what hangs |
 | `dev-cache-over-cap` | The run's lineage grew past its cap (the budget less the rest of the cache), or grew while the cache's disk was under 15% free, and no other run held a lineage (0.53.0: while others do, the run pauses or continues instead); the run was stopped and the lineage evicted | Run again (cold); if it repeats, raise `cache_size` or `cache_budget`, or give the build host its own `BuildHost(cache_max="300Gi")` (0.48.0) |
 | `dev-cache-no-room` | 0.131.0: refused before the command started: the build is expected to leave the cache's disk under 15% free, or to be larger than the cache's budget, even with every idle lineage evicted and every running run ended | Free the disk, or raise the budget it names |

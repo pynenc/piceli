@@ -51,6 +51,17 @@ def _load(value: Any) -> dict[str, Any]:
     return load_attributes("piceli.build.host.load", value)
 
 
+def _ledger(build: Mapping[str, Any]) -> dict[str, Any]:
+    """0.145.0: the cores the build used, and what its machine's ledger says."""
+    from piceli.dev.ledger import ledger_attributes, measured_of
+    from piceli.dev.measure import cpu_attributes
+
+    return {
+        **cpu_attributes("piceli.build.cpu", build.get("cpu")),
+        **ledger_attributes(build.get("ledger"), measured_of(build)),
+    }
+
+
 def _memory(prefix: str, value: Any) -> dict[str, Any]:
     from piceli.dev.measure import memory_attributes
 
@@ -261,6 +272,7 @@ def describe(
             else None,
             **_biggest(steps),
             **_load(build.get("host_load")),
+            **_ledger(build),
             **_cache(build.get("cache")),
             **_queue(build),
             "piceli.build.stage": build.get("stage") if result != "success" else None,

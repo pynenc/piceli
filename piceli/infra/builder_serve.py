@@ -966,6 +966,10 @@ class BuilderServe:
     #: The current build's toolchain versions (``{tool: version}``), from
     #: its receipt.
     toolchains: dict[str, str] = field(default_factory=dict)
+    #: 0.145.0: where the machine's ledger is, given the builder image
+    #: (:mod:`piceli.dev.ledger`); ``None``: builds are in none. ``_entry``: the build in hand's.
+    ledger: Callable[[str], Any] | None = None
+    _entry: Any = None
     #: 0.25.0: publishes NixReleases (:class:`piceli.infra.nix_releases.Publisher`)
     #: to the caches it holds the keys of; ``None``: claims no publish.
     publisher: Any = None
@@ -1716,16 +1720,25 @@ class BuilderServe:
         self.symbol_ids = []
         self._progress = self._reporter(build, tail)
         self.building = build  # 0.103.0: its container's label
+        if self.ledger is not None:  # 0.145.0: returns at once
+            from piceli.dev.ledger import LedgerJob, build_job
+
+            job = build_job(self.host, entry)
+            self._entry = LedgerJob(self.ledger(self.image), job, self.say).enter()
         try:
             # 0.70.0: the claim is renewed on a timer, not only by log lines.
             with self._progress.alive():
                 images = self.build(entry, tail)
+            self._leave_ledger("passed")
         except builds.Cancelled:
+            self._leave_ledger("cancelled")
             self._stopped(build, began)
             return build
         except BuildFailed as error:
             from piceli.dev.pod import health_signal
             from piceli.gitops.state import build_failed_request
+
+            self._leave_ledger("cancelled" if error.early else "failed")
 
             text = failing_output((error.tail or "\n".join(tail)).splitlines())
             stage = self._progress.current if self._progress is not None else None
@@ -1765,6 +1778,7 @@ class BuilderServe:
             return build
         finally:
             self.building = None
+            self._leave_ledger("ended")  # any other error; else already left
         from piceli.gitops.state import built_request
         from piceli.infra import provenance
 
@@ -1855,6 +1869,18 @@ class BuilderServe:
             )
         except Exception:
             pass
+
+    def _leave_ledger(self, state: str) -> None:
+        """0.145.0: the build in hand ended: so does its ledger entry, whose
+        facts go with the answer (``facts``)."""
+        from piceli.dev.ledger import measured_of
+
+        entry, self._entry = self._entry, None
+        if entry is None:
+            return
+        found = entry.leave(measured_of(self.facts), state)
+        if found:
+            self.facts = {**self.facts, "ledger": found}
 
     def _stage(self, name: str) -> None:
         if self._progress is not None:

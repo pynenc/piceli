@@ -827,9 +827,10 @@ def run_spec_build(
     ran_steps: list[dict[str, Any]] = []
     declared = NodeFacts.from_dict(request.facts) if request.facts else None
     build_start = time.time()  # 0.78.0: every step's start_seconds counts from it
-    from piceli.dev.measure import host_load
+    from piceli.dev.measure import MachineWatch
 
-    load = {"start": host_load()}  # 0.143.0: the machine, before and after
+    # 0.143.0: the machine before and after; 0.145.0: what the build used.
+    machine = MachineWatch().start()
     #: 0.114.0: each platform's steps once built (a failure lists them).
     built_steps: dict[str, list[dict[str, Any]]] = {}
 
@@ -881,7 +882,7 @@ def run_spec_build(
             # 0.75.0: the steps that ran, the failing one last (0.114.0:
             # those of the platforms built, in the order of `platforms`).
             failed.steps_started_at = _iso_ms(build_start)  # type: ignore[attr-defined]
-            failed.host_load = {**load, "end": host_load()}  # type: ignore[attr-defined]
+            failed.machine = machine.stop()  # type: ignore[attr-defined]
             failed.steps = [  # type: ignore[attr-defined]
                 *(
                     dict(item)
@@ -1031,7 +1032,7 @@ def run_spec_build(
         "steps": ran_steps,
         # 0.142.0: what each step's ``start_seconds`` counts from.
         "steps_started_at": _iso_ms(build_start),
-        "host_load": {**load, "end": host_load()},
+        **machine.stop(),
     }
     if shared:
         built["shared_commands"] = shared

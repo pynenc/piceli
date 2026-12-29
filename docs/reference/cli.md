@@ -103,6 +103,7 @@ Every `piceli` command with its options and its contract: what it reads and writ
 | [`piceli cycle report`](#cli-cycle-report) | Push to running and checked per target: p50, p90, count, slowest phase and slowest cycle, from the controller's history and local records; with --cluster, the queue wait of its dev runs per build host and priority. | reads | no |
 | [`piceli dev cache clear`](#cli-dev-cache-clear) | Empty free lineages' cargo targets (a corrupted cache); busy ones are skipped. | writes | no |
 | [`piceli dev cancel`](#cli-dev-cancel) | Cancel a queued or running run (its Job and pod are deleted). | writes | no |
+| [`piceli dev exec`](#cli-dev-exec) | Run a command that Piceli does not start itself (a nix build, host tests) with an entry in its machine's ledger (0.145.0). It never waits; its exit code is this command's. | none | no |
 | [`piceli dev hold`](#cli-dev-hold) | Hold a build host (0.103.0): no new dev run or builder build starts there; wait for the running ones to end; with -- CMD run it while holding. 0.104.0: also the cluster's builder node, which holds every docker or native host that declares the same machine. | none | no |
 | [`piceli dev hosts`](#cli-dev-hosts) | Each declared build host: up or down (why), platforms, slots, runs and queue; a docker or native host's cache and lineages (0.103.0: its hold). | reads | no |
 | [`piceli dev logs`](#cli-dev-logs) | A run's output (stdout): live, or the recorded tail of a finished run. | reads | no |
@@ -1522,6 +1523,35 @@ Cancel a queued or running run (its Job and pod are deleted).
 - **Output contract:** conforms
 - **Notes:** Only your own runs (the run id dev run printed); the run ends as dev-run-cancelled. dev-run-unknown when it is not queued or running.
 
+(cli-dev-exec)=
+### `piceli dev exec`
+
+Run a command that Piceli does not start itself (a nix build, host tests) with an entry in its machine's ledger (0.145.0). It never waits; its exit code is this command's.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--cluster` | text | env `PICELI_DEV_CLUSTER` | MODULE:ATTR of the piceli.infra.Cluster with dev=DevBuilds(...) (or PICELI_DEV_CLUSTER) |
+| `--host` | text | required | A declared build host of the machine it runs on |
+| `COMMAND` | text |  |  |
+| `--class` | text | `normal` | round, agent or normal |
+| `--name` | text |  | What it is called; commands of one name share what they are expected to use (default: the program's name, and only the same words share it) |
+| `--cores` | text |  | Cores expected until it ran once (8, 500m) |
+| `--memory` | text |  | Memory expected until it ran once (16Gi) |
+| `--measure-unit` | text |  | A systemd service that does the work for it (nix-daemon.service): what it uses is counted too |
+| `--requester` | text |  | Who runs it (default PICELI_DEV_REQUESTER or user-host) |
+| `--json` | boolean | `False` | Print one JSON object on stdout |
+
+**Contract**
+
+- **Reads:** MODULE:ATTR (piceli.infra.Cluster with dev=), /proc and the cgroup of --measure-unit, for what it used
+- **Writes:** the machine's ledger (the piceli-machine-ledger volume of a docker host, ledger/ in a native host's state_dir)
+- **Cluster:** none
+- **Approval required:** no
+- **Safe to retry:** no
+- **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object)
+- **Output contract:** conforms
+- **Notes:** 0.145.0. Never contacts the cluster. The command runs on this machine, at once: the ledger is a shadow and holds nobody back, and one that cannot be reached is only said. The exit code is the command's (127: it did not start; 128 and more: a signal ended it). With BuildHost(report=) it is sent as one span. --json prints piceli.dev-exec.v1.
+
 (cli-dev-hold)=
 ### `piceli dev hold`
 
@@ -1783,7 +1813,7 @@ Slots, running and queued runs (with their position), recent runs and cache use.
 
 **Contract**
 
-- **Reads:** MODULE:ATTR (piceli.infra.Cluster with dev=), credential profile
+- **Reads:** MODULE:ATTR (piceli.infra.Cluster with dev=), credential profile, each machine's ledger (0.145.0), through its docker or native host
 - **Writes:** nothing (read-only)
 - **Cluster:** reads
 - **Approval required:** no

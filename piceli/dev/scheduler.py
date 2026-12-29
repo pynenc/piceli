@@ -64,6 +64,7 @@ It runs as a thread of the GitOps controller (``piceli gitops run``), or as
 from __future__ import annotations
 
 import collections
+import json
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -73,6 +74,7 @@ from typing import Any
 from piceli.dev.jobs import (
     CLIENT_AT_ANNOTATION,
     CLIENT_BEATS_ANNOTATION,
+    LEDGER_ANNOTATION,
     PRIORITY_LABEL,
     PROFILE_LABEL,
     QUEUE_TIMEOUT_ANNOTATION,
@@ -372,6 +374,8 @@ class Scheduler:
         self._hold: dict[str, Any] | None = None
         #: 0.142.0: each run's caller's ``traceparent``, from its Job.
         self._callers: dict[str, str] = {}
+        #: 0.145.0: each run's :data:`LEDGER_ANNOTATION`, as last seen.
+        self._ledger: dict[str, str] = {}
         #: 0.143.0: who was ahead of each run (:func:`who_is_ahead`), and the
         #: hold and the running runs at the last tick.
         self._queued: dict[str, dict[str, Any]] = {}
@@ -665,6 +669,8 @@ class Scheduler:
         self.seen.pop(run, None)
         caller = self._callers.pop(run, None)
         ahead = self._queued.pop(run, None)
+        ledger = _ledger_facts(self._ledger.pop(run, None))
+        cpu = result.get("cpu") if result is not None else None
         try:
             self.on_finished(
                 {
@@ -675,6 +681,9 @@ class Scheduler:
                     # 0.143.0: the same.
                     **({"queue": ahead} if ahead else {}),
                     **({"host_load": load} if load else {}),
+                    # 0.145.0: the same.
+                    **({"cpu": cpu} if cpu else {}),
+                    **({"ledger": ledger} if ledger else {}),
                 }
             )
         except Exception:  # telemetry never stops the queue
@@ -706,6 +715,8 @@ class Scheduler:
         current = {run_of(job) for job in jobs}
         for job in jobs:  # 0.142.0: kept: a cancelled run's Job is gone
             notes = (job.get("metadata") or {}).get("annotations") or {}
+            if notes.get(LEDGER_ANNOTATION):  # 0.145.0
+                self._ledger[run_of(job)] = str(notes[LEDGER_ANNOTATION])
             if notes.get(TRACEPARENT_ANNOTATION):
                 self._callers[run_of(job)] = str(notes[TRACEPARENT_ANNOTATION])[:64]
         for run in [r for r in self.seen if r not in current]:
@@ -714,6 +725,8 @@ class Scheduler:
             del self._callers[run]  # its Job is gone and its end was told
         for run in [r for r in self._queued if r not in current]:
             del self._queued[run]
+        for run in [r for r in self._ledger if r not in current]:
+            del self._ledger[run]
         queued, running = [], []
         for job in jobs:
             state = state_of(job)
@@ -818,6 +831,18 @@ class Scheduler:
         }
         self.port.publish(document)
         return document
+
+
+def _ledger_facts(text: str | None) -> dict[str, Any]:
+    """0.145.0: a run's :data:`LEDGER_ANNOTATION` (``{}``: none, or not one)."""
+    from piceli.dev.ledger import MAX_FACTS, clean
+
+    if not text or len(text) > MAX_FACTS:
+        return {}
+    try:
+        return clean(json.loads(text))
+    except ValueError:
+        return {}
 
 
 def alive(document: Mapping[str, Any] | None, now: float) -> bool:

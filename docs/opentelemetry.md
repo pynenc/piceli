@@ -240,6 +240,8 @@ there when they were measured or known:
 | --- | --- |
 | `piceli.build.memory.peak_bytes`, `.anon_peak_bytes`, `.limit_bytes`, `.source`, `.shared`, `.step` | The step that held the most memory, and which one it was. |
 | `piceli.build.host.load.start.*`, `piceli.build.host.load.end.*` | The machine when the build began and ended: `load1`, `load5`, `cpus`, `memory_total_bytes`, `memory_available_bytes`, `memory_pressure_some`, `memory_pressure_full` (percent of the last 10 seconds in which some, or all, of its work waited for memory). |
+| `piceli.build.cpu.average_cores`, `piceli.build.cpu.peak_cores` | (0.145.0) The cores the build used, on average and in its busiest minute. |
+| `piceli.ledger.*` | (0.145.0) What its machine's ledger says of it, for a build on a build host ({ref}`the names <ledger-attributes>`). |
 | `piceli.build.cache.evicted`, `.evicted_units`, `.evicted_for`, `.freed_bytes` | What the check before the build removed from the build cache: how many parts, which, why (`over-budget`, `filesystem-low`) and how much. |
 | `piceli.build.cache.trimmed_units`, `.trimmed_bytes` | Old cargo output removed inside parts that stayed. |
 | `piceli.build.cache.fs_low`, `.fs_free_bytes`, `.over_budget`, `.used_bytes`, `.max_bytes` | The cache and its disk after that check. |
@@ -392,11 +394,65 @@ their queue and sends each finished run as its own trace:
     `.ahead.waiting` and `.ahead.runs` (the first 10: run, requester, priority);
   - `piceli.dev.queue.waited_for.kind` (`run` or `hold`) with `.run`,
     `.priority` and `.requester`, or `.hold` (its reason): what ended the wait;
+- (0.145.0) on the root span the cores the run used, `piceli.dev.cpu.average_cores`
+  and `.peak_cores` (its busiest minute), and what its machine's ledger says
+  of it ({ref}`below <ledger-attributes>`);
 - the event `piceli.dev.run.finished` on the root span (same attributes).
   Its severity is `ERROR` only when the run went wrong. A cancelled run is
   `INFO`: `piceli.dev.state` is `cancelled` and `error.type` says why;
 - histograms `piceli.dev.run.duration` (by profile and state) and
   `piceli.dev.queue.wait` (by priority).
+
+(ledger-attributes)=
+### What a machine's ledger says of a job (0.145.0)
+
+The root span of a development run (`DEV ...`), an image build (`BUILD ...`), a
+hold (`HOLD ...`) and a command of `piceli dev exec` (`EXEC ...`) has the same
+attributes, all starting with `piceli.ledger.`.
+{ref}`One ledger for the whole machine <machine-ledger>` explains them.
+
+| Attribute | Value |
+| --- | --- |
+| `id`, `kind`, `class`, `key` | The entry; `run`, `build`, `hold` or `command`; `round`, `agent`, `normal`, `image` or `hold`; what tells one command from another. |
+| `expected.cores`, `expected.memory_bytes`, `expected.source`, `expected.runs` | What it was expected to use, whether that was `learned`, `declared`, the `whole-machine` (a hold) or not known (`none`), and from how many runs. |
+| `measured.cores`, `measured.memory_bytes` | What it used: the cores of its busiest minute, and the memory its programs held. |
+| `capacity.cores`, `capacity.memory_bytes` | What the machine has. |
+| `committed.jobs`, `.cores`, `.memory_bytes`, `.by` | The jobs already on the machine when it started, what they were expected to use together, and the first 10 of them (id, kind, class, requester). |
+| `committed.unknown`, `committed.held` | How many of them had no known use, and whether the machine was held. |
+| `peak.cores`, `peak.memory_bytes`, `over.seconds` | The most that was committed at once while it ran, itself included, and for how long that was more than the machine has. |
+| `wait.seconds`, `wait.for` | How long it would have waited in one queue, and for which jobs (the first 10). |
+| `wait.open`, `wait.estimate_seconds` | `true`: a job it would have waited for had not ended yet, so the wait is at least `wait.seconds`. The estimate is what it comes to when those jobs last as long as their command usually does; it is left out when that is not known. |
+
+What is not known is left out. A run of the cluster sends the values its client
+last told the cluster, at most 30 seconds old. A hold has them when the command
+that took it, or `--release`, ended it; not when it ran out.
+
+For example, the jobs that would have waited, and whether a run that ended at its
+limit had a machine with too much work (adapt the names to how your store keeps
+attributes):
+
+```sql
+SELECT span_name,
+       attributes['piceli.ledger.id']                 AS job,
+       COALESCE(attributes['piceli.ledger.wait.estimate_seconds'],
+                attributes['piceli.ledger.wait.seconds']) / 60 AS would_wait_minutes,
+       attributes['piceli.ledger.wait.for']           AS behind,
+       attributes['cicd.pipeline.result']             AS result,
+       attributes['piceli.ledger.over.seconds'] / 60  AS over_capacity_minutes
+FROM   spans
+WHERE  attributes['piceli.ledger.id'] IS NOT NULL
+  AND  start_time > now() - INTERVAL '7 days'
+ORDER  BY would_wait_minutes DESC;
+```
+
+A command of `piceli dev exec` on a docker or native host with a `report` is one
+span, `EXEC <name>`: `piceli.dev.exec` (its id), `piceli.dev.exec.name`,
+`piceli.dev.exit_code`, `piceli.dev.requester`, `piceli.dev.priority` (its
+class), `piceli.dev.host`, the `piceli.dev.memory.*`, `piceli.dev.cpu.*` and
+`piceli.dev.host.load.*` of a run, and `cicd.pipeline.result` (`success`,
+`failure` or `cancellation`). `TRACEPARENT` puts it under your own span.
+
+### Runs on docker and native build hosts
 
 **Runs on docker and native build hosts** (0.142.0) never pass through the
 controller. Give the host its own endpoint, with the same `HostReport` a
