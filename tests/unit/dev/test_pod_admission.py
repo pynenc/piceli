@@ -485,17 +485,17 @@ def test_a_seeded_lineage_starts_its_own_programs(tmp_path: Path) -> None:
         {
             "app/.cargo/config.toml": '[source.crates-io]\nreplace-with = "v"\n'
             f'[source.v]\ndirectory = "{vendor.parent}"\n',
-            "app/Cargo.toml": '[package]\nname = "shop"\nversion = "0.1.0"\n'
+            "app/Cargo.toml": '[package]\nname = "my-shop"\nversion = "0.1.0"\n'
             'edition = "2021"\n[dependencies]\ngeometry = "1"\n',
             "app/Cargo.lock": 'version = 3\n\n[[package]]\nname = "geometry"\n'
             'version = "1.0.0"\n'
             'source = "registry+https://github.com/rust-lang/crates.io-index"\n\n'
-            '[[package]]\nname = "shop"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "my-shop"\nversion = "0.1.0"\n'
             'dependencies = [\n "geometry",\n]\n',
             "app/src/main.rs": "fn main() { println!("
             '"{} {}", geometry::one(), env!("CARGO_MANIFEST_DIR")); }\n',
             "app/tests/starts.rs": "#[test]\nfn starts() {\n"
-            '    let program = env!("CARGO_BIN_EXE_shop");\n'
+            '    let program = env!("CARGO_BIN_EXE_my-shop");\n'
             "    let done = std::process::Command::new(program).output();\n"
             '    println!("program {program}");\n'
             '    println!("says {}", String::from_utf8_lossy(&done.unwrap().stdout));\n'
@@ -518,9 +518,9 @@ def test_a_seeded_lineage_starts_its_own_programs(tmp_path: Path) -> None:
         seeded, log = run("w2")
         own = seeded["cache"]["lineage_dir"]
         assert seeded["cache"]["warm"] == "seeded" and own.endswith("/1")
-        assert f"program {own}/target/debug/shop" in log
+        assert f"program {own}/target/debug/my-shop" in log
         assert f"says 1 {own}/tree/app" in log
-        assert "Compiling shop" in log and "Compiling geometry" not in log
+        assert "Compiling my-shop" in log and "Compiling geometry" not in log
         assert "seeded from app-rust/0: the tree's own 1 crate(s)" in log
         assert seeded["cache"]["own_crates_aged"] == 1
         again, log = run("w3")  # once: the next run is warm, and says its origin
