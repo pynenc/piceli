@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -95,6 +96,42 @@ def test_without_the_variables_cargos_default_home_is_named(
     assert _rustc(env, show, "-vV") == ["show", expected, "-vV"]
 
 
+def test_every_variable_reaches_rustc(tmp_path: Path) -> None:
+    """0.146.1: dash, often /bin/sh, drops a name that is no shell name."""
+    show = tmp_path / "show"
+    show.write_text(
+        f"#!{sys.executable}\nimport json, os\nprint(json.dumps(dict(os.environ)))\n"
+    )
+    show.chmod(0o755)
+    startup = tmp_path / "startup"
+    startup.write_text("echo from a startup file\n")
+    given = {
+        "CARGO_HOME": "/c",
+        "CARGO_BIN_EXE_my-tool": "/t/debug/my-tool",
+        "CARGO_PKG_DESCRIPTION": "two words\nand a line ",
+        "BASH_ENV": str(startup),
+        "ENV": str(startup),
+    }
+    env = dict(given)
+    rust_paths.select(env, tmp_path / "cache", [])
+    [line] = _rustc(env, str(show), "-vV")
+    seen = json.loads(line)
+    assert {name: seen.get(name) for name in given} == given
+
+
+def test_a_machine_without_bash_uses_sh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two texts have their own paths: machines may share the cache."""
+    monkeypatch.setattr(os, "access", lambda path, mode: True)
+    with_bash = rust_paths.script()
+    monkeypatch.setattr(os, "access", lambda path, mode: path != "/bin/bash")
+    without = rust_paths.script()
+    assert with_bash.splitlines()[0] == "#!/bin/bash --posix"
+    assert without.splitlines()[0] == "#!/bin/sh"
+    assert with_bash.splitlines()[1:] == without.splitlines()[1:]
+
+
 def test_a_projects_own_wrapper_still_runs(tmp_path: Path, show: str) -> None:
     cache, project = tmp_path / "cache", tmp_path / "project"
     (project / ".cargo").mkdir(parents=True)
@@ -161,7 +198,7 @@ def test_builds_that_start_at_once_share_one_wrapper(tmp_path: Path) -> None:
 
     with ThreadPoolExecutor(8) as pool:
         [path] = set(pool.map(one, range(8)))
-    assert os.access(path, os.X_OK) and path.read_text() == rust_paths.SCRIPT
+    assert os.access(path, os.X_OK) and path.read_text() == rust_paths.script()
     assert list(path.parent.iterdir()) == [path]  # nothing left behind
 
 

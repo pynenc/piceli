@@ -44,9 +44,8 @@ INNER_ENV = "PICELI_INNER_RUSTC_WRAPPER"
 
 #: ``$@`` is ``[WRAPPER...] rustc ARGUMENTS``. The flags go before rustc's
 #: first argument: rustc's last matching mapping wins, so a project's own
-#: ``--remap-path-prefix`` stays in charge.
-SCRIPT = f"""#!/bin/sh
-# Written by Piceli: rustc with fixed names for cargo's folders.
+#: ``--remap-path-prefix`` stays in charge. :func:`script` adds the first line.
+SCRIPT = f"""# Written by Piceli: rustc with fixed names for cargo's folders.
 home=${{CARGO_HOME:-$HOME/.cargo}}
 added=
 for argument; do
@@ -70,9 +69,23 @@ _CONFIGURED = re.compile(
 )
 
 
+def script() -> str:
+    """The wrapper for the machine this runs on, which is where cargo runs.
+
+    Cargo sets variables such as ``CARGO_BIN_EXE_my-tool``. dash, the
+    ``/bin/sh`` of Debian and Ubuntu, drops a variable whose name is no shell
+    name, so bash runs the wrapper where there is one. The other common
+    ``/bin/sh`` (busybox, or bash itself) pass every variable on. ``--posix``:
+    bash reads no ``BASH_ENV`` file, as ``sh`` does not.
+    """
+    bash = os.access("/bin/bash", os.X_OK)
+    return f"#!/bin/{'bash --posix' if bash else 'sh'}\n{SCRIPT}"
+
+
 def install(cache: Path) -> Path:
     """The wrapper script in ``cache``, written once."""
-    digest = hashlib.sha256(SCRIPT.encode()).hexdigest()[:10]
+    text = script()
+    digest = hashlib.sha256(text.encode()).hexdigest()[:10]
     path = cache / "rust-paths" / digest / "rustc"
     if not os.access(path, os.X_OK):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,7 +94,7 @@ def install(cache: Path) -> Path:
         descriptor, part = tempfile.mkstemp(prefix="rustc.", dir=path.parent)
         try:
             with os.fdopen(descriptor, "w") as file:
-                file.write(SCRIPT)
+                file.write(text)
             os.chmod(part, 0o755)
             os.replace(part, path)
         except BaseException:
