@@ -65,6 +65,8 @@ class EnvOutcome:
         ``expect_ready=False``: ``{kind, name, ready, at}``.
     :param chart: 0.134.0: for an environment that installs a Helm chart,
         its ``release``, ``revision``, ``version`` and ``digest``.
+    :param violations: 0.147.0: for ``approval-required``, what is outside the
+        owner's approval policy (:func:`policy_violations`).
     """
 
     state: str
@@ -79,6 +81,7 @@ class EnvOutcome:
     pruned: Mapping[str, Any] | None = None
     expected_not_ready: tuple[Mapping[str, Any], ...] = ()
     chart: Mapping[str, Any] | None = None
+    violations: tuple[str, ...] = ()
 
     @classmethod
     def from_result(cls, value: Any) -> EnvOutcome:
@@ -146,7 +149,29 @@ class EnvOutcome:
             if state == "deployed"
             else (),
             chart=chart_fields(get("chart")),
+            violations=policy_violations(get("policy"))
+            if state == "approval-required"
+            else (),
         )
+
+
+#: What a status, a trace and the history keep of a policy's decision.
+MAX_VIOLATIONS = 20
+MAX_VIOLATION = 256
+
+
+def policy_violations(value: Any) -> tuple[str, ...]:
+    """What a plan has outside the approval policy, as its decision says it
+    (``drift StatefulSet/db (also written by kubectl-set)``), bounded: each
+    starts with its rule."""
+    found = value.get("violations") if isinstance(value, Mapping) else None
+    if not isinstance(found, list | tuple):
+        return ()
+    items = [item[:MAX_VIOLATION] for item in found if isinstance(item, str) and item]
+    if len(items) > MAX_VIOLATIONS:
+        left = len(items) - MAX_VIOLATIONS + 1
+        items = [*items[: MAX_VIOLATIONS - 1], f"and {left} more"]
+    return tuple(items)
 
 
 def chart_fields(value: Any) -> dict[str, Any] | None:

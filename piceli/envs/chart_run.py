@@ -1478,7 +1478,14 @@ class _Run:
             return body
         policy = self.request.policy
         if policy is None:
-            return {**body, "reason": "approval-policy-exceeded"}
+            return {
+                **body,
+                "reason": "approval-policy-exceeded",
+                "policy": {
+                    "allowed": False,
+                    "violations": ["no-policy: the environment declares no policy"],
+                },
+            }
         self.decision = policy.evaluate(plan.actions)
         if self.decision.allowed:
             return None

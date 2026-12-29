@@ -19,6 +19,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from piceli.gitops.state import outside
+
 WAIT_SCHEMA = "piceli.gitops-wait.v1"
 #: A commit the wait accepts: 7 to 40 (or 64) lowercase hex characters.
 COMMIT = re.compile(r"[0-9a-f]{7,64}")
@@ -230,6 +232,8 @@ def outcome(
             return "failed", body
         if state == "approval-required":
             body["plan_hash"] = record.get("plan_hash")
+            if record.get("approval_violations"):  # 0.147.0
+                body["approval_violations"] = list(record["approval_violations"])
             return "approval-required", body
         if state == "stopped":
             return "stopped", body
@@ -572,7 +576,9 @@ def _progress(
         return {
             "state": "waiting",
             "text": f"waiting for approval: piceli gitops approve {name} "
-            f"{record.get('plan_hash')}" + since(record.get("approval_required_since")),
+            f"{record.get('plan_hash')}"
+            + since(record.get("approval_required_since"))
+            + outside(record),
         }
     if state == "retrying":
         return {

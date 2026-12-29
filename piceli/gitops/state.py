@@ -113,6 +113,16 @@ ENV_STATES = (
 )
 _KEEP_REJECTED = 20
 
+#: 0.147.0: in a record that waits for an approval, what its plan has outside
+#: the approval policy (``EnvOutcome.violations``).
+VIOLATIONS_KEY = "approval_violations"
+
+
+def outside(record: Mapping[str, Any]) -> str:
+    """`` (outside the policy: ...)`` of a record that waits, else nothing."""
+    found = ", ".join(str(item) for item in record.get(VIOLATIONS_KEY) or ())
+    return f" (outside the policy: {found})" if found else ""
+
 
 def write_json(path: Path, value: Any) -> None:
     """Write JSON atomically with mode 0600."""

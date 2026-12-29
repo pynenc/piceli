@@ -638,7 +638,9 @@ is down: in the volume `piceli-machine-ledger` of a docker host, which runs and
 builds never mount, or in `state_dir/ledger` of a native host. The cluster's
 builder node, and a native host, use the docker host that declares the same
 `machine`. A builder node without such a docker host has no ledger. A ledger that
-cannot be reached costs one line on stderr and nothing else.
+cannot be reached costs one line on stderr and nothing else. `piceli dev status`
+pulls no image (0.147.0): when the engine does not have the image of the runs
+yet, it says so, and the next run, build or `piceli dev exec` there pulls it.
 
 **What a job is expected to use** is the highest of the last five runs of the
 same command: the cores of the busiest minute, and the memory its programs held.

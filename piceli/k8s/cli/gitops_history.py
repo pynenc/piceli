@@ -97,6 +97,10 @@ def _say_run(run: Mapping[str, Any], *, detail: bool = False) -> None:
                 for name, item in sorted(sources.items())
             )
         )
+    waited = run.get("approval_wait") or {}
+    outside = run.get("approval_violations") or waited.get("violations")
+    if outside:  # 0.147.0: why it waits, or waited, for an approval
+        say(f"    outside the approval policy: {', '.join(outside)}")
     components = run.get("components") or ()
     if components:
         say(

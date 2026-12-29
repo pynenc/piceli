@@ -163,6 +163,8 @@ Every start and end of a deploy's spans is a recorded time, never an estimate:
 | `piceli.sources`, `piceli.source.revisions`, `piceli.source.refs` | Every source of the revision, sorted by name, with its commit and followed ref at the same index. |
 | `piceli.trigger`, `piceli.trigger.kind` | What started it (`push web/main@…`) and its kind: `push`, `tag`, `promote`, `sync`, `start`. |
 | `piceli.approval.via` | Who approved: `policy`, `cli` or `ui`. |
+| `piceli.approval.violations` | On `approval wait` (0.147.0): what the plan had outside the approval policy, a list such as `drift StatefulSet/db (also written by kubectl-set)`. |
+| `piceli.approval.rules` | On `approval wait` (0.147.0): the rules alone (`drift`, `delete`, `max_objects`), to count waits by their cause. |
 | `piceli.release.id`, `piceli.plan.hash` | The release applied; the approved plan hash. |
 | `piceli.image.digests` | `name=sha256:…` per component. |
 | `piceli.run.attempt`, `piceli.run.kind` | The attempt of this revision; `deploy`, `stop`, `start_owner`, `teardown`. |
@@ -307,7 +309,7 @@ belong to. Severity is `INFO`, or `ERROR` for failures.
 | `piceli.deploy.stage` (0.17.0) | the stage's span | `piceli.stage` (`prerollout`, `backup`, `plan`, `apply`, `checks`), `piceli.stage.result`, `error.type`; stamped when the stage finished |
 | `piceli.deploy.retry` (0.17.0) | root | `piceli.run.attempt` (the attempt that failed), `error.type`, `piceli.retry.at`, `piceli.retry.in_seconds` |
 | `piceli.deploy.finished` (0.17.0) | root | `piceli.deploy.result`, `piceli.run.attempt`, `error.type` |
-| `piceli.deploy.approval.required` | `approval wait` | `piceli.plan.hash` |
+| `piceli.deploy.approval.required` | `approval wait` | `piceli.plan.hash`, `piceli.approval.violations`, `piceli.approval.rules` |
 | `piceli.deploy.approved` | `approval wait` (cli, ui) or root (policy) | `piceli.approval.via`, `piceli.plan.hash` |
 | `piceli.deploy.rolled` | `apply` | `piceli.components` (rolled), `piceli.image.digests`, `piceli.release.id`, `k8s.deployment.name`, `k8s.statefulset.name`, `piceli.k8s.*` |
 | `piceli.deploy.pruned` | `prune` | `piceli.pruned` |

@@ -444,6 +444,12 @@ def event(
     if isinstance(waited, str) and _dict(approval).get("at"):
         # 0.16.0: from the plan waiting for approval to the owner's approval.
         found["approval_wait"] = _span(waited, str(_dict(approval)["at"]))
+        if _dict(approval).get("approval_violations"):  # 0.147.0: why it waited
+            found["approval_wait"]["violations"] = list(
+                _dict(approval)["approval_violations"]
+            )
+    if state == "approval-required" and record.get("approval_violations"):
+        found["approval_violations"] = list(record["approval_violations"])
     verification = _dict(record.get("verification"))
     if verification and str(verification.get("at") or "") >= started_at:
         found["verification"] = verification
@@ -973,6 +979,12 @@ def _entry(
         # Added in 0.16.0: each build's times and the wait for approval.
         "builds": builds,
         "approval_wait": event_.get("approval_wait"),
+        # Added in 0.147.0: what the plan that waits has outside the policy.
+        **(
+            {"approval_violations": list(event_["approval_violations"])}
+            if event_.get("approval_violations")
+            else {}
+        ),
         # Added in 0.28.0: the step's cycle (piceli.cycle), when recorded.
         **({"cycle": event_["cycle"]} if event_.get("cycle") else {}),
         # Added in 0.134.0: the Helm release a chart environment installed.

@@ -4,6 +4,19 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.147.0
+
+- **A deploy that waits for your approval says why.** It named only `approval-policy-exceeded`. Now the status, the
+  wait, the controller's log, the history and the alarm name the rule and the object:
+  `drift StatefulSet/db (also written by kubectl-set)`. The trace has them on `approval wait`
+  (`piceli.approval.violations`, and `piceli.approval.rules` to count waits by cause).
+- **How to end a drift that comes back on every deploy** is documented: {ref}`settle a drift once <settle-drift>`.
+- **`piceli dev status` pulls no image.** On a host without the image of the runs it started a large pull, gave up
+  after 10 seconds and said only "no answer". It did that every time. Now it says that the image is missing.
+
+What a policy allows did not change. If you compare `policy.violations` with fixed texts: a `drift` entry now ends with
+the manager's name.
+
 ## Version 0.146.1
 
 - **Fixed: a Rust package with a hyphen in its name failed to compile its tests** in a development run or image build

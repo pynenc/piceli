@@ -828,10 +828,15 @@ def env_up(
         elif not approve_if_policy:
             return {**body, "state": "approval-required"}
         elif not by_config and (stop or pipeline.auto_approve is None):
+            # 0.147.0: why, as a policy's decision says it.
+            why = [f"stop Namespace/{item['namespace']}" for item in stop]
+            if pipeline.auto_approve is None:
+                why.append("no-policy: the pipeline declares no auto_approve")
             return {
                 **body,
                 "state": "approval-required",
                 "reason": "approval-policy-exceeded",
+                "policy": {"allowed": False, "violations": why},
             }
         decision = None
         if approve is None and not by_config and combined is not None:

@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.146
+## What's new in 0.147
 
-- **The build that matters goes first.** Say whose build goes first when several wait, and a build host no longer throws away
+- **Why does this deploy wait for me?** A deploy outside your approval policy now names the rule and the object, such as
+  a field that somebody set with `kubectl`, in the status, the alarm and the trace
+  ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **The build that matters goes first.** (0.146) Say whose build goes first when several wait, and a build host no longer throws away
   a cluster build that is about to finish
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **Is your build machine doing too much at once?** (0.145) One ledger lists every run, image build, hold and command on a machine:

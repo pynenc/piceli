@@ -120,8 +120,10 @@ from piceli.gitops.repo import RemoteRefs
 from piceli.gitops.state import (
     SERVED_KEY,
     STATUS_SCHEMA,
+    VIOLATIONS_KEY,
     Channel,
     load_state,
+    outside,
     read_json,
     refusal,
     remember_rejected,
@@ -1215,6 +1217,8 @@ class CompositionController:
         return envs
 
     def _set(self, record: dict[str, Any], **values: Any) -> None:
+        if values.get("state", "approval-required") != "approval-required":
+            record.pop(VIOLATIONS_KEY, None)
         record.update(values)
         record["updated_at"] = _iso(self.clock())
 
@@ -2862,6 +2866,7 @@ class CompositionController:
                 # 0.16.0: since when the plan waited (the history's
                 # ``approval_wait``).
                 "requested_at": record.get("approval_required_since"),
+                VIOLATIONS_KEY: record.get(VIOLATIONS_KEY) or [],
             },
         )
         record.pop("approval_required_since", None)
@@ -4564,9 +4569,11 @@ class CompositionController:
                 next_attempt_at=None,
                 reason=outcome.reason,
                 failure=None,
+                **{VIOLATIONS_KEY: list(outcome.violations)},
             )
             self.log(
-                f"{record['branch']}: approval required{_at(record)}; "
+                f"{record['branch']}: approval required{_at(record)}"
+                f"{outside(record)}; "
                 "piceli gitops approve "
                 f"{record['branch']} {outcome.plan_hash}"
             )
@@ -6255,6 +6262,9 @@ class CompositionController:
                 "pending_plan"
             ):
                 entry["pending_plan"] = chosen["pending_plan"]
+            entry.pop(VIOLATIONS_KEY, None)  # the waiting cluster's, not the first's
+            if chosen.get(VIOLATIONS_KEY):
+                entry[VIOLATIONS_KEY] = chosen[VIOLATIONS_KEY]
             result[group] = entry
         return dict(sorted(result.items()))
 

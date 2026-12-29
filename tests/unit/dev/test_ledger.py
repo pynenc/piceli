@@ -317,6 +317,25 @@ def test_where_the_ledger_of_a_machine_is(tmp_path: Path) -> None:
     assert len(ledger.agent_source()) < 100_000  # one argument
 
 
+def test_a_look_never_pulls_the_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.147.0: each ``piceli dev status`` began a pull of gigabytes and gave
+    up on it, and said only that nothing answered."""
+    engine = tmp_path / "docker"
+    engine.write_text(
+        '#!/bin/sh\ncase "$*" in *"--pull never"*) ;; *) exec sleep 30 ;; esac\n'
+        'echo "docker: Error response from daemon: No such image: x:1." >&2\n'
+        "echo \"See 'docker run --help'.\" >&2\nexit 125\n"
+    )
+    engine.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    home = ledger._docker_home(BuildHost.docker("linux"), IMAGE)
+    assert "--pull missing" in " ".join(home.prefix)  # a job does pull it
+    seen = ledger.view(home)
+    assert seen["up"] is False and "not on this engine yet" in seen["detail"]
+
+
 # --------------------------------------------------------- facts from outside
 def test_only_the_valid_part_of_facts_is_kept() -> None:
     assert ledger.clean("x") == {} and ledger.clean({"wait": 1}) == {}

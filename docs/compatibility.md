@@ -56,6 +56,45 @@ record to decide what it may change:
 * `release plan` reports as `drift` every declared field that another
   manager also owns, with the manager's name.
 
+(settle-drift)=
+### Settle a drift once
+
+Somebody ran `kubectl set env`, and later you declared the same value. Both
+now own the field. Each plan reports the drift, and an approved deploy does not
+end it: the values are equal, so there is nothing to write. Without `drift` in
+your approval policy, every deploy waits for the same approval.
+
+The report names the object and the manager:
+`drift StatefulSet/db (also written by kubectl-set)`. There are two ways to end
+it. Both leave the values as they are, so no pod restarts because of them.
+
+**In the declaration**, when you write the `Pipeline` or the release file
+yourself: `Pipeline(adopt=["StatefulSet/db"])`, or `--adopt StatefulSet/db` for
+`piceli release`. The plan shows `adopt StatefulSet/db`, and you approve it
+once. Piceli then takes over the fields of people and tools. **A field they set
+and you do not declare is removed**, and the plan says so. The entry can stay:
+without such a manager it does nothing. If somebody edits the object again, the
+next plan adopts it again, and that waits for your approval too.
+
+**By hand**, for an environment of a composition, which has no `adopt`. This
+removes the other manager's note of ownership and nothing else; what it set
+stays:
+
+```bash
+NAMESPACE=shop OBJECT=statefulset/db MANAGER=kubectl-set
+at=$(kubectl -n "$NAMESPACE" get "$OBJECT" -o json --show-managed-fields |
+  jq --arg m "$MANAGER" '[.metadata.managedFields[].manager] | index($m)')
+kubectl -n "$NAMESPACE" patch "$OBJECT" --type=json -p "[
+  {\"op\": \"test\", \"path\": \"/metadata/managedFields/$at/manager\", \"value\": \"$MANAGER\"},
+  {\"op\": \"remove\", \"path\": \"/metadata/managedFields/$at\"}]"
+```
+
+The `test` line makes the patch fail when the list changed in between. Run it
+again if the manager has a second entry.
+
+A controller that writes the field all the time (an autoscaler, an operator)
+comes back. Leave that field out of your declaration instead.
+
 ### Autoscalers own `spec.replicas`
 
 A HorizontalPodAutoscaler changes `spec.replicas` of its target through the

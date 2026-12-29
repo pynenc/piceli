@@ -631,7 +631,8 @@ The policy can only narrow what runs unattended:
   `deny` names `prune` or `delete`. Claims, Secrets and retained objects are
   never pruned; the plan lists them as `kept_orphaned`.
 - `cluster_scoped` objects and `drift` (a desired field another manager wrote,
-  which the apply overwrites) are outside unless `allow` names them.
+  which the apply overwrites) are outside unless `allow` names them. The
+  violation names the manager (0.147.0); {ref}`settle it once <settle-drift>`.
 - `no-op` actions change nothing and are always inside.
 - The policy is part of the combined hash (and of the release plan hash), so
   a changed policy makes earlier plans unapprovable and resuming a run

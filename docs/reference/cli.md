@@ -2837,7 +2837,7 @@ Wait until ENV runs COMMIT: deployed, failed (stage, cause), stalled or timed ou
 - **Safe to retry:** yes
 - **Exit codes:** `0` success, `1` the operation ran but did not succeed (not ready, drift, build failed), `2` rejected before any change (stdout: the rejection object), `3` approval required; nothing was executed
 - **Output contract:** conforms
-- **Notes:** Read-only; safe to run and to retry. Polls the status ConfigMap every --interval seconds (default 10) for at most --timeout seconds (default 1800; 0: no total limit). Ends as stalled when the controller, or the build host that claimed the build, reports nothing new for --stall seconds (default 600; 0: off). Retries of the controller are waited through. Exit 0 deployed, 1 failed, superseded, stopped, stalled or timed out, 3 approval-required, at once (the plan hash and, 0.131.0, the approve_command to run are in the output). COMMIT is a commit of any source of the environment.
+- **Notes:** Read-only; safe to run and to retry. Polls the status ConfigMap every --interval seconds (default 10) for at most --timeout seconds (default 1800; 0: no total limit). Ends as stalled when the controller, or the build host that claimed the build, reports nothing new for --stall seconds (default 600; 0: off). Retries of the controller are waited through. Exit 0 deployed, 1 failed, superseded, stopped, stalled or timed out, 3 approval-required, at once (the plan hash and, 0.131.0, the approve_command to run are in the output, and, 0.147.0, approval_violations: what is outside the approval policy). COMMIT is a commit of any source of the environment.
 
 (cli-help-json)=
 ### `piceli help-json`

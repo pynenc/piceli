@@ -4752,7 +4752,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 **Plan outside the approval policy.** `--approve-if-policy` planned a change the owner's policy does not cover: a `delete`, `replace` or `adopt`, a cluster-scoped object or drift the policy does not allow, or more changed objects than `max_objects` (the `policy.violations` list names each). Nothing was applied; the plan is stored and its hash printed.
 
-- **Fix:** Show the plan to the owner and, after they approve, run the printed command with `--approve <hash>`. Never widen the policy or split the change to fit it.
+- **Fix:** Show the plan to the owner and, after they approve, run the printed command with `--approve <hash>`. Never widen the policy or split the change to fit it. The same `drift` on every deploy ends with one adoption (`compatibility.md`, "Settle a drift once").
 - **Retry-safe:** no
 
 (error-approval-policy-invalid)=
