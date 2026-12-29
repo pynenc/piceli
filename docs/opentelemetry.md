@@ -262,12 +262,78 @@ their queue and sends each finished run as its own trace:
   `piceli.dev.tests.failed`;
 - child spans `queue` (created to started) and, one after the other from
   the start, `sync`, `fetch`, `build` and `test` (their durations as the run
-  measured them);
+  measured them). A run that ended in the queue has only `queue`;
+- (0.142.0) on every span the OpenTelemetry names for CI/CD (continuous
+  integration and delivery): `cicd.pipeline.name` (`dev/<profile>`),
+  `cicd.pipeline.run.id` (the run) and `cicd.worker.name` (the builder node or
+  the build host); on each phase `cicd.pipeline.task.name`; on the root
+  `cicd.pipeline.result`: `success`, `failure` (the change's own red: a
+  command or test failed), `error` (the machine's: memory limit, disk, lost
+  host, a crashed compiler), `timeout` (the run's or the queue's limit) or
+  `cancellation`;
 - the event `piceli.dev.run.finished` on the root span (same attributes).
   Its severity is `ERROR` only when the run went wrong. A cancelled run is
   `INFO`: `piceli.dev.state` is `cancelled` and `error.type` says why;
 - histograms `piceli.dev.run.duration` (by profile and state) and
   `piceli.dev.queue.wait` (by priority).
+
+**Runs on docker and native build hosts** (0.142.0) never pass through the
+controller. Give the host its own endpoint, with the same `HostReport` a
+`NixHost` takes (one, or a list of up to 8):
+
+```python
+from piceli.infra import BuildHost, HostReport
+
+BuildHost.docker(
+    "mini",
+    context="ssh://me@mini.example.org",
+    report=HostReport(
+        "https://collector.example.org:4318",
+        headers_file="/etc/piceli/otlp-headers",
+    ),
+)
+```
+
+The client of the run (`piceli dev run`, `piceli dev nix build`, `piceli
+builder serve`) then sends the same trace and event when the run ends, with
+`service.name` `piceli-dev` and also `piceli.dev.host`, `piceli.dev.host.kind`
+and `piceli.dev.host.machine`. It sends no histogram: the spans have the
+times. Things to know:
+
+- the client sends, so the endpoint must be reachable from the machine that
+  runs `piceli dev run`, and `headers_file` is an absolute path on that
+  machine, readable only by its user (mode `0600`): `Name: value` lines;
+- a run's result and exit code never depend on it. The client spends at most 2
+  seconds on it. What an endpoint did not take in that time is **dropped**,
+  after one line on stderr; nothing is kept to send later;
+- a cancelled run, a run ended by a limit, a lost host and a client ended by
+  `Ctrl-C`, `SIGTERM` or `SIGHUP` are sent. A client killed with `SIGKILL`, or
+  whose machine went down, sends nothing.
+
+**A run in its caller's trace** (0.142.0). `piceli dev run` reads
+`TRACEPARENT` from its environment (the W3C trace context,
+`00-<trace id>-<span id>-<flags>`): the run's root span is then a child of
+that span, on every kind of host. A value that is not valid is ignored, with
+one line on stderr. The variable is not passed on to the command of the run.
+
+**Holds** (0.142.0). `piceli dev hold` gives one trace per hold, for a host
+with `report` and, through the controller, for the cluster's builder node:
+
+- root span `HOLD <host>`, from when it was taken to its end, with
+  `piceli.dev.hold.host`, `.reason`, `.by`, `.until`, `.ended` (`released` or
+  `expired`), `.waited.count`, `.waited.seconds` (all waits added up) and
+  `.waited` (the 50 longest: run, requester and seconds behind the hold);
+- child span `drain`, until nothing ran on the host any more, with
+  `piceli.dev.hold.drained`, `.still_running` and `.drain.seconds`.
+
+On a docker or native host, the command that releases the hold sends it. A
+hold that ends by its `--for` is sent by the first client that looks at the
+host afterwards (a waiting run, `piceli dev hosts`, `builder serve`), with its
+real end; when nobody looks at the host again, it is not sent. The runs listed are
+those still waiting when the hold's end is noticed; `builder serve` builds that waited are
+not listed. For the builder node the scheduler follows the hold every few
+seconds, so it also counts runs that gave up; a hold that ends while no
+scheduler runs is not sent.
 
 ## Nix host releases
 

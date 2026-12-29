@@ -78,6 +78,7 @@ from piceli.dev.jobs import (
     QUEUE_TIMEOUT_ANNOTATION,
     REQUESTER_LABEL,
     RUN_LABEL,
+    TRACEPARENT_ANNOTATION,
 )
 from piceli.dev.model import DevBuilds, bytes_of, cpu_of
 
@@ -105,6 +106,9 @@ LEGACY_QUEUE_SECONDS = 7200.0
 #: client has not beaten for this long (it beats every 30 s).
 CLIENT_GONE_SECONDS = 150.0
 CLIENT_GONE = "dev-run-client-gone"
+#: 0.142.0: a hold first seen this long after it was taken was not seen from
+#: its start: when it drained is unknown.
+HOLD_SEEN_SECONDS = 30.0
 #: 0.101.0: why an ``agent`` or ``normal`` run waits behind a ``round`` run.
 ROUND_WAIT = "a round run is running; agent and normal runs wait for it"
 
@@ -312,8 +316,16 @@ class Scheduler:
         on_finished: Callable[[dict[str, Any]], None] = lambda _record: None,
         say: Callable[[str], None] = lambda _line: None,
         git_credentials: Callable[[], tuple[str, str, list[str]] | None] | None = None,
+        on_hold_ended: Callable[[dict[str, Any]], None] = lambda _record: None,
     ) -> None:
         self.git_credentials = git_credentials
+        #: 0.142.0: told once of each hold of the node that ended while this
+        #: scheduler ran (``hold``, ``ended_at``, ``how``, ``drained_at``,
+        #: ``waited``).
+        self.on_hold_ended = on_hold_ended
+        self._hold: dict[str, Any] | None = None
+        #: 0.142.0: each run's caller's ``traceparent``, from its Job.
+        self._callers: dict[str, str] = {}
         self._git_checked = 0.0
         self.port = port
         self.dev = dev
@@ -332,6 +344,7 @@ class Scheduler:
         self.node_pressure: dict[str, Any] | None = None
         self._held: dict[str, Any] | None = None
         self._restored = False
+        self._hold_read = True
         #: 0.103.0: the runs this scheduler started, newest first.
         self.queue_history: collections.deque[dict[str, Any]] = collections.deque(
             maxlen=MAX_QUEUE_HISTORY
@@ -382,12 +395,14 @@ class Scheduler:
 
     def _node_hold(self) -> dict[str, Any] | None:
         """0.104.0: the builder node's live hold (``piceli dev hold``)."""
+        self._hold_read = True
         read = getattr(self.port, "hold", None)
         if read is None:
             return None
         try:
             found = read()
         except Exception:  # a read, never a reason to stop the queue
+            self._hold_read = False
             return None
         return dict(found) if isinstance(found, Mapping) else None
 
@@ -419,6 +434,55 @@ class Scheduler:
                 + "; one run at a time until a run's eviction trims it",
             }
         return None
+
+    def _watch_hold(
+        self,
+        hold: Mapping[str, Any] | None,
+        running: list[Mapping[str, Any]],
+        waiting: list[Mapping[str, Any]],
+        now: float,
+    ) -> None:
+        """0.142.0: follow the node's hold from tick to tick: when it drained,
+        who waited behind it, and its end (:attr:`on_hold_ended`). A hold this
+        scheduler did not see from its start has no drain time; one that
+        ended while no scheduler ran is not told."""
+        from piceli.dev.telemetry import waited_for
+
+        seen = self._hold
+        if seen is not None and (
+            hold is None
+            or any(hold.get(key) != seen["hold"].get(key) for key in ("by", "at"))
+        ):
+            until = _seconds(seen["hold"].get("until")) or now
+            ended = min(now, until)
+            self._hold = None
+            try:
+                self.on_hold_ended(
+                    {
+                        "hold": {**seen["hold"], "host": self.dev.node or "cluster"},
+                        "ended_at": ended,
+                        "how": "expired" if until <= now else "released",
+                        "drained_at": seen["drained_at"],
+                        "waited": list(seen["waited"].values()),
+                    }
+                )
+            except Exception:  # telemetry never stops the queue
+                pass
+        if hold is None:
+            return
+        if self._hold is None:
+            taken = _seconds(hold.get("at")) or now
+            self._hold = {
+                "hold": dict(hold),
+                "drained_at": None,
+                "waited": {},
+                "from_start": now - taken <= HOLD_SEEN_SECONDS,
+            }
+        current = self._hold
+        if current["from_start"] and current["drained_at"] is None and not running:
+            current["drained_at"] = now
+        for item in waited_for(hold, [run_summary(job, now) for job in waiting], now):
+            current["waited"][item["run"]] = item
 
     def slots(self) -> int:
         now = self.clock()
@@ -546,8 +610,16 @@ class Scheduler:
         entry["finished_at"] = _iso(now)
         self.record(entry)
         self.seen.pop(run, None)
+        caller = self._callers.pop(run, None)
         try:
-            self.on_finished(entry)
+            self.on_finished(
+                {
+                    **entry,
+                    # 0.142.0: for its trace; not in the published status.
+                    **({"node": self.dev.node} if self.dev.node else {}),
+                    **({"traceparent": caller} if caller else {}),
+                }
+            )
         except Exception:  # telemetry never stops the queue
             pass
         self.say(f"dev run {run}: {entry.get('state')}")
@@ -575,6 +647,10 @@ class Scheduler:
             )
         jobs = self.port.jobs()
         current = {run_of(job) for job in jobs}
+        for job in jobs:  # 0.142.0: kept: a cancelled run's Job is gone
+            notes = (job.get("metadata") or {}).get("annotations") or {}
+            if notes.get(TRACEPARENT_ANNOTATION):
+                self._callers[run_of(job)] = str(notes[TRACEPARENT_ANNOTATION])[:64]
         for run in [r for r in self.seen if r not in current]:
             self._finish({"metadata": {"labels": {RUN_LABEL: run}}}, "cancelled", now)
         queued, running = [], []
@@ -618,6 +694,8 @@ class Scheduler:
             if waiting and held != self._held:
                 self.say(f"dev scheduler: runs held: {held['message']}")
         self._held = held
+        if self._hold_read:  # a failed read says nothing about the hold
+            self._watch_hold((held or {}).get("hold"), running, waiting, now)
         for job in admit(waiting, running, free):
             self.port.unsuspend(run_of(job))
             self._record_start(job, now)  # 0.103.0
@@ -729,6 +807,7 @@ def start_thread(
     on_finished: Callable[[dict[str, Any]], None] = lambda _record: None,
     log: Callable[[str], None] = lambda _line: None,
     git_credentials: Callable[[], tuple[str, str, list[str]] | None] | None = None,
+    on_hold_ended: Callable[[dict[str, Any]], None] = lambda _record: None,
 ) -> Callable[[], None]:
     """Run the queue on a daemon thread (the GitOps controller's); returns its stop.
 
@@ -748,8 +827,9 @@ def start_thread(
             return None
         log(f"dev scheduler: queueing development runs on {dev.node}")
         return Scheduler(
-            port, dev, on_finished=on_finished, say=log, git_credentials=git_credentials
-        )
+            port, dev, on_finished=on_finished, say=log,
+            git_credentials=git_credentials, on_hold_ended=on_hold_ended,
+        )  # fmt: skip
 
     thread = threading.Thread(
         target=loop,

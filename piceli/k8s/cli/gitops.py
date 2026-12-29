@@ -2842,9 +2842,11 @@ def _dev_scheduler(
         )
 
     record = getattr(telemetry, "dev_run", None)
+    held = getattr(telemetry, "dev_hold", None)  # 0.142.0
     return start_thread(
         make_api,
         on_finished=record if callable(record) else (lambda _record: None),
+        on_hold_ended=held if callable(held) else (lambda _record: None),
         log=say,
         git_credentials=git_credentials_of(credentials_dir, source_urls or []),
     )
