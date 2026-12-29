@@ -593,6 +593,10 @@ def _finish_run(result: dict[str, Any], quiet: bool, as_json: bool) -> None:
         "dev-run-out-of-memory",
     ) or (result.get("reason") == "dev-run-failed" and result.get("message")):
         say(str(result.get("message")))
+    if result.get("artifacts_unmatched"):  # 0.143.0: said, not a failure
+        from piceli.dev.pod import unmatched_message
+
+        say(unmatched_message([str(i) for i in result["artifacts_unmatched"]]))
     if result.get("state") != "passed" and result.get("first_error"):
         say("first error:")
         for line in result["first_error"]:

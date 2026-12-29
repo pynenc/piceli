@@ -219,6 +219,7 @@ host, or the node of the Job; also as `cicd.worker.name`), `cicd.pipeline.name`
 | `piceli.build.queue.wait` | Seconds in the queue. |
 | `piceli.build.steps`, `piceli.build.steps.reused` | How many steps it had, and how many a stored output replaced. |
 | `piceli.build.failed_step`, `piceli.build.stage` | Where it failed. |
+| `piceli.build.stopped_step` (0.143.0) | The step a dropped build was stopped in. |
 | `piceli.build.dropped`, `piceli.build.dropped_at`, `piceli.build.stop.seconds` | A build nobody wanted any more: why (`replaced` by a newer commit, `cancelled`, `settled`: its environment waits for nothing, `unasked`), since when, and how long it still held the host. |
 | `piceli.sources`, `piceli.source.revisions` | The commits it was built from. |
 
@@ -229,6 +230,36 @@ host, or the node of the Job; also as `cicd.worker.name`), `cicd.pipeline.name`
 | `piceli.build.platform` | `linux/amd64`, …; `any` for a shared command. |
 | `piceli.build.step.tool`, `piceli.build.step.seconds`, `piceli.build.step.exit_code` | What ran, how long, how it ended. |
 | `piceli.build.step.reuse`, `piceli.build.step.reuse.name` | `reused` (a stored output replaced the command) or `built`; empty for a command that stores nothing. |
+
+0.143.0 adds what the machine did to the build. These attributes are only
+there when they were measured or known:
+
+| Attribute of the root | Value |
+| --- | --- |
+| `piceli.build.memory.peak_bytes`, `.anon_peak_bytes`, `.limit_bytes`, `.source`, `.shared`, `.step` | The step that held the most memory, and which one it was. |
+| `piceli.build.host.load.start.*`, `piceli.build.host.load.end.*` | The machine when the build began and ended: `load1`, `load5`, `cpus`, `memory_total_bytes`, `memory_available_bytes`, `memory_pressure_some`, `memory_pressure_full` (percent of the last 10 seconds in which some, or all, of its work waited for memory). |
+| `piceli.build.cache.evicted`, `.evicted_units`, `.evicted_for`, `.freed_bytes` | What the check before the build removed from the build cache: how many parts, which, why (`over-budget`, `filesystem-low`) and how much. |
+| `piceli.build.cache.trimmed_units`, `.trimmed_bytes` | Old cargo output removed inside parts that stayed. |
+| `piceli.build.cache.fs_low`, `.fs_free_bytes`, `.over_budget`, `.used_bytes`, `.max_bytes` | The cache and its disk after that check. |
+| `piceli.build.queue.class` | `deploy`, or `later`: no deploy waits for it. |
+| `piceli.build.queue.ahead.count`, `.ahead.running`, `.ahead.builds` | The builds already there when it was asked for: how many, how many of them a host was building, and the first 16 (id, kind, state, host). With several build hosts, not each of them delayed it. |
+| `piceli.build.queue.waited_for.kind` (`build` or `hold`), `.build` (its id), `.hold` (its reason), `.requester` (who held it), `.ended_at` | What kept its host busy last while it waited. Empty: neither did. |
+
+| Attribute of a step | Value |
+| --- | --- |
+| `piceli.build.step.memory.peak_bytes` | The most memory the build's container held during the step, with the file cache. |
+| `piceli.build.step.memory.source` | `kernel`: the kernel's own peak (`memory.peak`). `sampled`: the step stayed under an earlier step's peak, so this is the highest of two readings per second. |
+| `piceli.build.step.memory.anon_peak_bytes` | The part programs allocated, which the kernel cannot give back; read twice per second. |
+| `piceli.build.step.memory.limit_bytes` | The container's memory limit, when it has one. |
+| `piceli.build.step.memory.shared` | Other steps ran at the same time in the same container: the number is theirs together. |
+| `piceli.build.step.cache.cold.cause` | On the first command of a target directory that was empty: `evicted` (with `piceli.build.step.cache.cold.evicted_for` and `.evicted_at`), or `new`: this cache has no record of removing it, so it was never built here or a person removed it. |
+
+Memory is measured for commands and image steps, on a build host and in a
+build Job, with cgroups version 2 and Linux 5.19 or newer for the kernel's
+peak. The host's load is read inside the container and is the machine's; with
+Docker Desktop, that of its virtual machine. A build Job has no
+`piceli.build.queue.*`: Kubernetes places it. A build that was stopped has no
+load and no cache attributes, as its container ended before it could tell.
 
 The minutes of compile per platform of each build are then one query on the
 spans, with no join (here for a table with the attributes as a map):
@@ -245,8 +276,9 @@ GROUP BY 1, 2
 Steps of different platforms can run at the same time, so their sum can be
 longer than the build.
 
-A build that was dropped has no step spans: its container was stopped before
-it could list them.
+A build that was dropped has the steps it had finished, and the one it was
+stopped in with the result `cancellation` (0.143.0; none when its build host
+or its builder image is older).
 
 Not sent: a build whose host disappeared and never answered, an in-cluster
 Job that a newer commit replaced, and images a merge train had already built.
@@ -344,6 +376,20 @@ their queue and sends each finished run as its own trace:
   command or test failed), `error` (the machine's: memory limit, disk, lost
   host, a crashed compiler), `timeout` (the run's or the queue's limit) or
   `cancellation`;
+- (0.143.0) on the root span, what the machine did to the run. What is not
+  known is left out; {doc}`dev_builds` explains the values:
+  - `piceli.dev.memory.peak_bytes`, `.anon_peak_bytes`, `.limit_bytes` and
+    `.source` (`kernel`, `sampled` or `limit`);
+  - `piceli.dev.host.load.start.*` and `piceli.dev.host.load.end.*`: `load1`,
+    `load5`, `cpus`, `memory_total_bytes`, `memory_available_bytes`,
+    `memory_pressure_some` and `memory_pressure_full` (Linux),
+    `memory_pressure_level` (macOS);
+  - `piceli.dev.cache.cold.cause` when the cache was not warm, with `.lineage`,
+    `.evicted_for`, `.evicted_run` and `.evicted_at`;
+  - `piceli.dev.queue.ahead.count` (`0`: it never waited), `.ahead.running`,
+    `.ahead.waiting` and `.ahead.runs` (the first 10: run, requester, priority);
+  - `piceli.dev.queue.waited_for.kind` (`run` or `hold`) with `.run`,
+    `.priority` and `.requester`, or `.hold` (its reason): what ended the wait;
 - the event `piceli.dev.run.finished` on the root span (same attributes).
   Its severity is `ERROR` only when the run went wrong. A cancelled run is
   `INFO`: `piceli.dev.state` is `cancelled` and `error.type` says why;
@@ -376,6 +422,23 @@ times. Things to know:
 - the client sends, so the endpoint must be reachable from the machine that
   runs `piceli dev run`, and `headers_file` is an absolute path on that
   machine, readable only by its user (mode `0600`): `Name: value` lines;
+- (0.143.0) several machines may start runs on one host, each with its own way
+  to the collector. Give each its own report with `machine`: a client sends only
+  to the reports of its own machine, and to those without `machine`. The name is
+  compared with the machine's short host name, or `PICELI_MACHINE`:
+
+  ```python
+  report=[
+      HostReport(
+          "https://collector.example.org:4318",
+          headers_file="/Users/me/.config/otlp-headers",
+          machine="laptop-1",
+      ),
+      HostReport("http://127.0.0.1:4318", machine="builder-1"),
+  ]
+  ```
+
+  A machine that no report names sends nothing, without a warning;
 - a run's result and exit code never depend on it. The client spends at most 2
   seconds on it. What an endpoint did not take in that time is **dropped**,
   after one line on stderr; nothing is kept to send later;

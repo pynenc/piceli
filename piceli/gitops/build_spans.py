@@ -44,6 +44,85 @@ class SpanSpec:
     message: str | None = None
 
 
+def _load(value: Any) -> dict[str, Any]:
+    """The machine's load as attributes (none: an older builder image)."""
+    from piceli.dev.measure import load_attributes
+
+    return load_attributes("piceli.build.host.load", value)
+
+
+def _memory(prefix: str, value: Any) -> dict[str, Any]:
+    from piceli.dev.measure import memory_attributes
+
+    memory = _mapping(value)
+    found = memory_attributes(prefix, memory)
+    if found and memory.get("shared") is True:
+        found[f"{prefix}.shared"] = True
+    return found
+
+
+def _biggest(steps: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The step that held the most memory, for the root."""
+
+    def peak(step: Mapping[str, Any]) -> int:
+        value = _mapping(step.get("memory")).get("peak_bytes")
+        return value if isinstance(value, int) else 0
+
+    step = max(steps, key=peak, default=None)
+    if step is None or not peak(step):
+        return {}
+    prefix = "piceli.build.memory"
+    return {
+        **_memory(prefix, step["memory"]),
+        f"{prefix}.step": str(step.get("kind") or "step"),
+    }
+
+
+def _cache(value: Any) -> dict[str, Any]:
+    """The cache's check before the build
+    (:func:`piceli.infra.remote_builds.build_facts`)."""
+    cache = _mapping(value)
+    found = {
+        f"piceli.build.cache.{key}": cache.get(key)
+        for key in (
+            "evicted_for", "trimmed_units", "trimmed_bytes", "freed_bytes",
+            "used_bytes", "max_bytes", "fs_free_bytes", "fs_low", "over_budget",
+        )
+    }  # fmt: skip
+    found["piceli.build.cache.evicted"] = cache.get("evicted_count")
+    found["piceli.build.cache.evicted_units"] = list(cache.get("evicted") or ()) or None
+    return found
+
+
+def _queue(build: Mapping[str, Any]) -> dict[str, Any]:
+    """Who was ahead when the build was asked for, and what its host did last
+    before it took it (:func:`piceli.infra.remote_builds.queue_ahead`,
+    :func:`~piceli.infra.remote_builds.waited_for`)."""
+    queue, waited = _mapping(build.get("queue")), _mapping(build.get("waited_for"))
+    ahead = [_mapping(item) for item in queue.get("builds") or ()]
+    prefix = "piceli.build.queue"
+    held = waited.get("hold")
+    return {
+        f"{prefix}.class": queue.get("class"),
+        f"{prefix}.ahead.count": queue.get("count"),
+        f"{prefix}.ahead.running": queue.get("running"),
+        f"{prefix}.ahead.builds": [
+            " ".join(str(i[k]) for k in ("id", "kind", "state", "host") if i.get(k))
+            for i in ahead
+        ]
+        or None,
+        f"{prefix}.waited_for.kind": "hold"
+        if held
+        else "build"
+        if waited.get("id")
+        else None,
+        f"{prefix}.waited_for.build": None if held else waited.get("id"),
+        f"{prefix}.waited_for.hold": waited.get("reason") if held else None,
+        f"{prefix}.waited_for.requester": held,
+        f"{prefix}.waited_for.ended_at": waited.get("at"),
+    }
+
+
 def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
@@ -91,7 +170,9 @@ def describe(
     times ``requested_at``, ``claimed_at``, ``started_at``,
     ``steps_started_at`` and ``finished_at``, the ``steps`` of its receipt,
     for one that failed ``early``, ``cause`` and ``stage``, and for one
-    nobody wanted any more ``dropped_at`` and ``dropped_why``.
+    nobody wanted any more ``dropped_at`` and ``dropped_why``. 0.143.0:
+    ``host_load`` and ``cache`` (:func:`piceli.infra.remote_builds.build_facts`),
+    ``queue`` and ``waited_for`` (what it found before it).
     ``at`` reads a time (nanoseconds, or ``None``).
     """
     finished = min(at(build.get("finished_at")) or now, now)
@@ -168,6 +249,20 @@ def describe(
             "piceli.build.steps": len(steps),
             "piceli.build.steps.reused": len(reused),
             "piceli.build.failed_step": failing.get("kind") if failing else None,
+            "piceli.build.stopped_step": next(
+                (
+                    s.get("kind")
+                    for s in reversed(steps)
+                    if s.get("state") == "cancelled"
+                ),
+                None,
+            )
+            if result == "cancellation"
+            else None,
+            **_biggest(steps),
+            **_load(build.get("host_load")),
+            **_cache(build.get("cache")),
+            **_queue(build),
             "piceli.build.stage": build.get("stage") if result != "success" else None,
             "piceli.build.dropped": build.get("dropped_why"),
             "piceli.build.dropped_at": build.get("dropped_at"),
@@ -241,6 +336,7 @@ def _step_spans(
         ends[platform] = max(end, ends.get(platform, base))
         last = max(last, end)
         reuse = _mapping(step.get("reuse"))
+        cold = _mapping(step.get("cache"))
         result = step_result(step)
         child(
             f"step/{index}",
@@ -260,6 +356,10 @@ def _step_spans(
                 "piceli.build.step.reuse": reuse.get("outcome"),
                 "piceli.build.step.reuse.name": reuse.get("name"),
                 "piceli.build.step.start_estimated": None if measured else True,
+                "piceli.build.step.cache.cold.cause": cold.get("cold"),
+                "piceli.build.step.cache.cold.evicted_for": cold.get("evicted_for"),
+                "piceli.build.step.cache.cold.evicted_at": cold.get("evicted_at"),
+                **_memory("piceli.build.step.memory", step.get("memory")),
                 "error.type": None
                 if result in ("success", "cancellation")
                 else "killed"

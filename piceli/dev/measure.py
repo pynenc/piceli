@@ -31,7 +31,7 @@ from typing import Any
 CGROUP = Path("/sys/fs/cgroup")
 PROC = Path("/proc")
 #: Seconds between two samples of a cgroup's memory.
-SAMPLE_SECONDS = 1.0
+SAMPLE_SECONDS = 0.5
 
 
 def _read(path: Path) -> str:
@@ -201,6 +201,15 @@ def host_load(proc: Path | None = None) -> dict[str, Any]:
     return {**found, **_pressure(proc)}
 
 
+def _amount(value: Any) -> bool:
+    """A number a machine may report: never negative, NaN or over 63 bits."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and 0 <= value < 2**63
+    )
+
+
 def load_attributes(prefix: str, load: Any) -> dict[str, Any]:
     """``{"start": host_load(), "end": host_load()}`` as span attributes:
     ``<prefix>.start.load1``, ``<prefix>.end.memory_available_bytes``, ...
@@ -220,7 +229,7 @@ def load_attributes(prefix: str, load: Any) -> dict[str, Any]:
             "memory_pressure_full",
         ):
             value = values.get(key)
-            if isinstance(value, int | float) and not isinstance(value, bool):
+            if _amount(value):
                 found[f"{prefix}.{when}.{key}"] = value
         if values.get("memory_pressure_level") in ("normal", "warning", "critical"):
             found[f"{prefix}.{when}.memory_pressure_level"] = values[
@@ -237,7 +246,7 @@ def memory_attributes(prefix: str, memory: Any) -> dict[str, Any]:
     found: dict[str, Any] = {
         f"{prefix}.{key}": memory[key]
         for key in ("peak_bytes", "anon_peak_bytes", "limit_bytes")
-        if isinstance(memory.get(key), int) and not isinstance(memory[key], bool)
+        if isinstance(memory.get(key), int) and _amount(memory[key])
     }
     if memory.get("source") in ("kernel", "sampled", "limit"):
         found[f"{prefix}.source"] = memory["source"]

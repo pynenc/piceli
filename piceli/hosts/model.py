@@ -258,13 +258,25 @@ class HostReport:
         lines (``Authorization: Bearer ...``): a sops-nix secret, such as
         ``/run/secrets/piceli/otlp-headers``. The rendered module, committed
         to Git, never holds a header value.
+    :param machine: 0.143.0, ``BuildHost(report=)`` only: the machine this
+        endpoint is for. Several machines may start runs on one host, each
+        with its own way to the collector and its own headers file: a client
+        sends to a report only when it runs on ``machine`` (compared with its
+        short host name, or ``PICELI_MACHINE``, as for ``BuildHost.machine``).
+        ``None``: every client sends to it.
     """
 
     endpoint: str
     headers_file: str | None = None
     insecure: bool = False
+    machine: str | None = None
 
     def __post_init__(self) -> None:
+        if self.machine is not None and (
+            not isinstance(self.machine, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", self.machine)
+        ):
+            raise _invalid("HostReport(machine=) is a machine's host name")
         parsed = urllib.parse.urlsplit(str(self.endpoint))
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise _invalid("HostReport(endpoint=) is an http(s) URL")
@@ -305,8 +317,14 @@ def _reports(
         raise _invalid(f"{owner}(report=) is a HostReport or a list of them")
     if len(reports) > MAX_REPORTS:
         raise _invalid(f"{owner}(report=) takes at most {MAX_REPORTS} endpoints")
-    if len({item.describe()["endpoint"] for item in reports}) != len(reports):
-        raise _invalid(f"{owner}(report=): two reports have the same endpoint")
+    seen: dict[str, set[str | None]] = {}
+    for item in reports:
+        # 0.143.0: each machine may have a report of its own for one endpoint.
+        machine = item.machine and item.machine.split(".")[0].lower()
+        used = seen.setdefault(item.describe()["endpoint"], set())
+        if machine in used or (used and None in (machine, *used)):
+            raise _invalid(f"{owner}(report=): two reports have the same endpoint")
+        used.add(machine)
     return reports[0] if len(reports) == 1 else reports
 
 
@@ -501,6 +519,11 @@ class NixHost:
             raise _check_error("NixHost(checks=): two checks have the same name")
         object.__setattr__(self, "checks", checks)
         object.__setattr__(self, "report", _reports(self.report))
+        if any(item.machine for item in self.reports):
+            raise _invalid(
+                "NixHost(report=): HostReport(machine=) is for BuildHost(report=); "
+                "a NixHost's own agent sends its reports"
+            )
         if self.second_key is not None:
             object.__setattr__(self, "second_key", self._second_key())
         if self.scope is not None and not isinstance(self.scope, Services):

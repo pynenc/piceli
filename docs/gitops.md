@@ -820,6 +820,10 @@ step fails with it, as an in-cluster build would. Since 0.76.0 both answers
 also carry the build's `steps` (each command's seconds; a failed build
 sends the steps that ran), shown by `piceli gitops builds` (see
 {ref}`its step times <gitops-build-steps>`).
+Since 0.143.0 they also carry each step's peak memory, the host's load and
+the cache check, and a build stopped because nobody wants it any more
+answers `build-stopped` with the steps it had done
+({ref}`the build's trace <image-build-traces>` shows them).
 
 (build-host-handover)=
 **A failure before the build runs is handed over (0.29.0).** When a host

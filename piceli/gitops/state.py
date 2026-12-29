@@ -703,6 +703,7 @@ def build_failed_request(
     started_at: str | None = None,
     finished_at: str | None = None,
     steps_started_at: str | None = None,
+    facts: Mapping[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The wanted build ``build`` failed on ``host`` (its output's tail).
 
@@ -715,8 +716,11 @@ def build_failed_request(
     those that ran when the build ran commands (a controller before 0.76.0
     ignores them). 0.142.0: when the host started it, ended it and started
     its first step, for the build's trace (an older controller ignores
-    them)."""
-    extra: dict[str, Any] = _steps_field(steps)
+    them). 0.143.0: ``facts``, the ``cache`` check and the ``host_load`` of
+    its receipt (:func:`piceli.infra.remote_builds.build_facts`), likewise."""
+    from piceli.infra.remote_builds import build_facts
+
+    extra: dict[str, Any] = {**build_facts(facts), **_steps_field(steps)}
     for name, value in (
         ("started_at", started_at),
         ("finished_at", finished_at),
@@ -781,9 +785,17 @@ def build_stopped_request(
     started_at: str,
     stopped_at: str,
     stage: str | None = None,
+    steps: Sequence[Mapping[str, Any]] = (),
+    steps_started_at: str | None = None,
+    facts: Mapping[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """0.142.0: ``host`` stopped the image build ``build``, which the
-    controller no longer wants: when it had started it and when it stopped."""
+    controller no longer wants: when it had started it and when it stopped.
+    0.143.0: ``steps``, those that had ended and those it was stopped in
+    (``cancelled``), what their ``start_seconds`` count from, and ``facts``
+    as a failed build's (an older controller ignores them)."""
+    from piceli.infra.remote_builds import build_facts
+
     return request(
         "build-stopped",
         id=_build_id(build),
@@ -791,6 +803,11 @@ def build_stopped_request(
         started_at=str(started_at)[:40],
         finished_at=str(stopped_at)[:40],
         **({"stage": str(stage)[:16]} if stage else {}),
+        **(
+            {"steps_started_at": str(steps_started_at)[:40]} if steps_started_at else {}
+        ),
+        **build_facts(facts),
+        **_steps_field(steps),
     )
 
 

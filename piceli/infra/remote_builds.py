@@ -272,7 +272,8 @@ def host_steps(value: Any) -> list[dict[str, Any]]:
     step started, from the build's start; same bounds) is kept when valid.
     0.103.0: so is ``reuse`` (``name``, a 64-hex ``key``, ``outcome``
     ``reused`` or ``built``: whether a stored development output replaced
-    the command)."""
+    the command). 0.143.0: and ``memory`` (:func:`_step_memory`) and
+    ``cache`` (:func:`_step_cache`)."""
     import math
 
     if not isinstance(value, list):
@@ -318,10 +319,136 @@ def host_steps(value: Any) -> list[dict[str, Any]]:
             reuse = _step_reuse(item.get("reuse"))
             if reuse is not None:
                 step["reuse"] = reuse
+            memory, cold = _step_memory(item.get("memory")), _step_cache(item)
+            if memory is not None:
+                step["memory"] = memory
+            if cold is not None:
+                step["cache"] = cold
             found.append(step)
             if len(found) == MAX_STEPS:
                 break
     return found
+
+
+#: 0.143.0: more bytes than any machine or cache holds.
+_MAX_BYTES = 1 << 60
+#: Why a cache evicted something (:func:`piceli.dev.pod.shrink`).
+_EVICTED_FOR = ("over-budget", "filesystem-low")
+_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z")
+
+
+def _bytes(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value <= _MAX_BYTES else None
+
+
+def _step_memory(value: Any) -> dict[str, Any] | None:
+    """0.143.0: a step's valid ``memory``: ``peak_bytes`` and its ``source``
+    (``kernel`` or ``sampled``), ``anon_peak_bytes``, ``limit_bytes``, and
+    ``shared`` when other steps ran beside it."""
+    if not isinstance(value, Mapping) or _bytes(value.get("peak_bytes")) is None:
+        return None
+    found: dict[str, Any] = {}
+    for key in ("peak_bytes", "anon_peak_bytes", "limit_bytes"):
+        if _bytes(value.get(key)) is not None:
+            found[key] = value[key]
+    if value.get("source") in ("kernel", "sampled"):
+        found["source"] = value["source"]
+    if value.get("shared") is True:
+        found["shared"] = True
+    return found
+
+
+def _step_cache(step: Mapping[str, Any]) -> dict[str, Any] | None:
+    """0.143.0: why a step started with nothing compiled: ``cold`` (``new``,
+    ``evicted``), ``evicted_for``, ``evicted_at``."""
+    value = step.get("cache")
+    if not isinstance(value, Mapping) or value.get("cold") not in ("new", "evicted"):
+        return None
+    found: dict[str, Any] = {"cold": value["cold"]}
+    if value.get("evicted_for") in _EVICTED_FOR:
+        found["evicted_for"] = value["evicted_for"]
+    at = value.get("evicted_at")
+    if isinstance(at, str) and _TIME.fullmatch(at):
+        found["evicted_at"] = at
+    return found
+
+
+#: 0.143.0: the numbers of :func:`piceli.dev.measure.host_load` and their most.
+_LOAD_NUMBERS = {
+    "load1": 1e6, "load5": 1e6, "cpus": 1e6,
+    "memory_total_bytes": _MAX_BYTES, "memory_available_bytes": _MAX_BYTES,
+    "memory_pressure_some": 100.0, "memory_pressure_full": 100.0,
+}  # fmt: skip
+_CACHE_BYTES = (
+    "used_bytes", "max_bytes", "freed_bytes", "trimmed_bytes", "fs_free_bytes",
+)  # fmt: skip
+#: Evicted units named in a build's facts, and the longest name.
+MAX_UNITS = 16
+_UNIT_CHARS = 128
+
+
+def build_facts(value: Any) -> dict[str, Any]:
+    """0.143.0: what a build's receipt says of its machine and its cache, as
+    far as it is valid (it may come from a build host): ``host_load``
+    (``start``, ``end``: :func:`piceli.dev.measure.host_load`) and ``cache``
+    (its check before the build: :mod:`piceli.artifacts.cache_budget`)."""
+    import math
+
+    from piceli.artifacts.cache_budget import UNLIMITED
+
+    if not isinstance(value, Mapping):
+        return {}
+    facts: dict[str, Any] = {}
+    told = value.get("host_load")
+    load: dict[str, Any] = {}
+    for when in ("start", "end"):
+        item = told.get(when) if isinstance(told, Mapping) else None
+        if not isinstance(item, Mapping):
+            continue
+        found = {
+            key: item[key]
+            for key, most in _LOAD_NUMBERS.items()
+            if isinstance(item.get(key), int | float)
+            and not isinstance(item[key], bool)
+            and math.isfinite(item[key])
+            and 0 <= item[key] <= most
+        }
+        level = item.get("memory_pressure_level")
+        if level in ("normal", "warning", "critical"):
+            found["memory_pressure_level"] = level
+        if found:
+            load[when] = found
+    if load:
+        facts["host_load"] = load
+    report = value.get("cache")
+    if isinstance(report, Mapping):
+        cache: dict[str, Any] = {
+            key: report[key]
+            for key in _CACHE_BYTES
+            if _bytes(report.get(key)) is not None
+            and not (key == "max_bytes" and report[key] >= UNLIMITED)
+        }
+        units = report.get("evicted")
+        if isinstance(units, list):
+            cache["evicted"] = [
+                item[:_UNIT_CHARS]
+                for item in units[:MAX_UNITS]
+                if isinstance(item, str)
+            ]
+            count = report.get("evicted_count")
+            cache["evicted_count"] = max(len(units), _bytes(count) or 0)
+        if report.get("evicted_for") in _EVICTED_FOR:
+            cache["evicted_for"] = report["evicted_for"]
+        if _bytes(report.get("trimmed_units")) is not None:
+            cache["trimmed_units"] = report["trimmed_units"]
+        for key in ("over_budget", "fs_low"):
+            if isinstance(report.get(key), bool):
+                cache[key] = report[key]
+        if cache:
+            facts["cache"] = cache
+    return facts
 
 
 _REUSE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
@@ -1064,6 +1191,7 @@ class HostBuilds:
                 "images": names,
                 "requested_at": _iso(now),
                 "requested_epoch": now,
+                "queue": queue_ahead(self.state, owner, now),  # 0.143.0
                 **({"prefer": prefer} if prefer is not None else {}),
             }
         elif live_claim(entry, now) is None and not entry.get("failed"):
@@ -1680,6 +1808,81 @@ def clear_failures(state: dict[str, Any]) -> None:
 LATER_OWNER = ":later"
 
 
+#: 0.143.0: builds an entry's ``queue`` names; it counts them all.
+MAX_AHEAD = 16
+
+
+def queue_ahead(
+    state: Mapping[str, Any], owner: str | None, now: float
+) -> dict[str, Any]:
+    """0.143.0: what a build asked for now finds before it, for its trace:
+    ``count``, ``running`` (how many of them a host already builds) and the
+    first ``builds`` (``id``, ``kind``, ``state``, ``host``). ``state``:
+    ``running``, ``stopping`` (nobody wants it, its host still holds it) or
+    ``waiting``. A build a deploy waits for goes before those that none does
+    (:data:`LATER_OWNER`), whenever they were asked for."""
+    later = str(owner).endswith(LATER_OWNER)
+    held: list[dict[str, Any]] = []
+    waiting: list[dict[str, Any]] = []
+    for item in public(state, now):
+        if item.get("failed"):
+            continue
+        host = (item.get("claimed") or {}).get("host")
+        found = {"id": item.get("id"), "kind": item.get("kind")}
+        if host:
+            held.append({**found, "state": "running", "host": host})
+        elif later or not item.get("later"):
+            waiting.append({**found, "state": "waiting"})
+    hosts = state.get(HOSTS_KEY) or {}
+    for key, item in (state.get(DROPPED_KEY) or {}).items():
+        host = (item.get("claimed") or {}).get("host")
+        heard = float((hosts.get(host) or {}).get("seen_epoch") or 0)
+        if now - heard < CLAIM_STALE_SECONDS:
+            held.append(
+                {"id": key, "kind": item.get("kind"), "state": "stopping", "host": host}
+            )
+    return {
+        "class": "later" if later else "deploy",
+        "count": len(held) + len(waiting),
+        "running": len(held),
+        "builds": [*held, *waiting][:MAX_AHEAD],
+    }
+
+
+def waited_for(
+    state: Mapping[str, Any], entry: Mapping[str, Any], host: str, now: float
+) -> dict[str, Any] | None:
+    """0.143.0: what kept ``host`` busy last between the moment ``entry`` was
+    asked for and its claim: the build it answered (``id``, ``kind``,
+    ``outcome``, ``at``) or its hold (``hold``: who, ``reason``, ``at``).
+    ``None``: neither, so the build waited for the host to look."""
+    asked = float(entry.get("requested_epoch") or now)
+    seen_ = (state.get(HOSTS_KEY) or {}).get(host) or {}
+    found: list[tuple[float, dict[str, Any]]] = []
+    last = seen_.get("last_build") or {}
+    ended = _epoch(last.get("at"))
+    if (
+        ended is not None
+        and ended > asked
+        and last.get("outcome") != "claimed"
+        and last.get("id") != entry.get("id")
+    ):
+        kept = {key: last.get(key) for key in ("id", "kind", "outcome", "at")}
+        found.append((ended, kept))
+    # A claim ends a hold (:func:`seen`), so one still recorded ended just now.
+    hold = seen_.get("hold")
+    at = now
+    if not hold:
+        hold, at = seen_.get("last_hold"), 0.0
+        if isinstance(hold, Mapping):
+            at = float(hold.get("ended_epoch") or 0)
+    if isinstance(hold, Mapping) and at > asked:
+        found.append(
+            (at, {"hold": hold.get("by"), "reason": hold.get("reason"), "at": _iso(at)})
+        )
+    return max(found, key=lambda item: item[0])[1] if found else None
+
+
 def public(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
     """``builds_wanted`` in the controller's status (oldest first; 0.125.0:
     ``later`` ones, which no deploy waits for, after all others)."""
@@ -1702,6 +1905,8 @@ def public(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
                 "failed",
                 "handed_epoch",
                 "waiters",
+                "queue",  # 0.143.0: for its trace
+                "waited_for",
             }
         } | {"claimed": {k: v for k, v in claimed.items() if k != "epoch"} or None}
         if str(entry.get("owner")).endswith(LATER_OWNER):
@@ -1757,6 +1962,7 @@ def claim(state: dict[str, Any], body: Mapping[str, Any], now: float) -> None:
         )
     if held.get("host") != host:
         entry.pop("progress", None)  # an earlier holder's
+        entry["waited_for"] = waited_for(state, entry, host, now)  # 0.143.0
     at = held.get("at") if held.get("host") == host else None
     entry["claimed"] = {"host": host, "at": at or _iso(now), "epoch": now}
     (state.get(STANDBY_KEY) or {}).pop(host, None)  # 0.29.0: it took one
@@ -1869,6 +2075,7 @@ def seen(
         ):
             entry.pop("upgrading")  # 0.89.0: it restarted on another version
     entry.update(seen_at=_iso(now), seen_epoch=now, seen=kind)
+    before_hold = entry.get("hold")
     if kind == "build-host-lease":
         # 0.103.0: the host's hold (piceli dev hold) while it is held.
         hold = body.get("hold")
@@ -1880,6 +2087,13 @@ def seen(
             entry.pop("hold", None)
     elif kind == "build-claim" and ok:
         entry.pop("hold", None)  # 0.103.0: it claims, so it is not held
+    if isinstance(before_hold, Mapping) and "hold" not in entry:
+        # 0.143.0: a build may have waited for it (:func:`waited_for`).
+        entry["last_hold"] = {
+            "by": before_hold.get("by"),
+            "reason": before_hold.get("reason"),
+            "ended_epoch": now,
+        }
     outcome = _OUTCOMES.get(kind)
     if ok and outcome is not None:
         build = str(body.get("id") or "")[:20]
@@ -1947,7 +2161,7 @@ def public_hosts(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """``controller.build_hosts`` in the status (0.28.0)."""
     found: dict[str, dict[str, Any]] = {}
     for name, entry in sorted((state.get(HOSTS_KEY) or {}).items()):
-        item = {k: v for k, v in entry.items() if k != "seen_epoch"}
+        item = {k: v for k, v in entry.items() if k not in ("seen_epoch", "last_hold")}
         if isinstance(item.get("upgrading"), Mapping):  # 0.89.0
             item["upgrading"] = {
                 k: v for k, v in item["upgrading"].items() if k != "since_epoch"

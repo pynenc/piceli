@@ -938,8 +938,10 @@ def job_run_components(
     from piceli.artifacts.node_facts import NodeFacts
     from piceli.artifacts.registry import RegistryTarget
     from piceli.artifacts.registry_delivery import RegistryDelivery
+    from piceli.dev.measure import host_load
     from piceli.infra.contract import CONTRACT_FILE, parse_contracts
 
+    load = {"start": host_load()}  # 0.143.0
     recorder = ArchiveRecorder(out) if archives_only else None
     if recorder is not None:
         deliver = recorder
@@ -984,8 +986,9 @@ def job_run_components(
                 name,
                 {**image.to_dict(), "platform": platform, "digest": item["digest"]},
             )
+    measured = {"host_load": {**load, "end": host_load()}}
     if recorder is not None:
-        return {"components": results, "archives": recorder.archives}
+        return {"components": results, "archives": recorder.archives, **measured}
     if len(platforms) > 1:
         repositories = {
             str(item["component"]): str(item["repository"]) for item in items
@@ -1002,7 +1005,7 @@ def job_run_components(
                 platform=None,
                 platforms=dict(sorted(digests.items())),
             )
-    return {"components": results}
+    return {"components": results, **measured}
 
 
 def spec_job(
@@ -1223,6 +1226,18 @@ def _steps_start(text: str | None) -> str | None:
     return str(receipt.get("steps_started_at") or "") or None
 
 
+def _receipt_facts(text: str | None) -> dict[str, Any]:
+    """0.143.0: the cache check and the machine's load of a failed build
+    Job's last line."""
+    from piceli.artifacts.cluster_build import decode_receipt
+    from piceli.infra.remote_builds import build_facts
+
+    try:
+        return build_facts(decode_receipt(text)) if text else {}
+    except (ValueError, OSError, EOFError):
+        return {}
+
+
 def _job_times(
     began: str, seconds: float, cluster: Any, fetch: Any
 ) -> dict[str, float]:
@@ -1288,6 +1303,9 @@ class JobBuilder:
         self.steps: dict[str, list[dict[str, Any]]] = {}
         #: 0.142.0: what the last build's ``start_seconds`` count from.
         self.steps_started_at: str | None = None
+        #: 0.143.0: the last build's cache check and machine load
+        #: (:func:`piceli.infra.remote_builds.build_facts`), for its trace.
+        self.facts: dict[str, Any] = {}
         #: 0.35.0: the last build Job's cache budget check (its receipt's
         #: ``cache``, with the claim); the controller publishes it.
         self.cache_report: dict[str, Any] | None = None
@@ -1478,6 +1496,7 @@ class JobBuilder:
 
         self.steps = {}
         self.steps_started_at = None
+        self.facts = _receipt_facts(self.cluster.receipt_text)
         if outcome.state != "passed" or self.cluster.receipt_text is None:
             failed = _job_failed(outcome, "image" if kind == "spec" else "component")
             # 0.75.0: a failed build's last line lists the steps that ran.

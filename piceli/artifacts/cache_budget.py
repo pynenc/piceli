@@ -39,6 +39,7 @@ import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any
 
@@ -49,6 +50,9 @@ MIN_FREE_ENV = "PICELI_CACHE_MIN_FREE_RATIO"
 USED_FILE = ".piceli-used.json"
 #: 0.121.0: one lock file per unit; a build holds a shared ``flock`` on it.
 LOCKS = ".piceli-in-use"
+#: 0.143.0: when each unit was last evicted, and why.
+EVICTED_FILE = ".piceli-evicted.json"
+MAX_EVICTED = 256
 #: "No size budget": only the free-disk floor applies.
 UNLIMITED = 1 << 62
 #: With only the floor, a target used within a day goes whole only when less
@@ -146,6 +150,62 @@ def _used(cache: Path) -> dict[str, float]:
     return {str(k): float(v) for k, v in value.items() if isinstance(v, int | float)}
 
 
+def _evicted(cache: Path) -> dict[str, dict[str, Any]]:
+    try:
+        value = json.loads((cache / EVICTED_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return (
+        {
+            str(name): item
+            for name, item in value.items()
+            if isinstance(item, dict) and isinstance(item.get("at"), int | float)
+        }
+        if isinstance(value, dict)
+        else {}
+    )
+
+
+def _note_evicted(cache: Path, names: Iterable[str], why: str, now: float) -> None:
+    """0.143.0: so a later build can say why it started cold. Called while
+    :func:`_evicting`: one writer at a time."""
+    known = _evicted(cache)
+    known.update({name: {"at": now, "for": why} for name in names})
+    newest = sorted(known.items(), key=lambda item: -float(item[1]["at"]))
+    partial = cache / f"{EVICTED_FILE}.partial"
+    try:
+        partial.write_text(json.dumps(dict(newest[:MAX_EVICTED]), sort_keys=True))
+        os.replace(partial, cache / EVICTED_FILE)
+    except OSError:
+        pass  # bookkeeping, never a reason to fail a build
+
+
+def why_cold(cache: Path, target: Path) -> dict[str, Any] | None:
+    """0.143.0: why nothing compiled is in ``target`` now; ``None`` when
+    something is. ``cold``: ``evicted``, with ``evicted_for`` (``over-budget``
+    or ``filesystem-low``) and ``evicted_at``; or ``new``: this cache never
+    evicted it, so it was never built here or a person removed it."""
+    try:
+        if any(target.iterdir()):
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None  # it cannot be read: nothing to say
+    try:
+        found = _evicted(cache).get(target.relative_to(cache).as_posix())
+    except ValueError:
+        return None
+    if found is None:
+        return {"cold": "new"}
+    at = datetime.fromtimestamp(float(found["at"]), UTC)
+    return {
+        "cold": "evicted",
+        "evicted_for": str(found.get("for")),
+        "evicted_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
 def _units(cache: Path) -> list[Path]:
     found: list[Path] = []
     for name in _EVICTABLE:
@@ -191,7 +251,7 @@ def _enforce(
     used = _used(cache)
     units: list[tuple[float, int, str, Callable[[], bool]]] = []
     busy: list[str] = []
-    skip = (*_EVICTABLE, USED_FILE, f"{USED_FILE}.lock", LOCKS)
+    skip = (*_EVICTABLE, USED_FILE, f"{USED_FILE}.lock", LOCKS, EVICTED_FILE)
 
     def low(ratio: float) -> bool:
         free, disk = pod.filesystem(cache)
@@ -241,6 +301,7 @@ def _enforce(
         units.append((order, sizes.get(path, 0), name, remove))
     report = shrink(cache, units, 0, other, max_bytes, min_free_ratio)
     if report["evicted"]:
+        _note_evicted(cache, report["evicted"], str(report.get("evicted_for")), now)
         left = _used(cache)
         for name in report["evicted"]:
             left.pop(name, None)

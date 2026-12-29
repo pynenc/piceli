@@ -5407,12 +5407,14 @@
     "describe",
     "endpoint",
     "headers_file",
-    "insecure"
+    "insecure",
+    "machine"
    ],
    "init": [
     "endpoint",
     "headers_file",
-    "insecure"
+    "insecure",
+    "machine"
    ],
    "methods": {
     "describe": []
@@ -18879,6 +18881,7 @@
   "piceli.artifacts.signing",
   "piceli.artifacts.source_identity",
   "piceli.artifacts.staged_paths",
+  "piceli.artifacts.step_records",
   "piceli.artifacts.symbol_store",
   "piceli.bounds",
   "piceli.bundle",
@@ -18914,6 +18917,7 @@
   "piceli.dev.health",
   "piceli.dev.hosts",
   "piceli.dev.jobs",
+  "piceli.dev.measure",
   "piceli.dev.model",
   "piceli.dev.nix",
   "piceli.dev.nix_fetch",
@@ -19308,5 +19312,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.142.0"
+ "version": "0.143.0"
 }
