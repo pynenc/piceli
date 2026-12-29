@@ -1064,7 +1064,8 @@ span per phase (`queue`, `sync`, `fetch`, `build`, `test`), an event
 `piceli.dev.run.finished`, and the histograms `piceli.dev.run.duration` and
 `piceli.dev.queue.wait` (see {doc}`opentelemetry`). (0.142.0) A docker or
 native host with `BuildHost(report=HostReport(...))` gets the same trace and
-event for its runs, sent by the client; holds are sent too, and `TRACEPARENT`
+event for its runs, sent by the client, or (0.148.0) with `report="controller"`
+{ref}`by the controller <report-through-the-controller>`; holds are sent too, and `TRACEPARENT`
 in the environment of `piceli dev run` puts the run in its caller's trace.
 
 ## The result

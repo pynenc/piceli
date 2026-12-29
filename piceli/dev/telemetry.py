@@ -9,7 +9,8 @@ SDK. Two senders use the same description:
 - the client (``piceli dev run``, ``piceli dev hold``, ``piceli builder
   serve``), for a docker or native host declared with
   ``BuildHost(report=HostReport(...))``: :func:`send`, OTLP/HTTP with the
-  JSON encoding.
+  JSON encoding. 0.148.0: with ``report="controller"`` it leaves the record
+  for the controller instead (:mod:`piceli.dev.reports`).
 
 The client's sender never fails a run and never holds it for longer than
 :data:`REPORT_TIMEOUT` seconds in all. What an endpoint did not take is
@@ -457,13 +458,15 @@ def reports_of(host: Any) -> tuple[Any, ...]:
     """The endpoints this machine sends a docker or native host's runs and
     holds to (none: ``()``); 0.143.0: not those of other machines
     (``HostReport(machine=)``)."""
-    from piceli.dev.model import local_machine, short_name
+    from piceli.dev.model import CONTROLLER, local_machine, short_name
 
     here = local_machine()
     return tuple(
         item
         for item in getattr(host, "report", None) or ()
-        if item.machine is None or short_name(item.machine) == here
+        if item == CONTROLLER
+        or item.machine is None
+        or short_name(item.machine) == here
     )
 
 
@@ -597,13 +600,17 @@ def send(
     *,
     say: Callable[[str], None],
     what: str,
+    left: Mapping[str, Any],
     timeout: float = REPORT_TIMEOUT,
 ) -> bool:
     """Send ``trace`` to every endpoint at once; whether all took it.
 
-    Never raises and returns within ``timeout`` seconds. One line says which
+    ``left``: the same as a :func:`piceli.dev.reports.pack`, for the
+    controller. Never raises and returns within ``timeout`` seconds. One line says which
     endpoints did not take it and why; it is not sent again."""
     from piceli.deploy_events import _post
+    from piceli.dev.model import CONTROLLER
+    from piceli.dev.reports import NotTaken, leave
 
     failed: dict[int, str] = {}
     try:
@@ -615,12 +622,16 @@ def send(
 
     def one(index: int, report: Any) -> None:
         try:
+            if report == CONTROLLER:
+                leave(left, deadline - time.monotonic())
+                failed.pop(index, None)
+                return
             base = report.describe()["endpoint"].removesuffix("/v1/logs")
             headers = _headers(report.headers_file)
             _post(f"{base}/v1/traces", traces, headers, deadline)
             if logs is not None:
                 _post(f"{base}/v1/logs", logs, headers, deadline)
-        except _HeadersError as error:
+        except (_HeadersError, NotTaken) as error:
             failed[index] = str(error)
         except Exception:  # its text may hold a URL or a header: never shown
             failed[index] = "it did not take it in time"
@@ -643,7 +654,12 @@ def send(
         say(
             f"piceli: telemetry of {what} not sent to "
             + "; ".join(
-                f"{urlsplit(reports[index].endpoint).hostname}: {why}"
+                (
+                    "the controller"
+                    if reports[index] == CONTROLLER
+                    else str(urlsplit(reports[index].endpoint).hostname)
+                )
+                + f": {why}"
                 for index, why in sorted(lost.items())
             )
             + " (dropped; nothing else is affected)"
@@ -712,6 +728,7 @@ class RunReport:
             return
         self._open = False
         from piceli.dev.hosts import _iso_ms
+        from piceli.dev.reports import pack
         from piceli.tempfiles import untrack
 
         untrack(self._key)
@@ -739,6 +756,7 @@ class RunReport:
             trace, _waited = describe_run(
                 record, cluster=self.scope, now=time.time_ns()
             )
+            left = pack("run", self.record["host"]["name"], record, {})
         except Exception as error:  # telemetry never fails a run
             self.say(
                 f"piceli: telemetry of run {self.record['run']} not sent "
@@ -747,7 +765,7 @@ class RunReport:
             return
         send(
             self.reports, trace, say=self.say, what=f"run {self.record['run']}",
-            timeout=timeout,
+            left=left, timeout=timeout,
         )  # fmt: skip
 
 
@@ -767,22 +785,30 @@ class HoldReport:
         #: facts (set by the command that releases it).
         self.ledger: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None
 
-    def _send(self, trace_of: Callable[[], Trace]) -> None:
+    def _send(
+        self,
+        describe: Callable[..., Trace],
+        what: str,
+        record: Mapping[str, Any],
+        more: Callable[[], dict[str, Any]],
+    ) -> None:
         def work() -> None:
+            from piceli.dev.reports import pack
+
+            told, known = {**record, "host": self.host}, more()
             send(
-                self.reports, trace_of(), say=self.say, what=f"the hold of {self.host}"
-            )
+                self.reports, describe(told, cluster=scope_of(self.host), **known),
+                say=self.say, what=f"the hold of {self.host}",
+                left=pack(what, self.host, told, known),
+            )  # fmt: skip
 
         thread = threading.Thread(target=work, name="piceli-dev-hold-report")
         thread.start()
         self.threads.append(thread)
 
     def drained(self, record: Mapping[str, Any], still_running: int) -> None:
-        trace = describe_drain(
-            {**record, "host": self.host}, cluster=scope_of(self.host),
-            end=time.time(), still_running=still_running,
-        )  # fmt: skip
-        self._send(lambda: trace)
+        known = {"end": time.time(), "still_running": still_running}
+        self._send(describe_drain, "drain", record, lambda: known)
 
     def ended(
         self, record: Mapping[str, Any], waiting: Iterable[Mapping[str, Any]]
@@ -796,12 +822,16 @@ class HoldReport:
         waited = waited_for(record, waiting, end)
         ledger = self.ledger
         self._send(
-            lambda: describe_hold(
-                {**record, "host": self.host}, cluster=scope_of(self.host), ended=end,
-                how="expired" if until <= now else "released", waited=waited,
-                ledger=None if ledger is None else ledger(record),
-            )
-        )  # fmt: skip
+            describe_hold,
+            "hold",
+            record,
+            lambda: {
+                "ended": end,
+                "how": "expired" if until <= now else "released",
+                "waited": waited,
+                "ledger": None if ledger is None else ledger(record),
+            },
+        )
 
 
 def _stderr(line: str) -> None:

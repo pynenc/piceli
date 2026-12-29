@@ -89,6 +89,8 @@ REQUEST_KINDS = (
     "release-start", "release-resume", "nix-awaited",
     # 0.142.0: a build host stopped an image build nobody wants any more
     "build-stopped",
+    # 0.148.0: what a docker or native build host's client did (piceli.dev.reports)
+    "dev-report",
 )  # fmt: skip
 #: Requests build hosts send, some every few seconds: no wait of a person
 #: reads the status for them, so they do not publish it on their own.
@@ -97,6 +99,7 @@ HOST_KINDS = frozenset(
         "build-claim", "built", "build-failed", "build-platform", "build-progress",
         "build-standby", "build-host-version", "build-host-lease", "nix-published",
         "nix-rehearsed", "nix-awaited", "candidate-step-done", "build-stopped",
+        "dev-report",
     }
 )  # fmt: skip
 #: State key: requests served, but not removed from the channel yet (0.141.0).
@@ -1143,6 +1146,10 @@ def preview_request(
     return request("preview", branch=branch, action=action, at=at, nonce=nonce)
 
 
+#: Why a development report is not left (0.148.0).
+NO_REPORTS = "it takes no reports (it needs Piceli 0.148.0 and Otlp telemetry)"
+
+
 class Channel(Protocol):
     """Where the status is published and requests arrive."""
 
@@ -1189,6 +1196,26 @@ class DirectoryChannel:
             for key in keys:
                 document.pop(key, None)
             write_json(path, document)
+
+    def offer_reports(self, on: bool) -> None:
+        """0.148.0: whether :meth:`add_report` leaves anything."""
+        with self._locked():
+            marker = self.directory / "accepts-dev-reports"
+            if on:
+                marker.touch()
+            else:
+                marker.unlink(missing_ok=True)
+
+    def add_report(self, key: str, body: Mapping[str, Any]) -> None:
+        from piceli.dev.reports import NotTaken, room
+
+        with self._locked() as path:
+            if not (self.directory / "accepts-dev-reports").exists():
+                raise NotTaken(NO_REPORTS)
+            document = dict(read_json(path) or {})
+            text = json.dumps(dict(body), sort_keys=True)
+            room({k: json.dumps(v, sort_keys=True) for k, v in document.items()}, text)
+            write_json(path, {**document, key: dict(body)})
 
     def publish(self, status: Mapping[str, Any]) -> None:
         write_json(self.directory / "status.json", status)
@@ -1357,6 +1384,45 @@ class ConfigMapChannel:
         self._update(
             REQUESTS_CONFIGMAP,
             lambda data: {k: v for k, v in data.items() if k not in keys},
+        )
+
+    def offer_reports(self, on: bool) -> None:
+        """0.148.0: say on the requests' ConfigMap whether this controller
+        takes development reports (:mod:`piceli.dev.reports`)."""
+        from piceli.dev.reports import ACCEPTS
+
+        current = self._read(REQUESTS_CONFIGMAP)
+        if current is None:
+            if not on:
+                return
+            self._update(REQUESTS_CONFIGMAP, lambda data: data)
+        noted = ((current or {}).get("metadata") or {}).get("annotations") or {}
+        if (noted.get(ACCEPTS) == "v1") is on:
+            return
+        self._call(
+            self._path(REQUESTS_CONFIGMAP),
+            "PATCH",
+            {"metadata": {"annotations": {ACCEPTS: "v1" if on else None}}},
+            "application/merge-patch+json",
+        )
+
+    def add_report(self, key: str, body: Mapping[str, Any]) -> None:
+        """Leave a development report: one read and one patch of its own key.
+
+        :raises NotTaken: the controller takes none, or too many wait."""
+        from piceli.dev.reports import ACCEPTS, NotTaken, room
+
+        current = self._read(REQUESTS_CONFIGMAP) or {}
+        noted = (current.get("metadata") or {}).get("annotations") or {}
+        if noted.get(ACCEPTS) != "v1":
+            raise NotTaken(NO_REPORTS)
+        text = json.dumps(dict(body), sort_keys=True)
+        room(current.get("data") or {}, text)
+        self._call(
+            self._path(REQUESTS_CONFIGMAP),
+            "PATCH",
+            {"data": {key: text}},
+            "application/merge-patch+json",
         )
 
     def publish(self, status: Mapping[str, Any]) -> None:

@@ -198,8 +198,14 @@ def run_command(
         (item for item in [host, *machine_mates(dev, host)] if reports_of(item)), None
     )
     if reporting is not None:
-        trace = describe_command(
-            {**result, "traceparent": traceparent}, cluster=scope_of(reporting.name)
+        from piceli.dev.reports import pack
+
+        told = {**result, "traceparent": traceparent}
+        send(
+            reports_of(reporting),
+            describe_command(told, cluster=scope_of(reporting.name)),
+            say=say,
+            what=f"command {called}",
+            left=pack("command", reporting.name, told, {}),
         )
-        send(reports_of(reporting), trace, say=say, what=f"command {called}")
     return result

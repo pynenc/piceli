@@ -459,8 +459,46 @@ class), `piceli.dev.host`, the `piceli.dev.memory.*`, `piceli.dev.cpu.*` and
 ### Runs on docker and native build hosts
 
 **Runs on docker and native build hosts** (0.142.0) never pass through the
-controller. Give the host its own endpoint, with the same `HostReport` a
-`NixHost` takes (one, or a list of up to 8):
+controller, so the program that starts them reports them. It can hand the
+report to the controller, or send it to an endpoint itself.
+
+(report-through-the-controller)=
+
+**Through the controller** (0.148.0). Nothing to install and no secret on the
+machines that start runs; the controller sends the trace with its own
+telemetry (`Controller(telemetry=Otlp(...))`):
+
+```python
+from piceli.infra import BuildHost
+
+BuildHost.docker(
+    "mini",
+    context="ssh://me@mini.example.org",
+    report="controller",
+)
+```
+
+- When a run, a hold or a `piceli dev exec` ends, the client leaves its record
+  in the ConfigMap `piceli-gitops-requests`, where approvals go too. The
+  controller takes it on its next poll, so the trace appears a little later.
+- The client reaches the cluster with the credential profile of
+  `Cluster(credentials=...)`. A machine without that profile names a kubeconfig
+  and a context for the reports only, with `PICELI_DEV_REPORT_KUBECONFIG` and
+  `PICELI_DEV_REPORT_CONTEXT` (both). Its account needs only `get` and `patch`
+  on that one ConfigMap.
+- Every span has `piceli.dev.reported_by` = `client`: whoever may write
+  requests may write a report, so do not decide anything important on it. The
+  controller refuses what is not a report, is larger than 24 kB or has
+  impossible times.
+- At most 40 reports wait at once, so there is always room for approvals. When
+  the controller takes none (older than 0.148.0, or without telemetry), or
+  the cluster cannot be reached, the report is **dropped** after one line on
+  stderr.
+- **Update the controller first**, then add `report="controller"` to the
+  cluster's configuration: an older controller cannot read it.
+
+**To an endpoint of its own.** Give the host the same `HostReport` a `NixHost`
+takes (one, or a list of up to 8; `"controller"` may be in the list):
 
 ```python
 from piceli.infra import BuildHost, HostReport
@@ -475,13 +513,13 @@ BuildHost.docker(
 )
 ```
 
-The client of the run (`piceli dev run`, `piceli dev nix build`, `piceli
-builder serve`) then sends the same trace and event when the run ends, with
+In both cases the client of the run (`piceli dev run`, `piceli dev nix build`,
+`piceli builder serve`) reports the same trace and event when the run ends, with
 `service.name` `piceli-dev` and also `piceli.dev.host`, `piceli.dev.host.kind`
 and `piceli.dev.host.machine`. It sends no histogram: the spans have the
 times. Things to know:
 
-- the client sends, so the endpoint must be reachable from the machine that
+- with a `HostReport` the client sends, so the endpoint must be reachable from the machine that
   runs `piceli dev run`, and `headers_file` is an absolute path on that
   machine, readable only by its user (mode `0600`): `Name: value` lines;
 - (0.143.0) several machines may start runs on one host, each with its own way

@@ -916,6 +916,15 @@ class ControllerTelemetry:
                 )
             )
 
+    def dev_report(self, trace: Any) -> None:
+        """0.148.0: what the client of a docker or native build host left for
+        this controller (:func:`piceli.dev.reports.trace_of`). No histogram:
+        its labels would be the client's."""
+        if not self.enabled:
+            return
+        with self._guard("dev report"):
+            self._dev_trace(trace)
+
     def _dev_trace(self, trace: Any) -> None:
         """Send a :class:`piceli.dev.telemetry.Trace`."""
         run = {"trace_id": f"{trace.trace_id:032x}"}

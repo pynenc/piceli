@@ -28,9 +28,8 @@ import sqlite3
 import tarfile
 import tempfile
 from collections.abc import Iterable, Iterator
+from contextlib import closing
 from pathlib import Path, PurePosixPath
-
-from piceli.tempfiles import track, untrack
 
 #: File name suffixes that never leave the machine that wrote them.
 LOCAL_SUFFIXES = (".lock", "-journal", "-wal", "-shm")
@@ -108,25 +107,14 @@ def _read(path: Path) -> bytes:
         header = stream.read(len(SQLITE_HEADER))
     if header != SQLITE_HEADER:
         return path.read_bytes()
-    descriptor, temporary = tempfile.mkstemp(
-        prefix="piceli-snapshot-", suffix=".sqlite"
-    )
-    os.close(descriptor)
-    track(temporary)
-    try:
-        source = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
-        try:
-            target = sqlite3.connect(temporary)
-            try:
-                source.backup(target)
-            finally:
-                target.close()
-        finally:
-            source.close()
-        return Path(temporary).read_bytes()
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-        untrack(temporary)
+    # In memory (0.148.0): no temporary copy of the secrets to clean up, also
+    # when a signal ends the process here.
+    with (
+        closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)) as source,
+        closing(sqlite3.connect(":memory:")) as target,
+    ):
+        source.backup(target)
+        return target.serialize()
 
 
 def pack(

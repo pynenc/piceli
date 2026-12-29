@@ -2479,7 +2479,8 @@ each image was built, see above), and its `controller` adds `build_health`
 `piceli gitops approve`, `piceli gitops sync`, `piceli promote` and `piceli
 env stop|start` add one key each to the ConfigMap `piceli-gitops-requests`
 (kinds `approve`, `sync`, `promote`, `stop`, `start`; 0.22.0: `rebuild`
-from `gitops rebuild`, `host-release` from `gitops release-host`); the controller
+from `gitops rebuild`, `host-release` from `gitops release-host`; 0.148.0:
+`dev-report`, a finished run of a build host with `report="controller"`); the controller
 removes a request once it handled it, oldest `at` first (a stop and a start
 waiting together: the later one wins). An approval stands while the plan
 keeps its hash: a push that changes nothing in the plan does not ask again.

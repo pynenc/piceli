@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.147
+## What's new in 0.148
 
-- **Why does this deploy wait for me?** A deploy outside your approval policy now names the rule and the object, such as
+- **See every build machine's runs, with no secret on it.** A build host can report its runs through your cluster's
+  controller, which already knows where your OpenTelemetry collector is
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
+- **Why does this deploy wait for me?** (0.147) A deploy outside your approval policy now names the rule and the object, such as
   a field that somebody set with `kubectl`, in the status, the alarm and the trace
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **The build that matters goes first.** (0.146) Say whose build goes first when several wait, and a build host no longer throws away

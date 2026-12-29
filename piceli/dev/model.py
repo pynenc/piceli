@@ -219,6 +219,8 @@ def local_machine() -> str:
     return short_name(os.environ.get(MACHINE_ENV) or socket.gethostname())
 
 
+#: 0.148.0: ``BuildHost(report="controller")``.
+CONTROLLER = "controller"
 HOST_KINDS = ("docker", "native", "cluster")
 #: 0.22.0: health events within the window that quarantine a build host.
 QUARANTINE_AFTER = 2
@@ -296,7 +298,9 @@ class BuildHost:
         ``machine``; with ``ssh`` the ``context`` is a local ``unix://``
         socket or ``None``. Without ``ssh`` nothing changes.
     :param report: 0.142.0, ``docker`` and ``native`` only: a
-        :class:`~piceli.hosts.HostReport`, or a list of them: the OTLP/HTTP
+        :class:`~piceli.hosts.HostReport`, 0.148.0: ``"controller"`` (the
+        cluster's GitOps controller makes the trace, see
+        :mod:`piceli.dev.reports`), or a list of them: the OTLP/HTTP
         endpoints that get a trace of each run and each hold of this host.
         The client sends them (``piceli dev run`` and ``piceli dev hold``
         where they run), so an endpoint, and its ``headers_file``, must be
@@ -435,12 +439,30 @@ class BuildHost:
                     f"host {self.name}: report is for docker and native hosts "
                     "(the GitOps controller's telemetry has the builder node's runs)"
                 )
+            given = (
+                list(self.report)
+                if isinstance(self.report, list | tuple)
+                else [self.report]
+            )
+            named = [item for item in given if item != CONTROLLER]
             try:
-                found = _reports(self.report, f"host {self.name}: BuildHost")
+                found = (
+                    _reports(named, f"host {self.name}: BuildHost")
+                    if named or not given
+                    else ()
+                )
             except HostError as error:
-                raise _invalid(str(error)) from None
+                raise _invalid(
+                    f'{error}, or "{CONTROLLER}" for the cluster\'s controller'
+                ) from None
             object.__setattr__(
-                self, "report", found if isinstance(found, tuple) else (found,)
+                self,
+                "report",
+                (
+                    *(found if isinstance(found, tuple) else (found,)),
+                    # 0.148.0: once, after the endpoints
+                    *([CONTROLLER] if len(named) < len(given) else []),
+                ),
             )
 
     @property
@@ -504,7 +526,9 @@ class BuildHost:
                     "ssh": self.ssh,  # 0.105.0: only when set
                     # 0.142.0: only when set; never a header's value.
                     "report": [
-                        {
+                        item
+                        if item == CONTROLLER
+                        else {
                             **item.describe(),
                             "insecure": item.insecure,
                             # 0.143.0: only when set
@@ -559,7 +583,9 @@ class BuildHost:
             machine=value.get("machine"),
             ssh=value.get("ssh"),
             report=[
-                HostReport(
+                item
+                if item == CONTROLLER
+                else HostReport(
                     str(item["endpoint"]),
                     headers_file=item.get("headers_file"),
                     insecure=bool(item.get("insecure")),

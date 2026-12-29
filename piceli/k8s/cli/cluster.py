@@ -126,6 +126,7 @@ def load_cluster(ref: str) -> Cluster:
         )
     if not isinstance(value, Cluster):
         reject("cluster-not-found", f"{ref} is not a piceli.infra.Cluster")
+    report_through(value)
     return value
 
 
@@ -134,6 +135,74 @@ def connect(
     cluster: Cluster, transport: str, allow_exec: bool, exec_sha256: str | None
 ) -> Iterator[Api]:
     """An API client through the cluster's credential profile, checked against ``api``."""
+    policy = exec_policy(allow_exec, exec_sha256)
+    with _guard(), _open(cluster, transport, policy) as api:
+        yield api
+
+
+#: 0.148.0: how a machine without the cluster's credential profile reaches the
+#: controller's requests, for reports only (both or neither).
+REPORT_KUBECONFIG = "PICELI_DEV_REPORT_KUBECONFIG"
+REPORT_CONTEXT = "PICELI_DEV_REPORT_CONTEXT"
+
+
+@contextmanager
+def _reports_channel(cluster: Cluster, transport: str, policy: Any) -> Iterator[Any]:
+    from piceli.dev.reports import NotTaken
+    from piceli.gitops.install import Api
+    from piceli.gitops.state import ConfigMapChannel
+    from piceli.k8s.ops.provider_factory import api_client_from_kubeconfig
+    from piceli.profiles import ProfileError
+
+    file, context = os.environ.get(REPORT_KUBECONFIG), os.environ.get(REPORT_CONTEXT)
+    if bool(file) is not bool(context):
+        raise NotTaken(f"set {REPORT_KUBECONFIG} and {REPORT_CONTEXT} together")
+    if not file or not context:
+        try:
+            with _open(cluster, transport, policy) as api:
+                yield ConfigMapChannel(api.client, "piceli-system")
+        except ProfileError:
+            raise NotTaken(
+                f"no credentials for the cluster (or set {REPORT_KUBECONFIG} "
+                f"and {REPORT_CONTEXT})"
+            ) from None
+        return
+    try:
+        client = api_client_from_kubeconfig(
+            Path(file).expanduser().absolute(),
+            context,
+            transport=transport,  # type: ignore[arg-type]
+            exec_policy=policy,
+        )
+    except Exception:  # its text may name a path or a server
+        raise NotTaken(f"{REPORT_KUBECONFIG} cannot be used") from None
+    api = Api(client)
+    try:
+        yield ConfigMapChannel(api.client, "piceli-system")
+    finally:
+        api.close()
+
+
+def report_through(
+    cluster: Cluster,
+    transport: str = "https",
+    allow_exec: bool = False,
+    exec_sha256: str | None = None,
+) -> None:
+    """0.148.0: the hosts with ``report="controller"`` report through this
+    cluster's controller; it is reached only when a run, hold or command ends.
+    :func:`load_cluster` calls it; a command with access options again."""
+    from piceli.dev.reports import through
+
+    policy = exec_policy(allow_exec, exec_sha256)
+    through(lambda: _reports_channel(cluster, transport, policy))
+
+
+@contextmanager
+def _open(cluster: Cluster, transport: str, policy: Any) -> Iterator[Api]:
+    """:func:`connect` without the command's refusals: it raises.
+
+    :raises ClusterError: the profile does not reach this cluster."""
     from piceli.gitops.install import Api
     from piceli.infra.cluster import ClusterError, api_matches, kubeconfig_server
     from piceli.infra.cluster_init import FIELD_MANAGER
@@ -143,42 +212,40 @@ def connect(
     )
     from piceli.profiles import override, resolve
 
-    policy = exec_policy(allow_exec, exec_sha256)
-    with _guard():
-        name = override() or cluster.credentials
-        found = resolve(name)
-        if not found.in_cluster:
-            # In a pod the profile is the service account (the in-cluster API
-            # address), so only a local profile is compared with ``api``.
-            try:
-                document = _read_kubeconfig(found.kubeconfig)
-            except Exception:
-                raise ClusterError(
-                    "cluster-api-failed",
-                    f"the kubeconfig of profile {name!r} is unreadable",
-                ) from None
-            server = kubeconfig_server(document, found.context)
-            if server is None or not api_matches(cluster.api, server):
-                raise ClusterError(
-                    "cluster-api-mismatch",
-                    f"profile {name!r} does not point at Cluster(api={cluster.api!r})",
-                )
+    name = override() or cluster.credentials
+    found = resolve(name)
+    if not found.in_cluster:
+        # In a pod the profile is the service account (the in-cluster API
+        # address), so only a local profile is compared with ``api``.
         try:
-            client = api_client_from_kubeconfig(
-                found.kubeconfig.absolute(),
-                found.context,
-                transport=transport,  # type: ignore[arg-type]
-                exec_policy=policy,
-            )
-        except ValueError as error:
+            document = _read_kubeconfig(found.kubeconfig)
+        except Exception:
             raise ClusterError(
-                "cluster-api-failed", f"kubeconfig refused: {error}"
+                "cluster-api-failed",
+                f"the kubeconfig of profile {name!r} is unreadable",
             ) from None
-        api = Api(client, field_manager=FIELD_MANAGER)
-        try:
-            yield api
-        finally:
-            api.close()
+        server = kubeconfig_server(document, found.context)
+        if server is None or not api_matches(cluster.api, server):
+            raise ClusterError(
+                "cluster-api-mismatch",
+                f"profile {name!r} does not point at Cluster(api={cluster.api!r})",
+            )
+    try:
+        client = api_client_from_kubeconfig(
+            found.kubeconfig.absolute(),
+            found.context,
+            transport=transport,  # type: ignore[arg-type]
+            exec_policy=policy,
+        )
+    except ValueError as error:
+        raise ClusterError(
+            "cluster-api-failed", f"kubeconfig refused: {error}"
+        ) from None
+    api = Api(client, field_manager=FIELD_MANAGER)
+    try:
+        yield api
+    finally:
+        api.close()
 
 
 def _command(head: str, ref: str, transport: str, allow_exec: bool) -> str:
