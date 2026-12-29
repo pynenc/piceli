@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.141
+## What's new in 0.142
 
-- **A wait believes the approval you just gave.** `piceli gitops wait` goes on until the deploy ends, and says why
+- **See where your builds spend their time.** Each image build and development run is a trace: which host, how long
+  it waited, each step per platform, and whether your change or the machine failed
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
+- **A wait believes the approval you just gave** (0.141). `piceli gitops wait` goes on until the deploy ends, and says why
   when an approval was refused ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **No command waits for ever on a cluster that does not answer** (0.140), also with older versions of the
   `kubernetes` Python package ([how](https://docs.pynenc.org/projects/piceli/en/stable/changelog.html)).

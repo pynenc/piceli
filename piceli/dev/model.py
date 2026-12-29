@@ -295,6 +295,13 @@ class BuildHost:
         ``PICELI_MACHINE``) the local ``context`` socket is used. Needs
         ``machine``; with ``ssh`` the ``context`` is a local ``unix://``
         socket or ``None``. Without ``ssh`` nothing changes.
+    :param report: 0.142.0, ``docker`` and ``native`` only: a
+        :class:`~piceli.hosts.HostReport`, or a list of them: the OTLP/HTTP
+        endpoints that get a trace of each run and each hold of this host.
+        The client sends them (``piceli dev run`` and ``piceli dev hold``
+        where they run), so an endpoint, and its ``headers_file``, must be
+        reachable from the client's machine. The cluster's builder node
+        reports through the GitOps controller's own telemetry.
     """
 
     name: str
@@ -316,6 +323,7 @@ class BuildHost:
     build_cache_max: str | None = None
     machine: str | None = None
     ssh: str | None = None
+    report: Any = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _LABEL.fullmatch(self.name):
@@ -418,6 +426,22 @@ class BuildHost:
                 "(docker hosts only)"
             )
 
+        if self.report is not None:  # 0.142.0: kept as a tuple
+            from piceli.hosts.model import HostError, _reports
+
+            if self.kind == "cluster":
+                raise _invalid(
+                    f"host {self.name}: report is for docker and native hosts "
+                    "(the GitOps controller's telemetry has the builder node's runs)"
+                )
+            try:
+                found = _reports(self.report, f"host {self.name}: BuildHost")
+            except HostError as error:
+                raise _invalid(str(error)) from None
+            object.__setattr__(
+                self, "report", found if isinstance(found, tuple) else (found,)
+            )
+
     @property
     def build_cache_max_bytes(self) -> int | None:
         """:attr:`build_cache_max` in bytes (``None``: no size budget)."""
@@ -477,6 +501,11 @@ class BuildHost:
                     "build_cache_max": self.build_cache_max,  # 0.121.0
                     "machine": self.machine,  # 0.104.0
                     "ssh": self.ssh,  # 0.105.0: only when set
+                    # 0.142.0: only when set; never a header's value.
+                    "report": [
+                        {**item.describe(), "insecure": item.insecure}
+                        for item in self.report or ()
+                    ],
                     # 0.22.0: only when changed, so earlier declarations keep
                     # their hashes.
                     "quarantine_after": self.quarantine_after
@@ -501,6 +530,8 @@ class BuildHost:
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> BuildHost:
+        from piceli.hosts.model import HostReport
+
         return cls(
             str(value["name"]),
             value["kind"],
@@ -521,6 +552,15 @@ class BuildHost:
             build_cache_max=value.get("build_cache_max"),
             machine=value.get("machine"),
             ssh=value.get("ssh"),
+            report=[
+                HostReport(
+                    str(item["endpoint"]),
+                    headers_file=item.get("headers_file"),
+                    insecure=bool(item.get("insecure")),
+                )
+                for item in value.get("report") or ()
+            ]
+            or None,
         )
 
 

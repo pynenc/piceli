@@ -845,114 +845,69 @@ class ControllerTelemetry:
 
     def dev_run(self, record: Mapping[str, Any]) -> None:
         """A finished development run (0.18.0): one trace with its phases,
-        an event ``piceli.dev.run.finished`` and two histograms."""
+        an event ``piceli.dev.run.finished`` and two histograms. 0.142.0:
+        described by :func:`piceli.dev.telemetry.describe_run`, as a run on a
+        docker or native host is; a run that carries its caller's
+        ``traceparent`` is in that trace."""
         if not self.enabled:
             return
         with self._guard("dev run"):
+            from piceli.dev.telemetry import describe_run
+
             self._dev_instruments()
             assert self.instruments is not None
-            run_id = str(record.get("run") or "run")
-            end = _iso_ns(record.get("finished_at")) or self._now()
-            started = _iso_ns(record.get("started_at"))
-            created = _iso_ns(record.get("created_at")) or started or end
-            durations = _dict(record.get("durations"))
-            cache = _dict(record.get("cache"))
-            tests = _dict(record.get("tests"))
-            state = str(record.get("state") or "error")
-            # A cancelled run is neither a success nor an error.
-            ok = None if state == "cancelled" else state == "passed"
-            run = {
-                "trace_id": f"{trace_id_of(self.cluster, 'dev', run_id):032x}",
-                "record": "dev",
-                "run": run_id,
-            }
-            waited = (started - created) / 1e9 if started is not None else None
-            attributes = {
-                "piceli.dev.run": run_id,
-                "piceli.dev.requester": _text(record.get("requester"), 64),
-                "piceli.dev.priority": _text(record.get("priority"), 16),
-                "piceli.dev.profile": _text(record.get("profile"), 64),
-                "piceli.dev.state": state,
-                "piceli.dev.exit_code": record.get("exit_code"),
-                "error.type": _text(record.get("reason"), 64)
-                if state != "passed"
-                else None,
-                "piceli.dev.queue.wait": round(waited, 3)
-                if waited is not None
-                else None,
-                "piceli.dev.cache.lineage": _text(cache.get("lineage"), 128),
-                "piceli.dev.cache.warm": cache.get("warm"),
-                "piceli.dev.cache.crates_compiled": cache.get("crates_compiled"),
-                "piceli.dev.cache.hit_ratio": cache.get("hit_ratio"),
-                "piceli.dev.tests.passed": tests.get("passed"),
-                "piceli.dev.tests.failed": tests.get("failed"),
-                # 0.20: which tests failed, not only how many.
-                "piceli.dev.tests.failed_names": _text(
-                    ", ".join(str(n) for n in tests.get("failed_names") or ()), 1000
-                )
-                or None,
-                "k8s.node.name": None,
-            }
-            name = f"DEV {record.get('profile') or 'run'} {record.get('requester') or ''}".strip()
-            self._span(
-                run, "root", name, created, end, attributes,
-                ok=ok, root=True, parent=None,
-                message=_text(record.get("reason"), 64),
-            )  # fmt: skip
-            timeline = [
-                item
-                for item in record.get("timeline") or ()
-                if isinstance(item, Mapping)
-                and isinstance(item.get("start"), int | float)
-                and isinstance(item.get("end"), int | float)
-            ]
-            if timeline:
-                # 0.20: measured phases with millisecond times, contiguous:
-                # the queue up to the first phase, then each phase.
-                def ns(value: Any) -> int:  # millisecond-precise wall times
-                    return round(float(value) * 1000) * 1_000_000
-
-                first = ns(timeline[0]["start"])
-                self._span(
-                    run, "queue", "queue", created, max(created, first), {}, ok=None
-                )
-                for index, item in enumerate(timeline):
-                    phase = _text(item.get("phase"), 32) or "phase"
-                    self._span(
-                        run, f"{phase}-{index}", phase,
-                        ns(item["start"]), min(ns(item["end"]), end), {}, ok=None,
-                    )  # fmt: skip
-            elif started is not None:
-                self._span(run, "queue", "queue", created, started, {}, ok=None)
-                at = started
-                for phase in ("sync", "fetch", "build", "test"):
-                    seconds = durations.get(phase)
-                    if not isinstance(seconds, int | float):
-                        continue
-                    later = at + int(seconds * 1e9)
-                    self._span(run, phase, phase, at, min(later, end), {}, ok=None)
-                    at = later
-            self._event(
-                "piceli.dev.run.finished",
-                f"{self.cluster}:dev/{run_id}:finished",
-                end,
-                body=f"dev run {run_id} ({record.get('requester')}): {state}",
-                attributes=attributes,
-                context=self._span_context(run, "root"),
-                error=ok is False,
-            )
+            trace, waited = describe_run(record, cluster=self.cluster, now=self._now())
+            self._dev_trace(trace)
+            root = trace.spans[0]
             labels = {
                 "piceli.dev.profile": _text(record.get("profile"), 64),
-                "piceli.dev.state": state,
+                "piceli.dev.state": root.attributes["piceli.dev.state"],
             }
             self.instruments.dev_run_duration.record(
-                max(0.0, (end - created) / 1e9), labels
+                max(0.0, (root.end - root.start) / 1e9), labels
             )
             if waited is not None:
                 self.instruments.dev_queue_wait.record(
                     max(0.0, waited),
                     {"piceli.dev.priority": _text(record.get("priority"), 16)},
                 )
+
+    def dev_hold(self, record: Mapping[str, Any]) -> None:
+        """A hold of the cluster's builder node ended (0.142.0): the span
+        ``HOLD <host>`` and, when the scheduler saw it, its ``drain``."""
+        if not self.enabled:
+            return
+        with self._guard("dev hold"):
+            from piceli.dev.telemetry import describe_hold
+
+            self._dev_trace(
+                describe_hold(
+                    record["hold"],
+                    cluster=self.cluster,
+                    ended=float(record["ended_at"]),
+                    how=str(record["how"]),
+                    waited=record.get("waited") or (),
+                    drained_at=record.get("drained_at"),
+                )
+            )
+
+    def _dev_trace(self, trace: Any) -> None:
+        """Send a :class:`piceli.dev.telemetry.Trace`."""
+        run = {"trace_id": f"{trace.trace_id:032x}"}
+        for item in trace.spans:
+            self._span(
+                run, item.path, item.name, item.start, item.end, item.attributes,
+                ok=item.ok, root=item.parent is None, parent=item.parent,
+                message=item.message,
+                remote_parent=trace.remote_parent if item.parent is None else None,
+            )  # fmt: skip
+        if trace.event is not None:
+            event = trace.event
+            self._event(
+                event.name, event.event_id, event.at, body=event.body,
+                attributes=event.attributes, error=event.error,
+                context=self._span_context(run, event.span),
+            )  # fmt: skip
 
     def nix_release(self, event: Mapping[str, Any]) -> None:
         """A NixRelease attempt ended (0.25.0): one trace (``PUBLISH NAME
@@ -1584,6 +1539,20 @@ class ControllerTelemetry:
         )
         return trace.set_span_in_context(NonRecordingSpan(context))
 
+    @staticmethod
+    def _remote_context(trace_id: int, span_id: int) -> Any:
+        """0.142.0: the context of a caller's span (its ``traceparent``)."""
+        from opentelemetry import trace
+        from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
+
+        found = SpanContext(
+            trace_id,
+            span_id,
+            is_remote=True,
+            trace_flags=TraceFlags(TraceFlags.SAMPLED),
+        )
+        return trace.set_span_in_context(NonRecordingSpan(found))
+
     def _event(
         self,
         name: str,
@@ -2210,6 +2179,7 @@ class ControllerTelemetry:
         root: bool = False,
         message: str | None = None,
         links: Sequence[tuple[int, int]] = (),
+        remote_parent: int | None = None,
     ) -> None:
         from opentelemetry.context import Context
         from opentelemetry.trace import (
@@ -2224,7 +2194,9 @@ class ControllerTelemetry:
         assert self.providers is not None
         trace_id = int(run["trace_id"], 16)
         ids = self.providers.ids
-        if root:
+        if root and remote_parent is not None:  # 0.142.0: a caller's span
+            context = self._remote_context(trace_id, remote_parent)
+        elif root:
             context = Context()
             ids.local.trace = trace_id
         else:

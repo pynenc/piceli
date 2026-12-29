@@ -30,6 +30,7 @@ from piceli.dev.jobs import (
     CLIENT_AT_ANNOTATION,
     CLIENT_BEATS_ANNOTATION,
     QUEUE_TIMEOUT_ANNOTATION,
+    TRACEPARENT_ANNOTATION,
 )
 from piceli.dev.model import DevBuilds, DevError
 from piceli.dev.pack import SourceRequest, pack
@@ -101,6 +102,8 @@ class RunRequest:
     #: 0.105.0: ``--key-toolchain``: the toolchain version the profile's
     #: ``toolchain`` probe reads on the host is part of the outputs' keys.
     key_toolchain: bool = False
+    #: 0.142.0: the caller's W3C ``traceparent``: the run's trace is under it.
+    traceparent: str | None = None
 
 
 def queue_lines(status: dict[str, Any] | None) -> list[str]:
@@ -286,9 +289,56 @@ def run(
         (0.20.0; ``None``: the in-cluster builder node).
 
     :param log: Receives each line of the run's output (``None``: dropped).
+    0.142.0: a run on a docker or native host with ``BuildHost(report=)`` is
+    sent to its endpoints when it ends (:class:`~piceli.dev.telemetry.RunReport`);
+    a run of the cluster is sent by the GitOps controller.
+
     :raises DevError: refusals before anything runs (``dev-profile-unknown``,
         ``dev-source-invalid``, ``dev-ref-unknown``, ``dev-run-invalid``).
     """
+    if not getattr(host, "report", None):
+        return _run(port, dev, request, say, log, clock, run_id, suspend, host)
+    from piceli.dev.telemetry import RunReport
+
+    run_id = run_id or new_run_id()
+    report = RunReport(
+        host,
+        run=run_id,
+        requester=request.requester,
+        priority=request.priority,
+        profile=dev.profile(request.profile).name,
+        traceparent=request.traceparent,
+        say=say,
+    )
+    result: dict[str, Any] = {"state": "error", "reason": "dev-run-failed"}
+    try:
+        result = _run(
+            port, dev, request, say, log, clock, run_id, suspend, host, report.created
+        )
+        return result
+    except KeyboardInterrupt:
+        result = {"state": "cancelled", "reason": "dev-run-cancelled"}
+        raise
+    except DevError as error:
+        result = {"state": "error", "reason": error.code}
+        raise
+    finally:
+        report.finish(result)
+
+
+def _run(
+    port: Any,
+    dev: DevBuilds,
+    request: RunRequest,
+    say: Callable[[str], None],
+    log: Callable[[str], None] | None,
+    clock: Callable[[], float],
+    run_id: str | None,
+    suspend: bool | None,
+    host: Any,
+    created: Callable[[], None] = lambda: None,
+) -> dict[str, Any]:
+    """:func:`run`; ``created`` is called once the run is in the queue."""
     from piceli.dev.jobs import run_job
 
     profile = dev.profile(request.profile)
@@ -421,9 +471,16 @@ def run(
                 CLIENT_AT_ANNOTATION: _iso_now(),
                 QUEUE_TIMEOUT_ANNOTATION: str(int(request.queue_timeout)),
                 **({CLIENT_BEATS_ANNOTATION: "running"} if beats else {}),
+                # 0.142.0: an older scheduler ignores it.
+                **(
+                    {TRACEPARENT_ANNOTATION: request.traceparent}
+                    if request.traceparent
+                    else {}
+                ),
             },
         )
         port.create(job)
+        created()
         say(
             f"run {run_id}: {profile.name} on "
             + (host.name if host is not None else str(dev.node))
