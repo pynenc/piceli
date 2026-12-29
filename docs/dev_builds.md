@@ -1065,7 +1065,7 @@ in the environment of `piceli dev run` puts the run in its caller's trace.
   work waited for memory), on macOS `memory_pressure_level`. With Docker Desktop
   it is the virtual machine's.
 - `cache.cold` (0.143.0): why the build did not start warm; see
-  [below](#why-a-run-was-cold).
+  {ref}`below <why-a-run-was-cold>`.
 - `queue` (0.143.0, docker and native hosts): how many runs were `running` and
   `waiting` before this one when it asked for a slot, the first 10 of them
   (`ahead`), and `waited_for`: the run whose end, or the hold whose release, let
@@ -1077,6 +1077,7 @@ in the environment of `piceli dev run` puts the run in its caller's trace.
 Exit codes: `0` the command passed; `1` it failed, timed out, ran out of
 memory, was cancelled or the run broke; `2` refused before anything ran.
 
+(why-a-run-was-cold)=
 ### Why a run was cold
 
 `cache.cold.cause` (0.143.0) is one of:
