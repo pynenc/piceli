@@ -162,7 +162,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from piceli.gitops import GitOpsError
-from piceli.infra import CompositionError
+from piceli.infra import CompositionError, build_turns
 
 #: Where the controller's state keeps the wanted builds.
 STATE_KEY = "host_builds"
@@ -1054,7 +1054,10 @@ class HostBuilds:
         cluster_blocked: Callable[[], str | None] = lambda: None,
         owner: Callable[[], str | None] = lambda: None,
         hosts: Sequence[str] = (),
+        rank: Callable[[str], int] = lambda env: 0,
     ) -> None:
+        #: 0.146.0: an environment's place by ``Controller(build_order=)``.
+        self.rank = rank
         #: 0.27.1: the declared build hosts that build images (shown in the
         #: waiting step's status: who it is offered to).
         self.hosts = tuple(hosts)
@@ -1210,7 +1213,9 @@ class HostBuilds:
                 "images": names,
                 "requested_at": _iso(now),
                 "requested_epoch": now,
-                "queue": queue_ahead(self.state, owner, now),  # 0.143.0
+                "queue": queue_ahead(  # 0.143.0
+                    self.state, owner, now, self._rank([owner])
+                ),
                 **({"prefer": prefer} if prefer is not None else {}),
             }
         elif live_claim(entry, now) is None and not entry.get("failed"):
@@ -1223,6 +1228,12 @@ class HostBuilds:
             # 0.124.0: every environment that waits for it (its cycle times).
             waiters = [item for item in entry.get("waiters") or () if item != owner]
             entry["waiters"] = [*waiters, owner][-16:]
+            # 0.146.0: the place of the first environment that waits for it.
+            place = self._rank(entry["waiters"])
+            if place:
+                entry["rank"] = place
+            else:
+                entry.pop("rank", None)
         if (
             early_platform is not None
             and owner is not None
@@ -1261,6 +1272,10 @@ class HostBuilds:
                 del failures[key]
             raise _failure_error(failure, found)
         return entry
+
+    def _rank(self, owners: Sequence[str | None]) -> int:
+        found = [self.rank(name.removesuffix(LATER_OWNER)) for name in owners if name]
+        return min(found, default=0)
 
     def _eligible(self, entry: Mapping[str, Any]) -> list[str] | None:
         """The declared hosts that may still take ``entry`` (0.29.0): not
@@ -1328,7 +1343,11 @@ class HostBuilds:
         when none that may is live: a serving host claims within its poll,
         an offline one is not waited for. The ``builds=("hosts",)`` failure
         keeps waiting for an offline host (:meth:`_eligible`)."""
-        requested = float(entry.get("requested_epoch") or 0)
+        requested = max(
+            float(entry.get("requested_epoch") or 0),
+            # 0.146.0: offered again after a step reached its time limit.
+            float((entry.get("timed_out") or {}).get("epoch") or 0),
+        )
         at = requested + self.host_wait
         if (entry.get("prefer") or {}).get("host") == "cluster":
             # 0.42.0: it replaces a build the cluster was running: it goes
@@ -1420,6 +1439,12 @@ class HostBuilds:
                 f"standing by: build host {held[0]} takes it "
                 f"(piceli builder serve --take-next) until {_iso(held[1])}"
             )
+        first = build_turns.ahead(self.state, entry, self.clock())
+        if first is not None:  # 0.146.0
+            return (
+                f"{build_turns.described(first)} goes first and still waits "
+                "(Controller(build_order=))"
+            )
         return None
 
     def _fallback_at(self, entry: Mapping[str, Any], method: str) -> float | None:
@@ -1484,6 +1509,13 @@ class HostBuilds:
         for item in entry.get("handed_over") or ():
             # 0.29.0: hosts that failed before the build's first command.
             text += f"; handed over by {item.get('host')} ({item.get('reason')})"
+        if entry.get("timed_out"):  # 0.146.0
+            first = entry["timed_out"]
+            text += (
+                f"; {build_turns.TIMED_OUT} on {first.get('host')} at "
+                f"{first.get('at')}: {build_turns.limit_text(first)}; it is built "
+                "once more"
+            )
         why = self._no_fallback(entry, method)
         if why is None:
             text += f"; in-cluster fallback at {_iso(self._fallback_time(entry))}"
@@ -1665,6 +1697,8 @@ class HostBuilds:
             "job": job,
             "fallback_at": since.get("at"),
             "at": _iso(now),
+            # 0.146.0: the Job's work that was lost.
+            "job_seconds": round(max(0.0, now - float(since.get("epoch") or now)), 1),
         }
         return True, None
 
@@ -1706,16 +1740,24 @@ def _failure_error(failure: Mapping[str, Any], build: str = "") -> CompositionEr
     if failure.get("stage"):
         outcome["stage"] = str(failure["stage"])[:16]
     reason = str(failure.get("reason") or "")
-    if reason and not _GENERIC_REASON.fullmatch(reason):
+    steps = host_steps(failure.get("steps"))
+    # 0.146.0: the real cause of a build whose step reached its time limit.
+    limit = build_turns.timed_out(steps)
+    if limit is not None:
+        reason = build_turns.limit_text(limit)
+        if failure.get("timed_out"):
+            reason += ", as it was the first time"
+        outcome["reason"] = reason[:300]
+    elif reason and not _GENERIC_REASON.fullmatch(reason):
         # 0.100.0: why the host says it failed, when it says more than that it
         # did (a failed scan: the scanner's last error line); in the status.
         outcome["reason"] = reason[:300]
     error = CompositionError(
-        "component-build-failed",
+        "component-build-failed" if limit is None else build_turns.TIMED_OUT,
         (
             f"the in-cluster build: {failure.get('reason')}"
             if failure.get("host") == "cluster"  # 0.42.0: a cancelled Job
-            else f"build host {failure.get('host')}: {failure.get('reason')}"
+            else f"build host {failure.get('host')}: {reason}"
         ),
         details={
             "outcome": outcome,
@@ -1725,7 +1767,7 @@ def _failure_error(failure: Mapping[str, Any], build: str = "") -> CompositionEr
     )
     error.output_tail = str(failure.get("log_tail") or "")  # type: ignore[attr-defined]
     error.from_host = str(failure.get("host") or "?")  # type: ignore[attr-defined]
-    steps = host_steps(failure.get("steps"))
+    error.spent = limit is not None  # type: ignore[attr-defined]
     if steps:  # 0.76.0: as a failed build Job's (the controller keeps them)
         error.steps = steps  # type: ignore[attr-defined]
     return error
@@ -1832,14 +1874,15 @@ MAX_AHEAD = 16
 
 
 def queue_ahead(
-    state: Mapping[str, Any], owner: str | None, now: float
+    state: Mapping[str, Any], owner: str | None, now: float, rank: int = 0
 ) -> dict[str, Any]:
     """0.143.0: what a build asked for now finds before it, for its trace:
     ``count``, ``running`` (how many of them a host already builds) and the
     first ``builds`` (``id``, ``kind``, ``state``, ``host``). ``state``:
     ``running``, ``stopping`` (nobody wants it, its host still holds it) or
     ``waiting``. A build a deploy waits for goes before those that none does
-    (:data:`LATER_OWNER`), whenever they were asked for."""
+    (:data:`LATER_OWNER`), whenever they were asked for. 0.146.0: and before
+    those of a later ``rank`` (``Controller(build_order=)``)."""
     later = str(owner).endswith(LATER_OWNER)
     held: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
@@ -1850,6 +1893,8 @@ def queue_ahead(
         found = {"id": item.get("id"), "kind": item.get("kind")}
         if host:
             held.append({**found, "state": "running", "host": host})
+        elif build_turns.place(item) > rank:
+            continue
         elif later or not item.get("later"):
             waiting.append({**found, "state": "waiting"})
     hosts = state.get(HOSTS_KEY) or {}
@@ -1904,12 +1949,17 @@ def waited_for(
 
 def public(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
     """``builds_wanted`` in the controller's status (oldest first; 0.125.0:
-    ``later`` ones, which no deploy waits for, after all others)."""
+    ``later`` ones, which no deploy waits for, after all others). 0.146.0: by
+    ``rank`` first, and in one rank those nothing builds yet before those a
+    running in-cluster Job builds, with ``fallback.kept`` while hosts leave
+    the build to that Job (:func:`piceli.infra.build_turns.kept`)."""
     found = []
     for entry in sorted(
         (state.get(STATE_KEY) or {}).values(),
         key=lambda item: (
             str(item.get("owner")).endswith(LATER_OWNER),
+            build_turns.place(item),
+            bool(item.get("fallback")),
             float(item.get("requested_epoch") or 0),
         ),
     ):
@@ -1946,6 +1996,13 @@ def public(state: Mapping[str, Any], now: float) -> list[dict[str, Any]]:
             item["fallback"] = {
                 k: v for k, v in item["fallback"].items() if k != "epoch"
             }
+            stays = build_turns.kept(state, entry, now) if not claimed else None
+            if stays is not None:
+                item["fallback"]["kept"] = stays
+        if isinstance(item.get("timed_out"), Mapping):  # 0.146.0
+            item["timed_out"] = {
+                k: v for k, v in item["timed_out"].items() if k != "epoch"
+            }
         failure = entry.get("failed")
         if failure:
             # 0.22.0: shown, so hosts never offer it again and people see why.
@@ -1979,6 +2036,10 @@ def claim(state: dict[str, Any], body: Mapping[str, Any], now: float) -> None:
             f"build host {held.get('host')} already builds it (claimed at "
             f"{held.get('at')})",
         )
+    if not held:  # 0.146.0
+        why = build_turns.not_yet(state, entry, host, now)
+        if why is not None:
+            raise GitOpsError("gitops-request-invalid", why)
     if held.get("host") != host:
         entry.pop("progress", None)  # an earlier holder's
         entry["waited_for"] = waited_for(state, entry, host, now)  # 0.143.0
@@ -2000,7 +2061,10 @@ def failed(
     none), 0.115.0: for :func:`source_wait` of its failures in a row
     (:func:`source_failed`). ``engine``: no source is
     quarantined; the host is backed off (:func:`engine_failed`). A failure
-    after the first command proves the engine works (:func:`engine_started`)."""
+    after the first command proves the engine works (:func:`engine_started`).
+
+    0.146.0: a build whose step reached its time limit is offered once more,
+    in its place (``timed_out`` says what happened); a second time it fails."""
     entry = (state.get(STATE_KEY) or {}).get(str(body.get("id")))
     if entry is None:
         raise GitOpsError("gitops-request-invalid", "no such wanted build")
@@ -2032,6 +2096,15 @@ def failed(
         entry["handed_epoch"] = now
         return True
     engine_started(state, host)  # 0.75.0: the build ran: the engine works
+    steps = host_steps(body.get("steps"))
+    limit = build_turns.timed_out(steps)
+    before = entry.get("timed_out")
+    # One applied early has answered a platform already: it is not built again.
+    if limit and not before and not entry.get("early") and now is not None:
+        entry.pop("claimed", None)
+        entry.pop("progress", None)
+        entry["timed_out"] = {**limit, "host": host, "at": _iso(now), "epoch": now}
+        return False
     entry["failed"] = {
         "host": str(body.get("host") or "?"),
         "reason": str(body.get("reason") or "the build failed")[:300],
@@ -2041,8 +2114,8 @@ def failed(
             body.get("stage") or (entry.get("progress") or {}).get("stage") or ""
         )[:16]
         or None,
+        **({"timed_out": True} if before else {}),
     }
-    steps = host_steps(body.get("steps"))
     if steps:  # 0.76.0: the steps that ran, for gitops builds
         entry["failed"]["steps"] = steps
     return False

@@ -132,6 +132,7 @@ from piceli.gitops.state import (
     write_json,
 )
 from piceli.infra import CompositionError, Source
+from piceli.infra.build_turns import TIMED_OUT, limit_text
 from piceli.infra.builders import BuildItem, BuiltImage, MirrorItem
 from piceli.infra.composition import COMPOSITION_SCHEMA, Composition, EnvItem
 from piceli.infra.contract import ComponentContract, image_contract
@@ -1287,6 +1288,9 @@ class CompositionController:
         deleting = record.get("state") == "deleting"
         record["failure"] = None if error is None else failure_detail(error)
         same = None if deleting else self._same_failure(record, reason)
+        # 0.146.0: a host built it twice up to its time limit: a next attempt
+        # would only read that answer again.
+        spent = not deleting and bool(getattr(error, "spent", False))
         if not deleting:
             self._remember_attempt(record, reason, attempts)
         # What runs after a failed step is uncertain: the next plan asks.
@@ -1295,6 +1299,7 @@ class CompositionController:
             reason in FINAL_CODES
             or attempts >= self.config.max_attempts
             or same is not None
+            or spent
         ):
             self._set(
                 record,
@@ -1309,6 +1314,13 @@ class CompositionController:
                 record["judged_by"] = _version()
             else:
                 record.pop("judged_by", None)
+            if spent:
+                record["stopped"] = "same-failure"
+                self.log(
+                    f"{record['branch']}: failed ({reason}){_at(record)}; not built "
+                    "again; waiting for a new revision or piceli gitops sync"
+                )
+                return
             if same is not None:
                 # 0.41.0: the same code and output on the same inputs as the
                 # attempt before: a retry would fail the same way.
@@ -1326,6 +1338,8 @@ class CompositionController:
             )
             return
         delay = backoff(self.config, attempts)  # type: ignore[arg-type]
+        if reason == TIMED_OUT and (record.get("failure") or {}).get("reason"):
+            record["failure"]["reason"] += "; it is built once more"  # 0.146.0
         self._set(
             record,
             state="deleting" if deleting else "retrying",
@@ -1398,9 +1412,16 @@ class CompositionController:
         revision and inputs), else ``None`` (0.41.0). Transient failures
         (unreachable, timeouts, quarantine, disk pressure) never repeat."""
         failure = record.get("failure")
-        if transient_failure(reason, failure):
+        if reason == TIMED_OUT:
+            # 0.146.0: a build that reached its time limit twice on the same
+            # inputs, whatever it printed: a third try costs as much again.
+            mark = failure_fingerprint(
+                reason, {"log_tail": reason}, self._inputs(record)
+            )
+        elif transient_failure(reason, failure):
             return None
-        mark = failure_fingerprint(reason, failure, self._inputs(record))
+        else:
+            mark = failure_fingerprint(reason, failure, self._inputs(record))
         record["failure_fingerprint"] = mark
         kept = [
             i for i in record.get("failed_attempts") or () if isinstance(i, Mapping)
@@ -2175,6 +2196,7 @@ class CompositionController:
                 # 0.143.0
                 "queue": asked.get("queue"),
                 "waited_for": asked.get("waited_for"),
+                "taken_over": asked.get("taken_over"),  # 0.146.0
                 **remote_builds.build_facts(told),
             }
         )
@@ -2279,11 +2301,8 @@ class CompositionController:
                         f"{name}: build {build} failed after it applied "
                         f"{platform or 'one platform'} early"
                     )
-                    self._fail(
-                        record,
-                        "component-build-failed",
-                        remote_builds.failure_error(failure, build),
-                    )
+                    error = remote_builds.failure_error(failure, build)
+                    self._fail(record, error.code, error)
                     break
                 if entry is None:  # dropped without an answer (not delivered)
                     self._completed(name, record, build, gone=True)
@@ -2409,6 +2428,16 @@ class CompositionController:
             except (CompositionError, OSError):
                 continue
         return sorted(names)
+
+    def _build_rank(self, name: str) -> int:
+        """0.146.0: an environment's place by ``Controller(build_order=)``."""
+        from piceli.infra.build_turns import rank
+
+        cluster = getattr(self._composition, "cluster", None)
+        controller = getattr(cluster, "controller", None)
+        order = tuple(getattr(controller, "build_order", None) or ())
+        group = (self._envs().get(name) or {}).get("group")
+        return rank(order, [name, str(group or "")])
 
     def _wake_waiting(self) -> None:
         """Environments waiting for a build go at once, not at their next try."""
@@ -2538,6 +2567,16 @@ class CompositionController:
                                     str(body.get("host")), held
                                 )
                             )
+                    again = (
+                        (self.state.get(remote_builds.STATE_KEY) or {})
+                        .get(str(body.get("id")), {})
+                    )  # fmt: skip
+                    if again.get("timed_out") and not again.get("failed"):  # 0.146.0
+                        self.log(
+                            f"build host {body.get('host')}: build {body.get('id')}: "
+                            f"{TIMED_OUT}: {limit_text(again['timed_out'])}; "
+                            "offered once more"
+                        )
                     self._build_failed_health(body)
                     self._wake_waiting()
                     self._completing()  # 0.114.0: an early apply's build failed
@@ -3080,6 +3119,7 @@ class CompositionController:
             else None,
             cluster_blocked=self._cluster_quarantine,
             owner=lambda: self._step_env,
+            rank=self._build_rank,
             # 0.27.1: who the build is offered to (the waiting status says).
             hosts=[
                 host.name

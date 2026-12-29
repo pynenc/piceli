@@ -121,7 +121,8 @@ unset, its unfinished builds `cancellation`).
 A span's status is `OK` when its task succeeded, `ERROR` (with the error
 code as message) when it failed, and unset for a skipped stage or a
 cancelled run or build. Only a build that failed carries
-`error.type = component-build-failed`.
+`error.type = component-build-failed`, or `build-timed-out` when a step
+reached its time limit (0.146.0).
 
 ### Times
 
@@ -248,6 +249,7 @@ there when they were measured or known:
 | `piceli.build.queue.class` | `deploy`, or `later`: no deploy waits for it. |
 | `piceli.build.queue.ahead.count`, `.ahead.running`, `.ahead.builds` | The builds already there when it was asked for: how many, how many of them a host was building, and the first 16 (id, kind, state, host). With several build hosts, not each of them delayed it. |
 | `piceli.build.queue.waited_for.kind` (`build` or `hold`), `.build` (its id), `.hold` (its reason), `.requester` (who held it), `.ended_at` | What kept its host busy last while it waited. Empty: neither did. |
+| `piceli.build.takeover.job_seconds` | The host took the build over from its Job in the cluster ({ref}`which it does only when that is sooner <build-host-takeover>`): how long that Job had run, which is the work that was lost. |
 
 | Attribute of a step | Value |
 | --- | --- |

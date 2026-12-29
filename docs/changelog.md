@@ -4,6 +4,29 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.146.0
+
+The build that your most important environment waits for keeps its place, and finished work is not thrown away.
+
+- **Say whose build goes first.** `Controller(build_order=("main", "*", "landing"))`: while a build of `main` waits,
+  no build host and no build Job starts one of another environment. A build that runs is never stopped for another.
+  Without it the oldest goes first, as before.
+- **A build host takes a build over from the cluster only when it ends sooner that way.** It used to take over every one,
+  and what the Job had already compiled was lost, sometimes half an hour of it. Now the controller compares what the Job
+  still needs with what a build of the same images takes on a host. Without a time for both, the host takes it over as
+  before. The build's trace says what a takeover lost (`piceli.build.takeover.job_seconds`).
+- **A build that nobody has started goes before one that a build Job already builds**, when a host becomes free.
+- **A step that reaches its time limit is named, and the build is tried once more.** The environment says which step, on
+  which host and after how long, and the build keeps its place. A second time it fails with `build-timed-out`.
+- **Fixed:** that retry never happened. The environment said it was retrying, but each attempt only read the first
+  failure again until the attempts ran out.
+
+If you match on `component-build-failed` in alarms or queries, add `build-timed-out`. Update the build hosts with the
+controller, as always (they follow its version by themselves).
+
+More: {ref}`the order of builds <build-order>`, {ref}`takeovers <build-host-takeover>` and
+{ref}`the time limit <build-time-limit>`.
+
 ## Version 0.145.0
 
 One place that knows of every job on a build machine. It only records: nothing starts later because of it.

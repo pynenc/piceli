@@ -211,6 +211,14 @@ class Controller:
     publishes). ``("hosts", "cluster")`` waits ``host_wait`` for a host,
     then builds in the cluster.
 
+    ``build_order`` (0.146.0) is which environment's image build goes first
+    when several wait for a build host, first to last: ``("main", "*",
+    "landing")``. A name counts before a pattern; ``"*"`` is where the
+    environments nobody names go (after the named ones without it). Neither a
+    host nor the in-cluster fallback starts a build while one of an
+    environment before it waits; a build that runs is never stopped for
+    another. Not declared: the oldest first.
+
     ``delivery`` (0.22.0) is how build hosts deliver what they build:
     ``"registry"`` (the default) pushes to the cluster's in-cluster
     registry; ``"nodes"`` imports each image straight into every declared
@@ -253,6 +261,7 @@ class Controller:
     telemetry: Otlp | None = None
     builds: Sequence[str] = ("cluster",)
     host_wait: str = "30m"
+    build_order: Sequence[str] = ()
     delivery: Literal["registry", "nodes"] = "registry"
     quarantine_after: int | None = 2
     quarantine_window: str = "24h"

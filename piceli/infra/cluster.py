@@ -147,6 +147,13 @@ def check_controller(controller: Controller) -> None:
         parse_duration(controller.host_wait)
     except GitOpsError:
         raise _invalid("Controller(host_wait=) must be like 30m or 2h") from None
+    from piceli.infra.build_turns import check_order
+
+    try:
+        order = check_order(controller.build_order, builds)
+    except ValueError as error:
+        raise _invalid(str(error)) from None
+    object.__setattr__(controller, "build_order", order)
     if controller.delivery not in {"registry", "nodes"}:
         raise _invalid('Controller(delivery=) is "registry" or "nodes"')
     if controller.delivery == "nodes" and "hosts" not in builds:
@@ -324,6 +331,8 @@ def describe(cluster: Cluster) -> dict[str, Any]:
         if tuple(cluster.controller.builds) != ("cluster",):  # 0.21.0; same hashes
             body["controller"]["builds"] = list(cluster.controller.builds)
             body["controller"]["host_wait"] = cluster.controller.host_wait
+        if cluster.controller.build_order:  # 0.146.0; same hashes
+            body["controller"]["build_order"] = list(cluster.controller.build_order)
         if cluster.controller.delivery != "registry":  # 0.22.0; same hashes
             body["controller"]["delivery"] = cluster.controller.delivery
         if cluster.controller.prebuilt:  # 0.26.0; same hashes

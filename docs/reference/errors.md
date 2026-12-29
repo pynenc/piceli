@@ -1618,9 +1618,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-build-timed-out)=
 ### `build-timed-out`
 
-**Build step timed out.** A docker build step exceeded its time budget (exit 1).
+**Build step timed out.** A build step reached its time limit (exit 1). 0.146.0: an environment fails with it when that happened twice to the same image build; its `failure.reason` names the step and the limit.
 
-- **Fix:** Retry with a larger `--max-seconds`.
+- **Fix:** Retry with a larger `--max-seconds` (`piceli artifacts build-spec run`), or raise `build.timeout_seconds` of the build spec (at most 3600). On a machine with more work than cores, look at what ran beside it (`piceli dev status`), then `piceli gitops sync ENV`.
 - **Retry-safe:** yes
 
 (error-builder-not-approved)=

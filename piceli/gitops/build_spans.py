@@ -183,7 +183,8 @@ def describe(
     for one that failed ``early``, ``cause`` and ``stage``, and for one
     nobody wanted any more ``dropped_at`` and ``dropped_why``. 0.143.0:
     ``host_load`` and ``cache`` (:func:`piceli.infra.remote_builds.build_facts`),
-    ``queue`` and ``waited_for`` (what it found before it).
+    ``queue`` and ``waited_for`` (what it found before it). 0.146.0:
+    ``taken_over``, when a host took it over from its in-cluster Job.
     ``at`` reads a time (nanoseconds, or ``None``).
     """
     finished = min(at(build.get("finished_at")) or now, now)
@@ -275,6 +276,9 @@ def describe(
             **_ledger(build),
             **_cache(build.get("cache")),
             **_queue(build),
+            "piceli.build.takeover.job_seconds": _mapping(build.get("taken_over")).get(
+                "job_seconds"
+            ),
             "piceli.build.stage": build.get("stage") if result != "success" else None,
             "piceli.build.dropped": build.get("dropped_why"),
             "piceli.build.dropped_at": build.get("dropped_at"),

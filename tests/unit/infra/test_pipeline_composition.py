@@ -896,6 +896,21 @@ def test_the_history_shows_each_images_build_times(world: dict[str, Any]) -> Non
     )
 
 
+def test_a_build_jobs_time_is_what_a_takeover_compares_with(
+    world: dict[str, Any],
+) -> None:
+    from piceli.infra import build_turns
+
+    parts = {"commands_seconds": 800.0, "assemble_seconds": 2.0, "push_seconds": 1.5}
+    world["ports"].builder.timings = {
+        name: {**parts, "job_seconds": 900.0} for name in ("api", "worker")
+    }
+    controller = world["controller"]
+    controller.poll_once()
+    found = build_turns.usual_seconds(controller.state, ["worker", "api"])
+    assert found == {"host": None, "cluster": 900.0}
+
+
 STEPS = [
     {"platform": "any", "kind": "shared-1", "tool": "sh", "state": "succeeded",
      "exit_code": 0, "seconds": 2.5},

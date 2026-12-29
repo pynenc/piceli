@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.145
+## What's new in 0.146
 
-- **Is your build machine doing too much at once?** One ledger lists every run, image build, hold and command on a machine:
+- **The build that matters goes first.** Say whose build goes first when several wait, and a build host no longer throws away
+  a cluster build that is about to finish
+  ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **Is your build machine doing too much at once?** (0.145) One ledger lists every run, image build, hold and command on a machine:
   what it needs, what it used, and how long it would have waited in one queue. It holds nobody back
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).
 - **One release is one deployment** (0.144) in tools that read OpenTelemetry's CI/CD names; its stages no longer count too
