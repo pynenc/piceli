@@ -633,3 +633,20 @@ def test_a_commands_whole_tree_is_measured(tmp_path: Path) -> None:
     watch = measure.TreeWatch(10, proc=tmp_path)
     assert watch._look() == 10.0
     assert watch.memory == 350 * 1024
+
+
+def test_a_command_shorter_than_two_looks_keeps_its_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stat = tmp_path / "10" / "stat"
+    stat.parent.mkdir()
+    ticks = " ".join(["0"] * 4)
+    stat.write_text(f"10 (busy) R 1 {' '.join(['0'] * 9)} {ticks} 0 0\n")
+    children, now = [5.0], [100.0]
+    monkeypatch.setattr(measure, "_children_seconds", lambda: children[0])
+    watch = measure.TreeWatch(10, proc=tmp_path, every=60)
+    watch.cpu.clock = lambda: now[0]
+    watch.start()
+    stat.unlink()  # it ended, and its parent waited for it
+    children[0], now[0] = 8.0, 102.0
+    assert watch.stop() == {"average_cores": 1.5, "peak_cores": 1.5}

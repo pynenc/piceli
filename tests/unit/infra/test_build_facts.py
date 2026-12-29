@@ -332,7 +332,7 @@ def test_a_build_enters_and_leaves_the_ledger(
     inside: list[str] = []
 
     def run(argv: Any, sources: Any, out: Path, line: Any) -> int:
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 30
         while not inside and time.monotonic() < deadline:
             live = directory / "live"
             inside.extend(

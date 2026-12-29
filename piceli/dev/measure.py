@@ -266,7 +266,11 @@ class TreeWatch:
                 parents[pid] = int(fields[1])
                 times[pid] = sum(int(i) for i in fields[11:15]) / _TICKS
         if self.pid not in parents:
-            return None if not self.cpu.seen else self.cpu.seen[-1][1]
+            if self.cpu.first is None:
+                return None
+            # It ended since the last look: a parent that waited for it is
+            # told the time of its whole tree.
+            return self.cpu.first[1] + _children_seconds() - self.cpu._children
         tree, more = {self.pid}, True
         while more:
             found = {p for p, parent in parents.items() if parent in tree} - tree
