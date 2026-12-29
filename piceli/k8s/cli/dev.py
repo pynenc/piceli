@@ -45,6 +45,7 @@ from piceli.k8s.cli.cluster import (
     TransportOption,
     connect,
     load_cluster,
+    report_through,
 )
 from piceli.k8s.cli.cluster import (
     _guard as _cluster_guard,
@@ -370,6 +371,7 @@ def run(
     from piceli.dev.pack import parse_source, repository_name, toplevel
 
     declared = load_cluster(cluster)
+    report_through(declared, transport, allow_exec, exec_sha256)
     try:
         if ref is not None and worktree is not None:
             raise DevError("dev-run-invalid", "give --ref or --worktree, not both")
@@ -1135,6 +1137,7 @@ def hold(
     0.104.0: also the cluster's builder node, which holds every docker or
     native host that declares the same machine."""
     declared = load_cluster(cluster)
+    report_through(declared, transport, allow_exec, exec_sha256)
     dev = declared.dev
     chosen = dev.host(host) if dev is not None else None
     if dev is None or chosen is None:

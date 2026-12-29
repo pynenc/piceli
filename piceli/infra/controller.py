@@ -1174,6 +1174,7 @@ class CompositionController:
         from piceli.gitops.otel import ControllerTelemetry
 
         self.telemetry = telemetry or ControllerTelemetry.disabled(state_dir)
+        self._reports_offered = False
         #: Reads a GitHub token's expiry (replaced in tests: no network).
         from piceli.gitops.token_expiry import github_token_expiry
 
@@ -2466,7 +2467,31 @@ class CompositionController:
         except Exception:
             return False
 
+    def _dev_report(self, body: Mapping[str, Any]) -> None:
+        """0.148.0: a run, hold or command of a build host, as its client
+        tells it (:mod:`piceli.dev.reports`): its trace."""
+        from piceli.dev.reports import trace_of
+
+        try:
+            trace = trace_of(body, now=self.clock())
+        except ValueError as error:
+            raise GitOpsError("gitops-request-invalid", str(error)) from None
+        self.telemetry.dev_report(trace)
+
+    def _offer_reports(self) -> None:
+        """0.148.0: clients leave reports only for a controller that has
+        somewhere to send them; said once per start."""
+        offer = getattr(self.channel, "offer_reports", None)
+        if self._reports_offered or offer is None:
+            return
+        try:
+            offer(self.telemetry.enabled)
+            self._reports_offered = True
+        except GitOpsError:
+            pass  # the next poll says it
+
     def _requests(self) -> None:
+        self._offer_reports()
         try:
             pending = self.channel.requests()
         except GitOpsError as error:
@@ -2632,6 +2657,9 @@ class CompositionController:
                     self._candidate_request(body)
                 elif kind == "alarm-test":  # 0.132.0: piceli gitops alarms test
                     self._alarm_test(key, body)
+                elif kind == "dev-report":
+                    self._dev_report(body)
+                    continue  # no sighting of a builder
                 else:
                     raise GitOpsError("gitops-request-invalid", "unknown request kind")
                 self._host_seen(str(kind), body, ok=True)

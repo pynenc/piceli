@@ -1139,3 +1139,27 @@ def test_a_push_while_waiting_cancels_the_run_and_its_builds(
     build = signals.tree(root)["build web"]
     assert build.attributes["cicd.pipeline.task.run.result"] == "cancellation"
     assert "error.type" not in build.attributes
+
+
+def test_a_build_hosts_client_reports_through_the_requests(
+    world: dict[str, Any],
+) -> None:
+    """0.148.0: ``BuildHost(report="controller")``."""
+    from piceli.dev.reports import pack
+
+    record = {
+        "run": "r-1", "profile": "rust", "requester": "agent-1", "state": "passed",
+        "created_at": _iso(world["clock"]["now"] - 90),
+        "started_at": _iso(world["clock"]["now"] - 60),
+        "finished_at": _iso(world["clock"]["now"] - 1),
+        "host": {"name": "mini", "kind": "docker"},
+    }  # fmt: skip
+    world["controller"].poll_once()
+    for body in (pack("run", "mini", record, {}), {"what": "run"}):
+        world["channel"].add_report(*request("dev-report", **body))
+    world["controller"].poll_once()
+    assert world["channel"].requests() == {}
+    spans = world["signals"].spans.get_finished_spans()
+    (root,) = [span for span in spans if span.name == "DEV rust agent-1"]
+    assert root.attributes["piceli.dev.host"] == "mini"
+    assert root.attributes["piceli.dev.reported_by"] == "client"

@@ -285,7 +285,7 @@ def test_an_endpoint_that_does_not_answer_costs_a_bounded_wait_and_one_line(
         said: list[str] = []
         began = time.monotonic()
         assert not telemetry.send(
-            host.report, trace, say=said.append, what="run r-1", timeout=0.5
+            host.report, trace, say=said.append, what="run r-1", left={}, timeout=0.5
         )
         assert time.monotonic() - began < 5
         (line,) = said

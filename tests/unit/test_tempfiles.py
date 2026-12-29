@@ -196,29 +196,30 @@ def test_a_failed_catalog_write_leaves_no_partial_file(
     assert list((tmp_path / "state").iterdir()) == []
 
 
-def test_a_sqlite_snapshot_copy_is_a_named_tracked_temporary(tmp_path: Path) -> None:
+def test_a_sqlite_snapshot_makes_no_temporary_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.148.0: a signal in the middle of it leaves no copy of the secrets."""
     import sqlite3
+    from contextlib import closing
 
     from piceli.state.snapshot import _read
 
     database = tmp_path / "journal.sqlite"
-    connection = sqlite3.connect(database)
-    connection.execute("create table t (x)")
-    connection.commit()
-    connection.close()
-    seen: list[str] = []
-    real = tempfiles.track
 
-    def spy(path: Path | str, cleanup: object = None) -> None:
-        seen.append(Path(path).name)
-        real(path, cleanup)  # type: ignore[arg-type]
+    def refuse(*_: object, **__: object) -> None:
+        raise AssertionError("a temporary file")
 
-    import piceli.state.snapshot as snapshot
-
-    original = snapshot.track
-    snapshot.track = spy  # type: ignore[assignment]
-    try:
-        assert _read(database).startswith(b"SQLite format 3")
-    finally:
-        snapshot.track = original
-    assert len(seen) == 1 and is_temporary(seen[0]) and tracked() == []
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("pragma journal_mode=wal")
+        connection.execute("create table t (x)")
+        connection.execute("insert into t values (7)")
+        connection.commit()
+        monkeypatch.setattr(tempfile, "mkstemp", refuse)
+        body = _read(database)  # with the write still in the side file
+        assert body == _read(database)
+    monkeypatch.undo()
+    copy = tmp_path / "copy.sqlite"
+    copy.write_bytes(body)
+    with closing(sqlite3.connect(copy)) as connection:
+        assert connection.execute("select x from t").fetchall() == [(7,)]

@@ -4,6 +4,20 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.148.0
+
+- **Runs on your build hosts reach OpenTelemetry without a secret on them.** `BuildHost(report="controller")`: when a
+  development run, a hold or a `piceli dev exec` on a docker or native host ends, the client leaves the record with the
+  cluster's controller, which sends the trace with its own telemetry. Before, every machine that starts runs needed its
+  own way to the collector (`HostReport`), which still works, also together with it. A machine without the cluster's
+  credential profile names a kubeconfig for the reports only (`PICELI_DEV_REPORT_KUBECONFIG`,
+  `PICELI_DEV_REPORT_CONTEXT`); its account needs `get` and `patch` on one ConfigMap. A run's result never depends on
+  it: {ref}`how <report-through-the-controller>`.
+- **Fixed: a deploy stopped by a signal could leave a copy of its state in the temporary directory**, with the
+  secrets of the state, readable only by its user. Snapshots are now copied in memory.
+
+Update the controller before you add `report="controller"` to the cluster's configuration: an older one cannot read it.
+
 ## Version 0.147.0
 
 - **A deploy that waits for your approval says why.** It named only `approval-policy-exceeded`. Now the status, the

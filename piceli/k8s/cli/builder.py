@@ -11,7 +11,13 @@ from typing import Annotated, Any
 import typer
 
 from piceli.cli_contract import emit_json, reject, say
-from piceli.k8s.cli.cluster import JsonOption, TransportOption, connect, load_cluster
+from piceli.k8s.cli.cluster import (
+    JsonOption,
+    TransportOption,
+    connect,
+    load_cluster,
+    report_through,
+)
 from piceli.k8s.cli.cluster import _guard as _cluster_guard
 from piceli.k8s.cli.cluster_access import AllowExecOption, ExecSha256Option
 
@@ -194,6 +200,7 @@ def serve(
     from piceli.profiles import override, resolve
 
     declared = load_cluster(cluster)
+    report_through(declared, transport, allow_exec, exec_sha256)
     dev = declared.dev
     chosen, publish_only, images, builder_image = _select(
         declared, host, publish or [], publish_only, image
