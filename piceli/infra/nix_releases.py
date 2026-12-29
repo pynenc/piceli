@@ -1946,6 +1946,7 @@ def dev_build(dev: Any, host: Any, profile: Any) -> Callable[..., str]:
         from piceli.dev.client import RunRequest
         from piceli.dev.client import run as run_on
         from piceli.dev.hosts import DockerPort, NativePort
+        from piceli.dev.ledger import home_of
         from piceli.dev.model import DevError
         from piceli.dev.nix import build_argv, store_path_of
         from piceli.dev.pack import SourceRequest, repository_name
@@ -1972,7 +1973,10 @@ def dev_build(dev: Any, host: Any, profile: Any) -> Callable[..., str]:
                 artifacts_dir=Path(scratch),
                 queue_timeout=3600.0,
             )
-            result = run_on(port, dev, request, say=say, log=log, host=host)
+            result = run_on(
+                port, dev, request, say=say, log=log, host=host,
+                ledger=home_of(host, dev),
+            )  # fmt: skip
         if result.get("state") != "passed":
             for line in result.get("log_tail") or ():
                 say(f"  | {line}")

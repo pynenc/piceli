@@ -33,7 +33,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from piceli.dev.measure import load_attributes, memory_attributes
+from piceli.dev.ledger import ledger_attributes, measured_of
+from piceli.dev.measure import cpu_attributes, load_attributes, memory_attributes
 from piceli.gitops.otel import (
     SCHEMA_URL,
     _attrs,
@@ -110,7 +111,9 @@ def _count(value: Any) -> int | None:
 def machine_attributes(record: Mapping[str, Any]) -> dict[str, Any]:
     """0.143.0: what the machine did to a run: its ``memory``, the machine's
     ``host_load`` at both ends, why its cache was cold (``cache.cold``) and
-    who was ahead of it in the ``queue``. What is not known is left out."""
+    who was ahead of it in the ``queue``. 0.145.0: the cores it used
+    (``cpu``) and what the machine's ``ledger`` says of it. What is not known
+    is left out."""
     cold = _dict(_dict(record.get("cache")).get("cold"))
     queue = _dict(record.get("queue"))
     behind = _dict(queue.get("waited_for"))
@@ -119,6 +122,11 @@ def machine_attributes(record: Mapping[str, Any]) -> dict[str, Any]:
     prefix, hold = "piceli.dev.queue", behind.get("hold")
     return {
         **memory_attributes("piceli.dev.memory", record.get("memory")),
+        **cpu_attributes("piceli.dev.cpu", record.get("cpu")),  # 0.145.0
+        # Facts of a run of the cluster are from before it ended.
+        **ledger_attributes(
+            record.get("ledger"), None if record.get("host") else measured_of(record)
+        ),
         **load_attributes("piceli.dev.host.load", record.get("host_load")),
         "piceli.dev.cache.cold.cause": _text(cold.get("cause"), 32),
         "piceli.dev.cache.cold.lineage": _text(cold.get("lineage"), 128),
@@ -333,11 +341,13 @@ def describe_hold(
     how: str,
     waited: Sequence[Mapping[str, Any]] = (),
     drained_at: float | None = None,
+    ledger: Mapping[str, Any] | None = None,
 ) -> Trace:
     """An ended hold's trace: the span ``HOLD <host>`` (who, why, how it
     ended, who waited for how long) and, when this process saw it, a child
     ``drain``. ``ended`` and ``drained_at`` are epoch seconds; ``how`` is
-    ``released`` or ``expired``."""
+    ``released`` or ``expired``. 0.145.0: ``ledger``, what the machine's
+    ledger says of it."""
     start = _iso_ns(record.get("at")) or int(ended * 1e9)
     longest = sorted(waited, key=lambda i: -float(i.get("seconds") or 0))
     root = Span(
@@ -356,6 +366,7 @@ def describe_hold(
                 f"{i.get('run')} {i.get('requester')} {i.get('seconds')}s"
                 for i in longest[:MAX_WAITED]
             ],
+            **ledger_attributes(ledger),  # 0.145.0
         },
     )
     spans = [root]
@@ -390,6 +401,52 @@ def describe_drain(
                 parent="root",
             ),
         ),
+    )
+
+
+def describe_command(record: Mapping[str, Any], *, cluster: str) -> Trace:
+    """0.145.0: a command of ``piceli dev exec`` as a trace of one span.
+
+    ``record``: ``id``, ``name`` (never the command's words: they may hold a
+    secret), ``class``, ``requester``, ``host``, ``machine``, ``exit_code``,
+    ``interrupted``, ``started`` and ``ended`` (epoch seconds), ``measured``,
+    ``host_load``, ``ledger`` and ``traceparent``."""
+    from piceli.dev.nix_verify import traceparent_ids
+
+    run, code = str(record["id"]), record.get("exit_code")
+    caller = traceparent_ids(record.get("traceparent"))
+    name = _text(record.get("name"), 64) or "command"
+    stopped = bool(record.get("interrupted"))
+    result = "cancellation" if stopped else "failure" if code else "success"
+    measured = _dict(record.get("measured"))
+    attributes = {
+        "cicd.pipeline.name": f"exec/{name}",
+        "cicd.pipeline.run.id": run,
+        "cicd.pipeline.result": result,
+        "cicd.worker.name": _text(record.get("host"), 64),
+        "error.type": "command-failed" if result == "failure" else None,
+        "piceli.dev.exec": run,
+        "piceli.dev.exec.name": name,
+        "piceli.dev.exit_code": code,
+        "piceli.dev.requester": _text(record.get("requester"), 64),
+        "piceli.dev.priority": _text(record.get("class"), 16),
+        "piceli.dev.host": _text(record.get("host"), 64),
+        "piceli.dev.host.machine": _text(record.get("machine"), 64),
+        **memory_attributes("piceli.dev.memory", measured),
+        **cpu_attributes("piceli.dev.cpu", measured),
+        **load_attributes("piceli.dev.host.load", record.get("host_load")),
+        **ledger_attributes(record.get("ledger"), measured),
+    }
+    start, end = (int(float(record[key]) * 1e9) for key in ("started", "ended"))
+    span = Span(
+        f"{cluster}/exec/{run}/root" if caller else "root",
+        f"EXEC {name}", start, max(start, end), attributes,
+        None if stopped else not code, attributes["error.type"],
+    )  # fmt: skip
+    return Trace(
+        int(caller[0], 16) if caller else trace_id_of(cluster, "exec", run),
+        int(caller[1], 16) if caller else None,
+        (span,),
     )
 
 
@@ -626,6 +683,11 @@ class RunReport:
         }
         self._key = f"piceli-dev-run-report:{run}"
         self._open = False
+        self._entry: Any = None
+
+    def entered(self, entry: Any) -> None:
+        """0.145.0: the run's entry in its machine's ledger."""
+        self._entry = entry
 
     def created(self) -> None:
         """The run is in the host's queue: from here on its end is sent."""
@@ -665,9 +727,10 @@ class RunReport:
                     for key in (
                         "state", "exit_code", "reason", "durations", "tests",
                         "cache", "timeline", "health", "memory", "host_load",
-                        "queue",
+                        "queue", "cpu",
                     )
                 },
+                "ledger": result.get("ledger") or getattr(self._entry, "facts", None),
                 "started_at": None
                 if not isinstance(got_slot, int | float)
                 else _iso_ms(got_slot),
@@ -692,31 +755,34 @@ class HoldReport:
     """The telemetry of a docker or native host's holds. The process that
     ends a hold sends it, on a thread of its own: a run waiting for the host
     starts at once, and a command that exits waits for the thread, at most
-    :data:`REPORT_TIMEOUT` seconds."""
+    :data:`REPORT_TIMEOUT` seconds and, 0.145.0, a few more for the machine's
+    ledger when that does not answer."""
 
     def __init__(self, host: Any, say: Callable[[str], None] | None = None) -> None:
         self.reports = reports_of(host)
         self.host = str(host.name)
         self.say = say or _stderr
         self.threads: list[threading.Thread] = []
+        #: 0.145.0: ends a hold's entry in the machine's ledger and gives its
+        #: facts (set by the command that releases it).
+        self.ledger: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None
 
-    def _send(self, trace: Trace) -> None:
-        thread = threading.Thread(
-            target=send,
-            args=(self.reports, trace),
-            kwargs={"say": self.say, "what": f"the hold of {self.host}"},
-            name="piceli-dev-hold-report",
-        )
+    def _send(self, trace_of: Callable[[], Trace]) -> None:
+        def work() -> None:
+            send(
+                self.reports, trace_of(), say=self.say, what=f"the hold of {self.host}"
+            )
+
+        thread = threading.Thread(target=work, name="piceli-dev-hold-report")
         thread.start()
         self.threads.append(thread)
 
     def drained(self, record: Mapping[str, Any], still_running: int) -> None:
-        self._send(
-            describe_drain(
-                {**record, "host": self.host}, cluster=scope_of(self.host),
-                end=time.time(), still_running=still_running,
-            )
+        trace = describe_drain(
+            {**record, "host": self.host}, cluster=scope_of(self.host),
+            end=time.time(), still_running=still_running,
         )  # fmt: skip
+        self._send(lambda: trace)
 
     def ended(
         self, record: Mapping[str, Any], waiting: Iterable[Mapping[str, Any]]
@@ -727,11 +793,13 @@ class HoldReport:
         if not until or not record.get("by"):
             return  # unreadable: it was no hold
         end = min(now, until)
+        waited = waited_for(record, waiting, end)
+        ledger = self.ledger
         self._send(
-            describe_hold(
+            lambda: describe_hold(
                 {**record, "host": self.host}, cluster=scope_of(self.host), ended=end,
-                how="expired" if until <= now else "released",
-                waited=waited_for(record, waiting, end),
+                how="expired" if until <= now else "released", waited=waited,
+                ledger=None if ledger is None else ledger(record),
             )
         )  # fmt: skip
 

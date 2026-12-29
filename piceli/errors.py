@@ -7004,6 +7004,14 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "dev",
     ),
     _E(
+        "dev-exec-invalid",
+        "Command refused",
+        "`piceli dev exec` (0.145.0) ran nothing: there is no command after `--`, `--class` is not `round`, `agent` or `normal`, `--cores` or `--memory` is not a quantity, or `--measure-unit` is not a service's name.",
+        "Correct the option the message names, for example `piceli dev exec --host NAME --class round --cores 8 --memory 16Gi -- nix build .#shop`.",
+        False,
+        "dev",
+    ),
+    _E(
         "dev-hold-invalid",
         "Hold refused",
         "`piceli dev hold` (0.103.0) took no hold: `--for` or `--reason` is missing, a duration is not seconds or 30s, 5m, 1h, `--for` is 0, or `--release` came with a command.",

@@ -281,7 +281,7 @@ def test_the_status_shows_the_reason_and_the_limit(
         "scheduler": {"alive": True}, "recent": [entry],
     }  # fmt: skip
     monkeypatch.setattr(
-        dev_cli, "_port", lambda *a: contextlib.nullcontext((None, None))
+        dev_cli, "_port", lambda *a: contextlib.nullcontext((None, _dev(1)))
     )
     monkeypatch.setattr(dev_cli, "queue_view", lambda *a: view)
     shown = CliRunner().invoke(dev_cli.app, ["status", "--cluster", "infra:cluster"])

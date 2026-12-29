@@ -186,8 +186,9 @@ class DevCluster:
             "application/merge-patch+json",
         )
 
-    def heartbeat(self, run: str) -> None:
-        """0.54.0: mark the queued run's client as still waiting."""
+    def heartbeat(self, run: str, notes: dict[str, str] | None = None) -> None:
+        """0.54.0: mark the queued run's client as still waiting. 0.145.0:
+        ``notes``, more annotations of its Job."""
         from datetime import UTC, datetime
 
         from piceli.dev.jobs import CLIENT_AT_ANNOTATION, run_name
@@ -196,7 +197,7 @@ class DevCluster:
         self.api.call(
             f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs/{run_name(run)}",
             "PATCH",
-            {"metadata": {"annotations": {CLIENT_AT_ANNOTATION: at}}},
+            {"metadata": {"annotations": {**(notes or {}), CLIENT_AT_ANNOTATION: at}}},
             "application/merge-patch+json",
         )
 

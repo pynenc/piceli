@@ -256,6 +256,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`dev-cache-no-room`](#error-dev-cache-no-room) | dev | yes |
 | [`dev-cache-over-cap`](#error-dev-cache-over-cap) | dev | yes |
 | [`dev-command-failed`](#error-dev-command-failed) | dev | yes |
+| [`dev-exec-invalid`](#error-dev-exec-invalid) | dev | no |
 | [`dev-hold-invalid`](#error-dev-hold-invalid) | dev | no |
 | [`dev-host-held`](#error-dev-host-held) | dev | yes |
 | [`dev-host-publish-only`](#error-dev-host-publish-only) | dev | no |
@@ -6005,6 +6006,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 
 - **Fix:** Read `log_tail` (or `piceli dev logs RUN`), fix the code, run again.
 - **Retry-safe:** yes
+
+(error-dev-exec-invalid)=
+### `dev-exec-invalid`
+
+**Command refused.** `piceli dev exec` (0.145.0) ran nothing: there is no command after `--`, `--class` is not `round`, `agent` or `normal`, `--cores` or `--memory` is not a quantity, or `--measure-unit` is not a service's name.
+
+- **Fix:** Correct the option the message names, for example `piceli dev exec --host NAME --class round --cores 8 --memory 16Gi -- nix build .#shop`.
+- **Retry-safe:** no
 
 (error-dev-hold-invalid)=
 ### `dev-hold-invalid`

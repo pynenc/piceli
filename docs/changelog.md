@@ -4,6 +4,27 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.145.0
+
+One place that knows of every job on a build machine. It only records: nothing starts later because of it.
+
+- **A ledger of each machine's cores and memory.** Development runs, image builds and holds were each let in without the
+  others, so a machine could get far more work than it has cores. They are now all in one ledger on the machine itself,
+  with what each is expected to use, what it used and what was already there when it came. `piceli dev status` shows it.
+- **How long a job would have waited** in one queue for the whole machine, and for which jobs. It is on the root span of
+  each run, build and hold, under the same `piceli.ledger.*` names, with how long the machine had more work than it can
+  hold. A week of it tells you whether one queue would help.
+- **The expected use is learned**: the highest of the last five runs of the same command. Until then the declared values
+  count.
+- **`piceli dev exec --host web-1 --class round -- nix build ...`** gives an entry to a command that Piceli does not start.
+  It starts at once and the exit code is the command's.
+- **The cores a run or a build used**, on average and in its busiest minute, next to the memory it already said.
+
+A run on the cluster's builder node is in the ledger when a docker host declares the same `machine`. Update the controller
+and the builder image too: older ones still work and leave these facts out.
+
+Names and examples: {doc}`dev_builds` and {doc}`opentelemetry`.
+
 ## Version 0.144.0
 
 - **One release counts as one deployment in tools that read OpenTelemetry's CI/CD names.** Piceli marked the stages of a

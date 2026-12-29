@@ -938,10 +938,10 @@ def job_run_components(
     from piceli.artifacts.node_facts import NodeFacts
     from piceli.artifacts.registry import RegistryTarget
     from piceli.artifacts.registry_delivery import RegistryDelivery
-    from piceli.dev.measure import host_load
+    from piceli.dev.measure import MachineWatch
     from piceli.infra.contract import CONTRACT_FILE, parse_contracts
 
-    load = {"start": host_load()}  # 0.143.0
+    machine = MachineWatch().start()  # 0.143.0, 0.145.0: and what it used
     recorder = ArchiveRecorder(out) if archives_only else None
     if recorder is not None:
         deliver = recorder
@@ -986,7 +986,7 @@ def job_run_components(
                 name,
                 {**image.to_dict(), "platform": platform, "digest": item["digest"]},
             )
-    measured = {"host_load": {**load, "end": host_load()}}
+    measured = machine.stop()
     if recorder is not None:
         return {"components": results, "archives": recorder.archives, **measured}
     if len(platforms) > 1:

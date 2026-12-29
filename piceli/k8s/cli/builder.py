@@ -262,6 +262,7 @@ def serve(
 
     root = (state_dir or Path.home() / ".cache" / "piceli" / "builder").expanduser()
     from piceli.dev.health import Health
+    from piceli.dev.ledger import home_of
 
     health = Health.of(chosen, cli) if cli is not None else None
 
@@ -393,6 +394,10 @@ def serve(
             read_hold=_hold_reader(cli, chosen),
             # 0.114.0: a build's platforms at once, in the host's free slots
             free_slots=_free_slots(cli, chosen),
+            # 0.145.0: each build has an entry in the machine's ledger
+            ledger=(lambda name: home_of(chosen, declared.dev, name))
+            if cli is not None
+            else None,
             # 0.137.0: a cache volume removed meanwhile is made writable again
             cache_ready=(lambda name, line: ready_cache(cli, name, line))
             if cli is not None

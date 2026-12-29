@@ -797,6 +797,10 @@ CASES: dict[str, tuple[Argv, str]] = {
         lambda p: ["dev", "hold", "--host", "mini", "--cluster", "no_such_module:c"],
         "cluster-not-found",
     ),
+    "dev exec": (
+        lambda p: ["dev", "exec", "--host", "mini", "--cluster", "no_such_module:c"],
+        "dev-exec-invalid",
+    ),
     "env stop": (
         lambda p: ["env", "stop", "Not_A_Label", "--state-dir", str(p)],
         "gitops-request-invalid",

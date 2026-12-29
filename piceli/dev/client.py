@@ -29,9 +29,12 @@ from typing import Any
 from piceli.dev.jobs import (
     CLIENT_AT_ANNOTATION,
     CLIENT_BEATS_ANNOTATION,
+    LEDGER_ANNOTATION,
     QUEUE_TIMEOUT_ANNOTATION,
     TRACEPARENT_ANNOTATION,
 )
+from piceli.dev.ledger import LedgerJob, measured_of
+from piceli.dev.ledger import run_job as run_job_entry
 from piceli.dev.model import DevBuilds, DevError
 from piceli.dev.pack import SourceRequest, pack
 from piceli.dev.pod import RESULT_MARKER
@@ -43,11 +46,22 @@ PRIORITIES = ("round", "agent", "normal")
 RUN_BEAT_SECONDS = 30.0
 
 
+def _beat(port: Any, run: str, ledger: Any) -> None:
+    """0.145.0: the beat carries what the machine's ledger says of the run:
+    the scheduler, which sends the run's trace, cannot read the machine."""
+    if not (ledger and ledger[0].facts):
+        port.heartbeat(run)
+        return
+    text = json.dumps(ledger[0].facts, sort_keys=True, separators=(",", ":"))
+    port.heartbeat(run, {LEDGER_ANNOTATION: text})
+
+
 def _beating(
-    port: Any, run: str, every: float = RUN_BEAT_SECONDS
+    port: Any, run: str, every: float = RUN_BEAT_SECONDS, ledger: Any = ()
 ) -> Callable[[], None]:
     """Call ``port.heartbeat(run)`` every ``every`` seconds on a thread
-    until the returned stop is called."""
+    until the returned stop is called. ``ledger``: the run's entry, once it
+    has one."""
     import threading
 
     stopping = threading.Event()
@@ -55,7 +69,7 @@ def _beating(
     def loop() -> None:
         while not stopping.wait(every):
             try:
-                port.heartbeat(run)
+                _beat(port, run, ledger)
             except Exception:  # the next beat tries again
                 pass
 
@@ -282,8 +296,12 @@ def run(
     run_id: str | None = None,
     suspend: bool | None = None,
     host: Any = None,
+    ledger: Any = None,
 ) -> dict[str, Any]:
     """Run ``request`` on the builder; the ``piceli.dev-run.v1`` result.
+
+    :param ledger: 0.145.0: where the machine's ledger is
+        (:func:`piceli.dev.ledger.home_of`; ``None``: the run is in none).
 
     :param host: The :class:`~piceli.dev.model.BuildHost` ``port`` runs on
         (0.20.0; ``None``: the in-cluster builder node).
@@ -297,7 +315,9 @@ def run(
         ``dev-source-invalid``, ``dev-ref-unknown``, ``dev-run-invalid``).
     """
     if not getattr(host, "report", None):
-        return _run(port, dev, request, say, log, clock, run_id, suspend, host)
+        return _run(
+            port, dev, request, say, log, clock, run_id, suspend, host, ledger=ledger
+        )
     from piceli.dev.telemetry import RunReport
 
     run_id = run_id or new_run_id()
@@ -313,8 +333,9 @@ def run(
     result: dict[str, Any] = {"state": "error", "reason": "dev-run-failed"}
     try:
         result = _run(
-            port, dev, request, say, log, clock, run_id, suspend, host, report.created
-        )
+            port, dev, request, say, log, clock, run_id, suspend, host,
+            report.created, ledger, report.entered,
+        )  # fmt: skip
         return result
     except KeyboardInterrupt:
         result = {"state": "cancelled", "reason": "dev-run-cancelled"}
@@ -337,8 +358,11 @@ def _run(
     suspend: bool | None,
     host: Any,
     created: Callable[[], None] = lambda: None,
+    ledger: Any = None,
+    entered: Callable[[Any], None] = lambda _entry: None,
 ) -> dict[str, Any]:
-    """:func:`run`; ``created`` is called once the run is in the queue."""
+    """:func:`run`; ``created`` is called once the run is in the queue,
+    ``entered`` with its entry in the machine's ledger."""
     from piceli.dev.jobs import run_job
 
     profile = dev.profile(request.profile)
@@ -499,7 +523,24 @@ def _run(
             )
 
         started = False
-        stop_beating = _beating(port, run_id) if beats else None
+        in_ledger: list[LedgerJob] = []  # 0.145.0: once it has a slot
+        stop_beating = _beating(port, run_id, ledger=in_ledger) if beats else None
+
+        def settle(value: dict[str, Any]) -> None:
+            """0.145.0: the command ended: so does the run's ledger entry."""
+            if not in_ledger or "ledger" in body:
+                return
+            # A Nix build's work is done by the host's daemon, outside of the
+            # run: what the run used says nothing of it.
+            used = {} if profile.nix else measured_of(value)
+            facts = in_ledger[0].leave(used, str(value.get("state") or "ended"))
+            body["ledger"] = facts
+            if facts and beats:
+                try:
+                    _beat(port, run_id, in_ledger)
+                except Exception:  # the last beat's facts are a little older
+                    pass
+
         try:
             step = clock()
             wall = time.time()
@@ -514,6 +555,13 @@ def _run(
                 ),
             )
             started = True
+            if ledger is not None:
+                in_ledger.append(
+                    LedgerJob(
+                        ledger, run_job_entry(host, dev, request, run_id, spec), say
+                    ).enter()
+                )
+                entered(in_ledger[0])
             durations["queue"] = round(clock() - step, 3)
             phase("queue", wall)
             step = clock()
@@ -569,6 +617,7 @@ def _run(
                     value = json.loads(text[len(RESULT_MARKER) :])
                 except ValueError:
                     return
+                settle(value)
                 if value.get("artifacts"):
                     # Now: the pod waits for them before it ends (and its log).
                     archive = Path(scratch) / "artifacts.tar.gz"
@@ -608,6 +657,7 @@ def _run(
                 "durations": {},
             }
         finally:
+            settle(result or {"state": "cancelled"})
             if stop_beating is not None:
                 stop_beating()
             # 0.54.0: a client that leaves before its run started (a signal,
@@ -625,6 +675,8 @@ def _run(
         {k: v for k, v in result.items() if k not in {"schema", "run", "durations"}}
     )
     body["durations"] = durations
+    if not body.get("ledger"):  # 0.145.0: the machine has none, or it was silent
+        body.pop("ledger", None)
     # 0.20: one timeline, millisecond wall times: this client's queue, pack
     # and transfer, then the run's own phases (its wait for the upload is the
     # pack and transfer above).

@@ -13687,6 +13687,7 @@
     "subcommands": [
      "cache",
      "cancel",
+     "exec",
      "hold",
      "hosts",
      "logs",
@@ -13729,6 +13730,23 @@
      "--exec-sha256",
      "--json",
      "--transport"
+    ],
+    "subcommands": []
+   },
+   "dev exec": {
+    "arguments": [
+     "command"
+    ],
+    "flags": [
+     "--class",
+     "--cluster",
+     "--cores",
+     "--host",
+     "--json",
+     "--measure-unit",
+     "--memory",
+     "--name",
+     "--requester"
     ],
     "subcommands": []
    },
@@ -16201,6 +16219,7 @@
    "dev-cache-no-room",
    "dev-cache-over-cap",
    "dev-command-failed",
+   "dev-exec-invalid",
    "dev-hold-invalid",
    "dev-host-held",
    "dev-host-publish-only",
@@ -18913,10 +18932,13 @@
   "piceli.dev",
   "piceli.dev.client",
   "piceli.dev.cluster",
+  "piceli.dev.command",
   "piceli.dev.delta",
   "piceli.dev.health",
   "piceli.dev.hosts",
   "piceli.dev.jobs",
+  "piceli.dev.ledger",
+  "piceli.dev.ledger_agent",
   "piceli.dev.measure",
   "piceli.dev.model",
   "piceli.dev.nix",
@@ -19312,5 +19334,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.144.0"
+ "version": "0.145.0"
 }
