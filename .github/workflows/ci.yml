@@ -12,17 +12,44 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels an older one on the same ref; the nightly schedule has
-# its own group, so it never cancels the push run Release waits for on main.
+# A newer push to a pull request cancels its older run. A run on main is never
+# cancelled: Release waits for it. The nightly schedule has its own group.
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   UV_FROZEN: "1"
 
 jobs:
+  tested:
+    # On a push to main: did the pull request's CI pass on these same files?
+    # Then the jobs below are skipped and Release starts now. Every one of
+    # them runs unless the answer is exactly 'true', so a failure here, or
+    # another event (this job is skipped), never skips a test.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/tree_tested.py
+          sparse-checkout-cone-mode: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/tree_tested.py --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
+
   lint:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -39,6 +66,8 @@ jobs:
 
   test:
     name: test (py${{ matrix.python }}, ${{ matrix.shard }}/2)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -117,6 +146,8 @@ jobs:
 
   evals:
     # Self-tests of the eval harness (mock models, no keys, no network).
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -132,6 +163,8 @@ jobs:
     # renders the same objects as Piceli (docs/comparisons.md); `piceli
     # bundle --helm` charts pass helm lint and template. Pinned tools;
     # PICELI_COMPARISONS=require turns a missing tool into a failure.
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-latest
     env:
       HELM_VERSION: v4.3.0
@@ -172,6 +205,8 @@ jobs:
     # The supported Kubernetes minors (.github/kind-nodes.json, newest first,
     # pinned by digest). Pull requests and pushes test the newest; the nightly
     # schedule and manual runs test all of them.
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-latest
     outputs:
       kind: ${{ steps.pick.outputs.kind }}
@@ -193,8 +228,8 @@ jobs:
   integration:
     name: integration (k8s ${{ matrix.node.minor }}, shard ${{ matrix.shard }}/5)
     needs: kind-nodes
-    # Every event, also pushes to main (a skipped matrix job shows its name
-    # unexpanded). Nightly and manual runs cover every Kubernetes version.
+    if: ${{ !cancelled() && needs.kind-nodes.result == 'success' }}
+    # Nightly and manual runs cover every Kubernetes version.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -321,6 +356,8 @@ jobs:
 
   package:
     # The wheel must work without optional extras (gcp, telemetry).
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -350,6 +387,8 @@ jobs:
 
   build-spec-arm64:
     # Real containerized build of examples/builds/rust-hello on a native arm64 runner.
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
@@ -368,6 +407,8 @@ jobs:
           PICELI_DOCKER_TESTS: "1"
 
   docs:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.ok != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -383,7 +424,11 @@ jobs:
     # once the checks pass (PyPI releases come only from main, see release.yml).
     # Fork PRs cannot use trusted publishing, so they are skipped.
     if: >-
-      github.event_name == 'pull_request'
+      !cancelled()
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled')
+      && !contains(needs.*.result, 'skipped')
+      && github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.actor != 'dependabot[bot]'
     needs: [lint, test, evals, package, docs]
@@ -447,6 +492,10 @@ jobs:
 
   coverage:
     needs: [test, integration]
+    if: >-
+      !cancelled()
+      && needs.test.result == 'success'
+      && needs.integration.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

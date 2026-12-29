@@ -80,7 +80,10 @@ screenshots into `docs/_static/ui/` when documentation changes.
 ## Releases
 
 Releases are cut from `main` by `.github/workflows/release.yml` after CI
-passes. PyPI, not the git tag, decides whether a version is released
+passes. When the pull request's own CI passed on exactly the merged files, CI
+on `main` does not test them again and the release starts a minute or two after
+the merge (`scripts/tree_tested.py`); a branch that was behind `main` is tested
+again. PyPI, not the git tag, decides whether a version is released
 (`scripts/release_state.py`, unit-tested in `tests/unit/release/`): the
 workflow uploads the files PyPI does not list yet, with PEP 740 attestations
 through trusted publishing, waits until PyPI lists every file, then pushes the

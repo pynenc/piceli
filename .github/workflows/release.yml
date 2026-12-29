@@ -2,10 +2,10 @@ name: Release
 
 # PyPI releases come only from main. After CI succeeds on a push to main (or
 # when run manually), the version in pyproject.toml is released when PyPI does
-# not list all of its files yet. A push to main whose tree its pull request's
-# CI already passed (the branch was up to date) releases at once, without
-# waiting for CI to test the same tree again; the run after CI then finds the
-# version released and does nothing. The index decides, not the git tag:
+# not list all of its files yet. CI on main skips its tests when the pull
+# request's CI passed on the same files (the branch was up to date), so the
+# release then starts a minute or two after the merge (`tested` in ci.yml).
+# The index decides, not the git tag:
 #
 #   build   build the wheel and sdist, ask PyPI which files it lists for the
 #           version (scripts/release_state.py plan);
@@ -27,8 +27,6 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       ref:
@@ -45,54 +43,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  tested:
-    # A push to main: did its pull request's CI pass on this same tree?
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    outputs:
-      ok: ${{ steps.check.outputs.ok }}
-    steps:
-      - id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-        run: |
-          ok=false
-          head=$(gh api "repos/$REPO/commits/$SHA/pulls" \
-            -q '[.[] | select(.merged_at != null)][0].head.sha // empty')
-          if [ -z "$head" ]; then
-            # Seconds after a merge that lookup can be empty: the squash
-            # subject names the pull request, whose merge commit must be this.
-            number=$(gh api "repos/$REPO/commits/$SHA" -q .commit.message \
-              | head -n 1 | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
-            if [ -n "$number" ]; then
-              head=$(gh api "repos/$REPO/pulls/$number" \
-                -q "select(.merge_commit_sha == \"$SHA\") | .head.sha")
-            fi
-          fi
-          if [ -n "$head" ]; then
-            tree=$(gh api "repos/$REPO/commits/$SHA" -q .commit.tree.sha)
-            tested=$(gh api "repos/$REPO/commits/$head" -q .commit.tree.sha)
-            passed=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success" \
-              -q .total_count)
-            if [ "$tree" = "$tested" ] && [ "${passed:-0}" -gt 0 ]; then ok=true; fi
-          fi
-          echo "ok=$ok" >> "$GITHUB_OUTPUT"
-          echo "tree passed CI in its pull request: $ok (head ${head:-none})"
-
   build:
-    needs: tested
     if: >-
-      always()
-      && (github.event_name == 'workflow_dispatch'
-          || (github.event_name == 'push' && needs.tested.outputs.ok == 'true')
-          || (github.event.workflow_run.conclusion == 'success'
-              && github.event.workflow_run.event == 'push'))
+      github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -133,12 +88,7 @@ jobs:
 
   publish:
     needs: build
-    # always(): `build` runs after a skipped `tested` (every run but a push);
-    # without it a skipped ancestor skips this job and nothing is uploaded.
-    if: >-
-      always()
-      && needs.build.result == 'success'
-      && needs.build.outputs.publish == 'true'
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -250,10 +200,7 @@ jobs:
     # while PyPI publishes and the tag and notes are made; a digest without
     # a tag is not a release (`images` tags only after the tag and notes).
     needs: [build]
-    if: >-
-      always()
-      && needs.build.result == 'success'
-      && needs.build.outputs.finish == 'true'
+    if: needs.build.outputs.finish == 'true'
     strategy:
       matrix:
         target: [controller, builder]
