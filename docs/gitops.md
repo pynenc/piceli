@@ -150,6 +150,13 @@ an accepted approval is in the status before its request goes away. So
 controller refused one, the output says why (`approval_refused`: `plan_hash`,
 `reason`, `message`, `at`).
 
+**Why it waits (0.147.0).** The status (`envs.<env>.approval_violations`), the
+wait, the controller's log, the history, the trace and the `env-waiting` alarm
+name each rule and object that is outside the approval policy:
+`drift StatefulSet/db (also written by kubectl-set)`. Nothing is listed when the
+environment asks for every plan. If the same drift comes back on every deploy,
+{ref}`settle it once <settle-drift>`.
+
 (gitops-enable-wait)=
 ### Wait for every environment after an install: `--wait` (0.28.0)
 
@@ -2540,7 +2547,8 @@ ConfigMap `piceli-gitops-history` (key `history.json`, schema
   image. A run recorded before 0.86.0 reads with it as well, naming only the
   component's own source (`source`) at the run's commit;
 - `approval_wait` (`started_at`, `finished_at`, `seconds`): from the plan
-  waiting for approval to the owner's approval;
+  waiting for approval to the owner's approval; `violations` (0.147.0) is why
+  it waited, and a run that still waits has them as `approval_violations`;
 - `approved_by` (`via`, `at`); `at` is set for `policy` approvals too (when
   the run the policy approved was created);
 - `state` and `run_state` `interrupted` for a run the controller died under.

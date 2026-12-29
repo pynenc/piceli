@@ -1423,6 +1423,8 @@ def status(
     as_json: JsonOption = False,
 ) -> None:
     """Controller health, repository, last poll and every branch's state."""
+    from piceli.gitops.state import outside
+
     with _channel(state_dir, kubeconfig, context, namespace, transport) as channel:
         with _guard():
             body = status_body(channel, namespace)
@@ -1473,7 +1475,10 @@ def status(
                 f"{str(chart.get('digest') or '')[:19]})"
             )
         if env.get("state") == "approval-required":
-            line += f"; approve: piceli gitops approve {branch} {env.get('plan_hash')}"
+            line += (
+                f"{outside(env)}; approve: piceli gitops approve {branch} "
+                f"{env.get('plan_hash')}"
+            )
         elif env.get("reason"):
             line += f" ({env['reason']})"
         if env.get("waiting_for"):  # 0.27.1: what a waiting build waits for
@@ -1776,6 +1781,8 @@ def wait(
                 f"the approval of {refused['plan_hash']} was refused at "
                 f"{refused['at']}: {refused['message']} ({refused['reason']})"
             )
+        if result.get("approval_violations"):  # 0.147.0: why it waits
+            say("outside the policy: " + ", ".join(result["approval_violations"]))
         say("approve with:")
         say(f"  {result['approve_command']}")
     if as_json:

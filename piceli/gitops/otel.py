@@ -587,6 +587,22 @@ def _attrs(values: Mapping[str, Any]) -> dict[str, Any]:
     return found
 
 
+def _outside(violations: Sequence[str]) -> dict[str, Any]:
+    """What a plan that waits has outside the approval policy (0.147.0), and
+    the rules alone (``drift``), to count waits by their cause."""
+    rules = sorted(
+        {
+            item.split(" ", 1)[0].rstrip(":")
+            for item in violations
+            if not re.fullmatch(r"and \d+ more", item)
+        }
+    )
+    return {
+        "piceli.approval.violations": list(violations),
+        "piceli.approval.rules": rules,
+    }
+
+
 def trigger_kind(trigger: Any) -> str | None:
     """``push``, ``tag``, ``promote``, ``sync``, ``start`` … of a record's trigger."""
     if not isinstance(trigger, str) or not trigger:
@@ -1436,9 +1452,11 @@ class ControllerTelemetry:
             if state == "retrying":
                 self._retry_event(run, record, now)
             if state == "approval-required":
+                why = [str(i) for i in record.get("approval_violations") or ()]
                 run["approval"] = {
                     "start": now,
                     "plan_hash": _text(record.get("plan_hash"), 80),
+                    "violations": why,
                 }
                 self._set_active(run, "pending")
                 self._run_event(
@@ -1447,8 +1465,12 @@ class ControllerTelemetry:
                     f"approval-required:{run.get('step')}",
                     now,
                     span_path="approval",
-                    body=f"{run['env']}: approval required",
-                    attributes={"piceli.plan.hash": _text(record.get("plan_hash"), 80)},
+                    body=f"{run['env']}: approval required"
+                    + (f" ({', '.join(why)})" if why else ""),
+                    attributes={
+                        "piceli.plan.hash": _text(record.get("plan_hash"), 80),
+                        **_outside(why),
+                    },
                 )
                 self.store.save(self._data)
                 return
@@ -2344,6 +2366,7 @@ class ControllerTelemetry:
                 {
                     "piceli.approval.via": via,
                     "piceli.plan.hash": approval.get("plan_hash"),
+                    **_outside(approval.get("violations") or ()),
                 },
             )
             if self.instruments is not None and via:

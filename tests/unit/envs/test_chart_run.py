@@ -266,6 +266,7 @@ def test_failed_checks_of_an_unchanged_release_roll_nothing_back(shop: Shop) -> 
 def test_a_policy_allows_and_is_exceeded(shop: Shop) -> None:
     body = shop.run(approve_if_policy=True)
     assert (body["state"], body["reason"]) == ("approval-required", "approval-policy-exceeded")  # fmt: skip
+    assert body["policy"]["violations"][0].startswith("no-policy: ")
     shop.policy = ApprovalPolicy()
     shop.bundle = bundle(*OBJECTS, claim(), config_map("old", a="1"), hook())
     done = shop.run(approve_if_policy=True)

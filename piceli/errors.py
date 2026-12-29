@@ -4092,7 +4092,7 @@ ERRORS: Mapping[str, ErrorCode] = _entries(
         "approval-policy-exceeded",
         "Plan outside the approval policy",
         "`--approve-if-policy` planned a change the owner's policy does not cover: a `delete`, `replace` or `adopt`, a cluster-scoped object or drift the policy does not allow, or more changed objects than `max_objects` (the `policy.violations` list names each). Nothing was applied; the plan is stored and its hash printed.",
-        "Show the plan to the owner and, after they approve, run the printed command with `--approve <hash>`. Never widen the policy or split the change to fit it.",
+        'Show the plan to the owner and, after they approve, run the printed command with `--approve <hash>`. Never widen the policy or split the change to fit it. The same `drift` on every deploy ends with one adoption (`compatibility.md`, "Settle a drift once").',
         False,
         "approval",
     ),

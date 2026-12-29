@@ -3336,7 +3336,8 @@ COMMANDS: Mapping[str, CommandContract] = MappingProxyType(
             "off). Retries of the controller are waited through. Exit 0 "
             "deployed, 1 failed, superseded, stopped, stalled or timed out, "
             "3 approval-required, at once (the plan hash and, 0.131.0, the "
-            "approve_command to run are in the output). COMMIT is "
+            "approve_command to run are in the output, and, 0.147.0, "
+            "approval_violations: what is outside the approval policy). COMMIT is "
             "a commit of any source of the environment.",
         ),
         "gitops approve": _C(

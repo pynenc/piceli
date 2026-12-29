@@ -18,6 +18,10 @@ a data key. Piceli adopts all three objects:
 * a later release drops a data key both Piceli and ``config-bot`` declared
   (kept: another manager owns it), a key only Piceli declared (removed) and a
   whole ConfigMap (pruned, although another manager wrote to it).
+
+0.147.0: a field somebody else set, whose value the release later declares
+itself, stays theirs too. Each plan reports it as drift until it is settled:
+by adopting the object, or by hand with the patch of docs/compatibility.md.
 """
 
 from __future__ import annotations
@@ -198,3 +202,69 @@ def test_adoption_and_pruning_with_a_third_manager(
     assert kubectl("get", "configmap", "cache", namespace=namespace, check=False) == ""
     web = get("deployment", "web", namespace)
     assert web["metadata"]["annotations"]["audit.example/checked"] == "true"
+
+
+DRIFTING = """
+from piceli.k8s.ops.plan import DeploymentComponent, DeploymentComposition, ResourceIntent
+
+
+def build(ctx):
+    return DeploymentComposition((DeploymentComponent("app", (
+        ResourceIntent.from_manifest({{
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {{"name": "settings", "namespace": ctx.namespace}},
+            "data": {{"mode": "{mode}"}},
+        }}),
+    )),))
+"""
+
+
+@pytest.mark.parametrize("way", ["adopt", "by-hand"])
+def test_a_drift_with_equal_values_is_settled_once(
+    tmp_path: Path, kind_namespace: str, way: str
+) -> None:
+    namespace = kind_namespace
+    for mode in ("blue", "green"):
+        (tmp_path / f"{mode}.py").write_text(DRIFTING.format(mode=mode))
+
+    def deploy(module: str, *args: str) -> dict:
+        spec = write_spec(tmp_path, namespace, module)
+        code, planned = cli(spec, "plan", *args)
+        assert code == 0, planned
+        code, applied = cli(spec, "apply", "--approve", planned["plan_hash"])
+        assert code == 0 and applied["release_state"] == "ready", applied
+        return planned
+
+    assert deploy("blue.py")["drift"] == []
+    _patch(
+        namespace, "kubectl-set", "configmap", "settings", {"data": {"mode": "green"}}
+    )
+    # An approved deploy does not end it: the values are equal already.
+    for _ in range(2):
+        (drift,) = deploy("green.py")["drift"]
+        assert drift["managers"] == ["kubectl-set"]
+
+    before = get("configmap", "settings", namespace)
+    if way == "adopt":
+        planned = deploy("green.py", "--adopt", "ConfigMap/settings")
+        assert operations(planned) == {"ConfigMap/settings": "adopt"}
+    else:
+        entries = before["metadata"]["managedFields"]
+        at = [item["manager"] for item in entries].index("kubectl-set")
+        path = f"/metadata/managedFields/{at}"
+        patch = [
+            {"op": "test", "path": f"{path}/manager", "value": "kubectl-set"},
+            {"op": "remove", "path": path},
+        ]
+        kubectl(
+            "patch", "configmap", "settings", "--type=json", "-p", json.dumps(patch),
+            namespace=namespace,
+        )  # fmt: skip
+    after = get("configmap", "settings", namespace)
+    assert after["data"] == before["data"] == {"mode": "green"}
+    assert "kubectl-set" not in managers(after)
+    # Settled: the same declaration reports nothing, and a standing adopt
+    # entry has nothing to do.
+    assert deploy("green.py")["drift"] == []
+    again = deploy("green.py", "--adopt", "ConfigMap/settings")
+    assert operations(again) == {"ConfigMap/settings": "no-op"}

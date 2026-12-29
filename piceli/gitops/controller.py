@@ -53,8 +53,10 @@ from piceli.gitops.repo import RemoteRefs
 from piceli.gitops.state import (
     SERVED_KEY,
     STATUS_SCHEMA,
+    VIOLATIONS_KEY,
     Channel,
     load_state,
+    outside,
     refusal,
     remember_rejected,
     remove_env_dir,
@@ -545,6 +547,8 @@ class Controller:
         self.log(f"{branch}: {trigger} -> {commit[:12]}")
 
     def _set(self, record: dict[str, Any], **values: Any) -> None:
+        if values.get("state", "approval-required") != "approval-required":
+            record.pop(VIOLATIONS_KEY, None)
         record.update(values)
         record["updated_at"] = _iso(self.clock())
 
@@ -947,9 +951,11 @@ class Controller:
                 next_attempt_at=None,
                 reason=outcome.reason,
                 failure=None,
+                **{VIOLATIONS_KEY: list(outcome.violations)},
             )
             self.log(
-                f"{record['branch']}: approval required{_at(record)}; "
+                f"{record['branch']}: approval required{_at(record)}"
+                f"{outside(record)}; "
                 "piceli gitops approve "
                 f"{record['branch']} {outcome.plan_hash}"
             )

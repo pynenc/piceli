@@ -105,7 +105,7 @@ def test_evaluate_refuses_every_action_outside_the_policy() -> None:
         "adopt Deployment/d",
         "cluster_scoped ClusterRole/e",
         "future-operation Deployment/f",
-        "drift Deployment/g",
+        "drift Deployment/g (also written by x)",
         "max_objects: 6 changed objects > 3",
     )
     assert outside.to_dict()["policy"] == policy.identity()

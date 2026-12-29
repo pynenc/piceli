@@ -223,8 +223,10 @@ class ApprovalPolicy:
         if "drift" not in effective:
             for item in drift:
                 resource = item.get("resource", item)
+                managers = ", ".join(str(name) for name in item.get("managers") or ())
                 violations.append(
                     f"drift {resource.get('kind')}/{resource.get('name')}"
+                    + (f" (also written by {managers})" if managers else "")
                 )
         if self.max_objects is not None and changes > self.max_objects:
             violations.append(

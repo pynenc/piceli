@@ -430,7 +430,7 @@ class Alarm:
             what = "nix release " if self.event == "nix-release-waiting" else ""
             return (
                 f"{what}{self.subject} waits for {on} since {self.since} "
-                f"({self.reason}){commit}. Next: {self.next}"
+                f"({self.reason}){commit}{detail}. Next: {self.next}"
             )
         if self.event == "nix-release-failed":
             return (
@@ -555,6 +555,9 @@ def _env_alarms(
                     "env-waiting", name, "approval-required",
                     f"piceli gitops approve {name} {record.get('plan_hash')}",
                     fingerprint=f"approval:{record.get('plan_hash')}", since=since,
+                    detail=", ".join(
+                        str(item) for item in record.get("approval_violations") or ()
+                    ) or None,
                     commit=commit,
                 )
             ]  # fmt: skip

@@ -131,6 +131,11 @@ def test_waiting_for_a_build_host_or_an_approval_alarms_after_waiting_after() ->
     (alarm,) = observe(_status(production=approval), NOW, WAIT).values()
     assert alarm.reason == "approval-required"
     assert alarm.next == f"piceli gitops approve production {plan}"
+    assert "(approval-required). Next:" in alarm.text
+    # 0.147.0: what the plan has outside the policy.
+    approval["approval_violations"] = ["drift StatefulSet/db (also written by x)"]
+    (alarm,) = observe(_status(production=approval), NOW, WAIT).values()
+    assert "): drift StatefulSet/db (also written by x). Next:" in alarm.text
     # The wait ends: one "no longer waiting" message.
     memory: dict[str, Any] = {}
     changes(memory, _status(staging=waiting), NOW + 301, WAIT)

@@ -54,6 +54,8 @@ MAX_FACTS = 16_000
 _NAMES = 10
 _CLASSES = ("round", "agent", "normal", "image", "hold")
 _SOURCES = ("learned", "declared", "whole-machine", "none")
+#: How docker and podman say that ``--pull never`` found no image.
+_NO_IMAGE = re.compile(r"no such image|image not known|unable to find image", re.I)
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -65,11 +67,13 @@ def agent_source() -> str:
 @dataclass(frozen=True)
 class Home:
     """Where one machine's ledger is: ``argv(*args)`` runs its program there.
-    ``name`` is the build host it is reached through."""
+    ``name`` is the build host it is reached through. ``reads``: the same
+    program for a look, when that must be started in another way."""
 
     name: str
     prefix: tuple[str, ...]
     machine: str | None = None
+    reads: tuple[str, ...] | None = None
 
     def argv(self, *args: str) -> list[str]:
         return [*self.prefix, *args]
@@ -79,7 +83,7 @@ def _docker_home(host: Any, image: str) -> Home:
     from piceli.dev.hosts import ContainerCli
 
     argv = ContainerCli(host).argv(
-        "run", "--rm", "-i", "--network", "none",
+        "run", "--rm", "--pull", "missing", "-i", "--network", "none",
         "--label", f"{LEDGER_LABEL}=1", "--memory", "64m",
         # Root owns a new volume; without capabilities it can do no more.
         "--user", "0", "--cap-drop", "ALL", "--read-only",
@@ -87,7 +91,11 @@ def _docker_home(host: Any, image: str) -> Home:
         "-v", f"{VOLUME}:/ledger", "--entrypoint", "python3",
         image, "-I", "-c", agent_source(), "/ledger",
     )  # fmt: skip
-    return Home(host.name, tuple(argv), host.machine)
+    # 0.147.0: a look pulls nothing. It waits only for seconds, and the pull
+    # it started ended with it, so each look began the same pull again.
+    at = argv.index("--pull") + 1
+    reads = (*argv[:at], "never", *argv[at + 1 :])
+    return Home(host.name, tuple(argv), host.machine, reads)
 
 
 def home_of(host: Any, dev: Any, image: str | None = None) -> Home | None:
@@ -482,13 +490,19 @@ def view(home: Home, timeout: float = VIEW_SECONDS) -> dict[str, Any]:
     who = {"host": home.name, "machine": home.machine}
     try:
         done = subprocess.run(
-            home.argv("view"), stdin=subprocess.DEVNULL, capture_output=True,
+            [*(home.reads or home.prefix), "view"],
+            stdin=subprocess.DEVNULL, capture_output=True,
             timeout=timeout, check=False,
         )  # fmt: skip
         if done.returncode == 0:
             return {**who, "up": True, **json.loads(done.stdout)}
-        tail = done.stderr.decode("utf-8", "replace").strip().splitlines()
-        detail = (tail or ["no answer"])[-1][:200]
+        said = done.stderr.decode("utf-8", "replace").strip()
+        detail = (said.splitlines() or ["no answer"])[-1][:200]
+        if home.reads is not None and _NO_IMAGE.search(said):
+            detail = (
+                "the image of the runs is not on this engine yet; the next run, "
+                "build or `piceli dev exec` there pulls it"
+            )
     except subprocess.TimeoutExpired:
         detail = f"no answer in {timeout:.0f}s"
     except (OSError, ValueError) as error:
