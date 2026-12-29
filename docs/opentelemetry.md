@@ -172,12 +172,14 @@ Every start and end of a deploy's spans is a recorded time, never an estimate:
 
 Stage spans carry `cicd.pipeline.task.name`, `cicd.pipeline.task.run.id`,
 `cicd.pipeline.task.run.result` (`success`, `failure`, `error`, `skip`,
-`cancellation`), `cicd.pipeline.task.type`, `piceli.stage`, `error.type`
-and the run's `cicd.pipeline.name`, `cicd.pipeline.run.id`,
+`cancellation`), `piceli.stage`, `error.type` and the run's
+`cicd.pipeline.name`, `cicd.pipeline.run.id`,
 `deployment.environment.name` and `k8s.namespace.name`. Build spans add
 `piceli.image`, `piceli.image.digest` and, when a build made the image,
 `piceli.build.id` and `piceli.build.host` ({ref}`below <image-build-traces>`);
-check spans `piceli.check.name`,
+`cicd.pipeline.task.type` is `build` on builds and `test` on pre-rollout and
+checks. No stage has the type `deploy` (0.144.0): one release is one deployment,
+and its root span is the one to count. Check spans add `piceli.check.name`,
 `piceli.check.type`, `piceli.check.attempts` and, when failed,
 `piceli.check.detail` (its short detail line, at most 300 characters);
 `rollback` adds `piceli.rollback.from`, `.to` and `.state`; `prune` adds

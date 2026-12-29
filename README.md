@@ -63,12 +63,14 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.143
+## What's new in 0.144
 
-- **Why was this build slow?** Each run and image build records the memory it needed, how busy the machine was, why its
+- **One release is one deployment** in tools that read OpenTelemetry's CI/CD names; its stages no longer count too
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
+- **Why was this build slow?** (0.143) Each run and image build records the memory it needed, how busy the machine was, why its
   cache was cold and who was ahead in the queue
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
-- **A missing report is no longer silent.** `piceli dev run --artifact` says when a pattern matches no file
+- **A missing report is no longer silent** (0.143). `piceli dev run --artifact` says when a pattern matches no file
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).
 - **A replaced build frees the builder** (0.142). When a newer commit arrives, the build host stops the old build within a
   minute, not when its compile ends ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
