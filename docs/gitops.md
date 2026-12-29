@@ -729,6 +729,8 @@ dev = (
   and nothing goes to the history while it waits).
 - `builds=("hosts", "cluster")`: the same, and after `host_wait` without a
   host claiming it, the in-cluster Job builds it.
+- `build_order=("main", "*", "landing")` (0.146.0): whose build goes first when
+  several wait ({ref}`more <build-order>`).
 
 The waiting environment says what it waits for (`waiting_for` in its status,
 and on its line in `piceli gitops status`), for example:
@@ -796,6 +798,69 @@ fallback`). Only a claim the controller accepted stops the Job. If the Job
 finished first, its images are used and the host's answer is refused (the
 build is no longer wanted), so a build never has two results. A warm host
 often builds in minutes what a cold cluster builds in half an hour.
+
+**Only when it is sooner (0.146.0).** The Job's work is lost with a takeover.
+So the controller compares how much time the Job still needs with what a whole
+build takes on a host, and hosts leave the build to the Job when the Job is
+likely to end first. The times are those of the last five builds of the same
+images in each place, from the environments' history (`piceli gitops
+builds`). For example, a build takes 25 minutes in the cluster and 15 on a
+host: a host that becomes free after 5 minutes takes it over, one that becomes
+free after 12 does not. The host says so once:
+
+```text
+builder: not building 0a1b2c3d: left to the cluster: its Job in the cluster,
+  started at 2026-01-01T10:00:20Z, is likely to end first: such a build takes
+  about 25 min there and 15 min on a host
+```
+
+- While either time is not known, a host takes the build over, as before.
+- A Job later than its usual time by a host's whole build is taken over, so a
+  Job that hangs does not keep the build.
+- A Job whose pod has not started has done nothing yet: it is taken over.
+
+(build-order)=
+**Which build goes first: `build_order` (0.146.0).** When builds of several
+environments wait, the oldest goes first. Declare another order when one
+environment matters more:
+
+```python
+Controller(
+    on="node-a",
+    builds=("hosts", "cluster"),
+    build_order=("main", "*", "landing"),
+)
+```
+
+- Each entry is an environment's name, or a pattern of names. A name counts
+  before a pattern. `"*"` is the place of every environment nobody names;
+  without it they go last.
+- Hosts are offered the builds in that order, and neither a host nor the
+  in-cluster fallback starts a build while a build of an environment before it
+  waits. Its environment says `the build of main (web) goes first and still
+  waits`.
+- A build that already runs is never stopped for another.
+- A build that several environments wait for has the place of the first of
+  them.
+- It needs `"hosts"` in `builds`: build Jobs alone do not wait for each other.
+
+(build-time-limit)=
+**A step that reaches its time limit (0.146.0).** On a busy machine that says
+more often "the machine was full" than "the build hangs". So the build is
+offered once more: it keeps its place, and the host goes on with what its cache
+already holds. The environment keeps waiting and names the cause:
+
+```text
+main: retrying 1a2b3c4d5e6f (build-waiting); waiting for a build host (docker)
+  to build web: offered to builder-1; not claimed; build-timed-out on builder-1
+  at 2026-01-01T11:00:05Z: command-2 (bash) for linux/amd64 was stopped at its
+  time limit (3600 s); it is built once more; ...
+```
+
+The second time the environment fails with `build-timed-out`, the step and its
+limit, until a new commit or `piceli gitops sync`. A build Job in the cluster
+does the same. Before 0.146.0 it failed with `component-build-failed` the first
+time, and its retries only read that answer again.
 
 On a build host, with the cluster's credential profile:
 

@@ -272,6 +272,14 @@ def _receipt_steps(
     return receipt_steps(receipt, str(platforms[0]) if platforms else "linux/amd64")
 
 
+def _kept(entry: Mapping[str, Any]) -> str | None:
+    """0.146.0: why ``entry`` stays with its running in-cluster Job."""
+    from piceli.infra.build_turns import stays_text
+
+    stays = (entry.get("fallback") or {}).get("kept")
+    return stays_text(entry, stays) if isinstance(stays, Mapping) else None
+
+
 def _failed_steps(lines: Sequence[str]) -> list[dict[str, Any]]:
     """0.76.0: the steps of a failed build's last receipt line (``state``
     ``failed``, as ``piceli build job-run`` prints it); none without one."""
@@ -963,6 +971,9 @@ class BuilderServe:
     #: Builds this host answered (built or failed) that the controller still
     #: lists: skipped until it drops them (0.22.0).
     answered: set[str] = field(default_factory=set)
+    #: 0.146.0: builds offered once more after a step's time limit, that this
+    #: host has seen offered so.
+    again: set[str] = field(default_factory=set)
     #: The current build's toolchain versions (``{tool: version}``), from
     #: its receipt.
     toolchains: dict[str, str] = field(default_factory=dict)
@@ -1260,6 +1271,7 @@ class BuilderServe:
         # 0.22.0: what this host answered stays until the controller drops
         # it (its next poll); never build it again meanwhile.
         self.answered &= {str(entry.get("id")) for entry in entries}
+        self.again &= {str(entry.get("id")) for entry in entries}
         for entry in entries:
             if entry.get("failed"):
                 # a failed build is retried by `piceli gitops sync`
@@ -1270,7 +1282,15 @@ class BuilderServe:
                     "piceli gitops sync offers it again",
                 )
                 continue
+            if entry.get("timed_out") and entry.get("id") not in self.again:
+                # 0.146.0: offered once more after a step's time limit.
+                self.again.add(str(entry.get("id")))
+                self.answered.discard(str(entry.get("id")))
             if str(entry.get("id")) in self.answered:
+                continue
+            stays = _kept(entry)
+            if stays is not None:  # 0.146.0: its cluster Job ends sooner
+                self._skip(str(entry.get("id")), f"left to the cluster: {stays}")
                 continue
             if entry.get("kind") == "candidate-step":  # 0.99.0
                 if entry.get("builder") != self.host:

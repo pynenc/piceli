@@ -38,6 +38,7 @@ def _world(
     monkeypatch: pytest.MonkeyPatch,
     host_wait: str = "10m",
     poll_seconds: int = 10,
+    more: str = "",
 ) -> dict[str, Any]:
     shop = Repo(tmp_path / "remotes", "shop", example_files(EXAMPLE / "shop"))
     catalog = Repo(tmp_path / "remotes", "catalog", example_files(EXAMPLE / "catalog"))
@@ -50,7 +51,7 @@ def _world(
         text.replace(
             "controller=Controller(on=REGISTRY_NODE)",
             'controller=Controller(on=REGISTRY_NODE, builds=("hosts", "cluster"), '
-            f'host_wait="{host_wait}")',
+            f'host_wait="{host_wait}"{more})',
         )
     )
     composition = load_composition(tmp_path / "infra.py")

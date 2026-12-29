@@ -384,6 +384,7 @@ def test_a_host_that_claims_a_running_fallback_takes_it_over(
     assert held["claimed"]["host"] == "builder-1" and "fallback" not in held
     assert held["taken_over"]["host"] == "builder-1"
     assert held["taken_over"]["job"] == name
+    assert held["taken_over"]["job_seconds"] > 0  # 0.146.0: the work lost
     main = status["envs"]["main"]
     assert main["reason"] == "build-waiting"
     assert "took the build over from the in-cluster fallback" in main["waiting_for"]

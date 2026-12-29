@@ -717,6 +717,8 @@ def _cluster_dict(cluster: Cluster, *, remote: bool = False) -> dict[str, Any]:
             "builds": list(controller.builds),
             "host_wait": controller.host_wait,
         }
+        if controller.build_order:  # 0.146.0, only when declared
+            body["controller"]["build_order"] = list(controller.build_order)
         if controller.prebuilt:  # 0.26.0, only when on
             body["controller"]["prebuilt"] = True
         if controller.candidate is not None:  # 0.83.0, only when declared
@@ -769,6 +771,7 @@ def _cluster_from(value: Any) -> Cluster | None:
             on=found_controller["on"],
             builds=tuple(found_controller.get("builds") or ("cluster",)),
             host_wait=str(found_controller.get("host_wait") or "30m"),
+            build_order=tuple(found_controller.get("build_order") or ()),
             delivery=found_controller.get("delivery") or "registry",
             prebuilt=bool(found_controller.get("prebuilt", False)),
             candidate=(

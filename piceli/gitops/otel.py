@@ -119,6 +119,13 @@ class OtlpConfigError(ValueError):
 # ---------------------------------------------------------------- settings
 
 
+def _build_failed(reason: Any) -> bool:
+    """Whether a run's ``reason`` is that an image build failed."""
+    from piceli.infra.build_turns import BUILD_FAILED_CODES
+
+    return reason in BUILD_FAILED_CODES
+
+
 def check_otlp(
     endpoint: Any,
     protocol: Any,
@@ -1744,7 +1751,7 @@ class ControllerTelemetry:
             if not build.pop("waiting", None):
                 continue
             component = _dict(components.get(build["image"]))
-            if reason == "component-build-failed":
+            if _build_failed(reason):
                 build["step"] = step  # failed in this step (its event, span)
             elif component.get("digest") and component.get("state") not in {
                 "waiting-build",
@@ -1793,9 +1800,7 @@ class ControllerTelemetry:
         step = run.get("step")
         state = str(record.get("state") or "")
         failure = _dict(record.get("failure"))
-        if state in {"failed", "retrying"} and record.get("reason") == (
-            "component-build-failed"
-        ):
+        if state in {"failed", "retrying"} and _build_failed(record.get("reason")):
             images = [
                 entry["image"]
                 for entry in run.get("builds") or []
@@ -1809,7 +1814,7 @@ class ControllerTelemetry:
                 span_path=f"build:{images[0]}:{step}" if images else "root",
                 body=f"{run['env']}: build failed",
                 attributes={
-                    "error.type": "component-build-failed",
+                    "error.type": record["reason"],
                     "piceli.build.images": images,
                     "piceli.build.log_tail": tail_lines(failure.get("log_tail")),
                     "piceli.build.kept_job": _text(failure.get("kept_job"), 253),
@@ -2295,7 +2300,9 @@ class ControllerTelemetry:
                 {
                     "piceli.image": build["image"],
                     "piceli.image.digest": build.get("digest"),
-                    "error.type": "component-build-failed"
+                    "error.type": (
+                        reason if _build_failed(reason) else "component-build-failed"
+                    )
                     if outcome == "failure"
                     else reason  # controller-restarted
                     if outcome == "error"

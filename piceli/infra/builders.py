@@ -832,11 +832,16 @@ def build_failed(message: str, error: Any) -> CompositionError:
     The tail is already redacted (:attr:`BuildSpecError.output_tail`); it is
     printed into the build Job's log by ``piceli build job-run`` and kept in
     the error's details, which the controller's status shows
-    (``failure.log_tail``).
+    (``failure.log_tail``). 0.146.0: a step that reached its time limit gives
+    ``build-timed-out``.
     """
+    from piceli.infra.build_turns import TIMED_OUT
+
     tail = str(getattr(error, "output_tail", "") or "")
     failed = CompositionError(
-        "component-build-failed",
+        TIMED_OUT
+        if getattr(error, "code", None) == TIMED_OUT
+        else "component-build-failed",
         message,
         details={"outcome": {"log_tail": tail}} if tail else None,
     )
@@ -844,16 +849,35 @@ def build_failed(message: str, error: Any) -> CompositionError:
     return failed
 
 
-def _job_failed(outcome: Any, what: str) -> CompositionError:
-    """``component-build-failed`` with the scrubbed log tail and the kept Job."""
+def _job_failed(
+    outcome: Any, what: str, steps: Sequence[Mapping[str, Any]] = ()
+) -> CompositionError:
+    """``component-build-failed`` with the scrubbed log tail and the kept Job.
+    0.146.0: ``build-timed-out`` when one of its ``steps``, or the whole Job,
+    reached its time limit."""
+    from piceli.infra.build_turns import TIMED_OUT, limit_text, timed_out
+
     kept = (getattr(outcome, "extra", None) or {}).get("kept_job")
     public = getattr(outcome, "public", None)
     details: dict[str, Any] = {"outcome": public()} if callable(public) else {}
     if kept:
         details["kept_job"] = kept
+    limit = timed_out(list(steps))
+    if limit is None and (
+        outcome.state == "timeout"
+        or getattr(outcome, "reason", None) == "job-deadline-exceeded"
+    ):
+        limit = {
+            "step": "the build Job",
+            "seconds": round(float(getattr(outcome, "seconds", None) or 0)),
+        }
+    if limit is not None:
+        why = limit_text(limit)
+        details["outcome"] = {**details.get("outcome", {}), "reason": why}
     return CompositionError(
-        "component-build-failed",
+        "component-build-failed" if limit is None else TIMED_OUT,
         f"the {what} build Job ended {outcome.state}"
+        + (f": {why}" if limit is not None else "")
         + (f"; Job {kept} is kept until the next build" if kept else ""),
         details=details,
     )
@@ -1498,9 +1522,11 @@ class JobBuilder:
         self.steps_started_at = None
         self.facts = _receipt_facts(self.cluster.receipt_text)
         if outcome.state != "passed" or self.cluster.receipt_text is None:
-            failed = _job_failed(outcome, "image" if kind == "spec" else "component")
             # 0.75.0: a failed build's last line lists the steps that ran.
             ran = _failed_steps(self.cluster.receipt_text)
+            failed = _job_failed(
+                outcome, "image" if kind == "spec" else "component", ran
+            )
             self.steps_started_at = _steps_start(self.cluster.receipt_text)
             if ran:
                 failed.steps = ran  # type: ignore[attr-defined]
