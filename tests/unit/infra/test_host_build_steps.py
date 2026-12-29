@@ -284,3 +284,22 @@ def test_builder_serve_sends_the_steps_a_failed_build_ran(
     world["controller"].poll_once()
     (failed,) = [item for item in _image_builds(world) if item["stage"] == "failed"]
     assert failed["steps"] == RAN
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_builder_serve_says_when_the_first_step_could_start(
+    world: dict[str, Any], tmp_path: Path, passed: bool
+) -> None:
+    """0.142.0: what the steps' start offsets count from, for the trace."""
+    world["controller"].poll_once()
+    began = "2026-01-01T00:00:05.250Z"
+    receipt = {"steps_started_at": began, "steps": STEPS if passed else RAN}
+    state = {} if passed else {"state": "failed"}
+    worker = _worker(world, tmp_path, {**receipt, **state}, 0 if passed else 1)
+    assert worker.once() is not None
+    if passed:
+        assert _answer(world, "built")["receipt"]["steps_started_at"] == began
+    else:
+        answer = _answer(world, "build-failed")
+        assert answer["steps_started_at"] == began
+        assert answer["started_at"] <= answer["finished_at"]

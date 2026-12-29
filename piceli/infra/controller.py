@@ -67,6 +67,7 @@ from __future__ import annotations
 import dataclasses
 import fnmatch
 import functools
+import hashlib
 import json
 import re
 import threading
@@ -897,6 +898,15 @@ def _index_of(entry: dict[str, Any], image: BuiltImage) -> None:
     else:
         entry.pop("media_type", None)
         entry.pop("platforms", None)
+
+
+def _later(at: str, seconds: Any) -> str:
+    """0.142.0: the ISO time ``seconds`` after ``at`` (``at`` when unreadable)."""
+    try:
+        moment = datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+        return _iso(moment + float(seconds))
+    except (TypeError, ValueError):
+        return at
 
 
 def _completing_builds(record: Mapping[str, Any]) -> list[str]:
@@ -2074,6 +2084,14 @@ class CompositionController:
         self.log(
             f"build host {body.get('host')}: delivered {', '.join(sorted(images))}"
         )
+        self._host_build_span(
+            asked,
+            host,
+            "built",
+            receipt,
+            steps,
+            {name: item["manifest_digest"] for name, item in images.items()},
+        )
         # 0.114.0: an environment that applied it early is complete; it keeps
         # its single-platform images until its next change (no rollout).
         build = str(body.get("id"))
@@ -2086,6 +2104,102 @@ class CompositionController:
                     if not pending:
                         (self.state.get("delivered_builds") or {}).pop(name, None)
         self._wake_waiting()
+
+    def _host_build_span(
+        self,
+        asked: Mapping[str, Any],
+        host: Any,
+        state: str,
+        told: Mapping[str, Any],
+        steps: list[dict[str, Any]] | None = None,
+        images: Mapping[str, Any] | None = None,
+    ) -> None:
+        """0.142.0: a build host's build of ``asked`` ended: its own trace.
+        ``told``: the host's answer (times, commits; ``early``, ``cause`` and
+        ``stage`` of one that failed)."""
+        from piceli.infra import remote_builds
+
+        if asked.get("kind") in ("candidate-step",) or not asked.get("images"):
+            return
+        owners = [str(asked.get("owner") or ""), *map(str, asked.get("waiters") or ())]
+        commits = told.get("commits")
+        if not isinstance(commits, Mapping):
+            commits = remote_builds.sources_of(asked)
+        self.telemetry.image_build(
+            {
+                "id": asked.get("id"),
+                "state": state,
+                "builder": "host",
+                "host": str(host or "?")[:64],
+                "images": images or dict.fromkeys(asked["images"]),
+                "platforms": list(asked.get("platforms") or ()),
+                "environments": sorted(
+                    {name.removesuffix(LATER_OWNER) for name in owners if name}
+                ),
+                "commits": dict(commits),
+                "requested_at": asked.get("requested_at"),
+                "claimed_at": (asked.get("claimed") or {}).get("at"),
+                "started_at": told.get("started_at"),
+                "steps_started_at": told.get("steps_started_at"),
+                "finished_at": told.get("finished_at") or _iso(self.clock()),
+                "steps": steps or [],
+                "early": bool(told.get("early")),
+                "cause": remote_builds.early_cause(told) if told.get("early") else None,
+                "stage": told.get("stage"),
+            }
+        )
+
+    def _cluster_build_span(
+        self, env: str, images: Mapping[str, Any], error: Any = None
+    ) -> None:
+        """0.142.0: an in-cluster build Job ended: its own trace. ``images``
+        are what it built; a failed one's record is on its ``error``."""
+        builder = self.ports.builder
+        if error is not None:
+            job = getattr(error, "cluster_build", None)
+            if not isinstance(job, Mapping):
+                return  # not a build Job's failure (a host's has its own span)
+            record: dict[str, Any] = {"started_at": job.get("started_at")}
+            names = [str(name) for name in job.get("images") or ()]
+            digests: dict[str, Any] = dict.fromkeys(names)
+            steps = list(getattr(error, "steps", None) or ())
+        else:
+            record = {}
+            for image in images.values():
+                found = (getattr(image, "extra", None) or {}).get("provenance")
+                if isinstance(found, Mapping) and found.get("builder") == "cluster-job":
+                    record = dict(found)
+            if not record:
+                return  # taken from a train, or built on this machine
+            names = sorted(images)
+            digests = {name: images[name].manifest_digest for name in names}
+            steps = list(self._builds.get(names[0], {}).get("steps") or ())
+        began = str(record.get("started_at") or _iso(self.clock()))
+        job_times = self._builds.get(names[0], {}).get("timings") if names else None
+        waited = (job_times or {}).get("start_seconds")
+        identity = hashlib.sha256(f"{began}:{','.join(names)}".encode()).hexdigest()
+        self.telemetry.image_build(
+            {
+                "id": f"job-{identity[:16]}",
+                "state": "built"
+                if error is None
+                else "cancelled"
+                if (getattr(error, "details", None) or {}).get("outcome") == "cancelled"
+                else "failed",
+                "builder": "cluster-job",
+                "host": record.get("host") or "cluster",
+                "images": digests,
+                "platforms": record.get("platforms") or (),
+                "environments": [env],
+                "commits": record.get("commits") or {},
+                "requested_at": began,
+                "claimed_at": _later(began, waited) if waited is not None else None,
+                "started_at": _later(began, waited or 0),
+                "steps_started_at": getattr(builder, "steps_started_at", None),
+                "finished_at": record.get("finished_at") or _iso(self.clock()),
+                "steps": steps,
+            }
+        )
 
     def _platform_built(self, body: Mapping[str, Any]) -> None:
         """0.114.0: a build host's ``build-platform``: one platform of a
@@ -2364,7 +2478,18 @@ class CompositionController:
                     from piceli.infra import remote_builds
 
                     self._refuse_undeclared(body)
-                    if remote_builds.failed(self.state, body, self.clock()):
+                    asked = dict(
+                        (self.state.get(remote_builds.STATE_KEY) or {}).get(
+                            str(body.get("id"))
+                        )
+                        or {}
+                    )
+                    handed_over = remote_builds.failed(self.state, body, self.clock())
+                    self._host_build_span(
+                        asked, body.get("host"), "failed", body,
+                        remote_builds.host_steps(body.get("steps")),
+                    )  # fmt: skip
+                    if handed_over:
                         cause = remote_builds.early_cause(body)
                         self.log(
                             f"build host {body.get('host')}: handed build "
@@ -2859,6 +2984,9 @@ class CompositionController:
                 "in the cluster",
             )
         for key in found:
+            held = wanted[key].get("claimed") or {}
+            if held and not wanted[key].get("failed"):  # 0.142.0: it was building
+                self._host_build_span(wanted[key], held.get("host"), "cancelled", {})
             remote_builds.cancel(self.state, key, body.get("by"), self.clock())
         for key in jobs:
             cluster_builds.cancel(
@@ -3370,6 +3498,7 @@ class CompositionController:
                     image = built[item.component]
                     self._remember(item.component, item.digest, image)
                     images[item.component] = image
+                self._cluster_build_span(name, built)
         except BuildPending:
             raise  # a build host builds them: not failed (see _step)
         except Exception as error:
@@ -3377,6 +3506,7 @@ class CompositionController:
                 if entry["state"] == "building":
                     entry["state"] = "failed"
             self._build_steps([], error)  # 0.76.0: a host's, the steps that ran
+            self._cluster_build_span(name, {}, error)
             self._job_failure_health(error)
             raise
         (self.state.get("rebuild") or {}).pop(name, None)
@@ -3626,6 +3756,7 @@ class CompositionController:
                     images[image_name] = built[image_name]
                 self._build_times(name, sorted(request.images))
                 self._build_steps(sorted(request.images))
+                self._cluster_build_span(name, built)
             now_derived = [item for item in derive if item[1].name not in later]
             if now_derived:
                 self._derive(now_derived, images, components, rebuild, revision)
@@ -3636,6 +3767,7 @@ class CompositionController:
                 if entry["state"] == "building":
                     entry["state"] = "failed"
             self._build_steps([], error)
+            self._cluster_build_span(name, {}, error)
             self._job_failure_health(error)
             raise
         (self.state.get("rebuild") or {}).pop(name, None)

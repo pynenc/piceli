@@ -286,6 +286,18 @@ def _failed_steps(lines: Sequence[str]) -> list[dict[str, Any]]:
     return [dict(item) for item in found if isinstance(item, Mapping)]
 
 
+def _steps_start(lines: Sequence[str]) -> str | None:
+    """0.142.0: when a failed build's first step could start, from the same
+    line (``None``: an older builder image)."""
+    from piceli.artifacts.cluster_build import RECEIPT_MARKER, decode_receipt
+
+    try:
+        receipt = decode_receipt(lines[-1][len(RECEIPT_MARKER) :]) if lines else {}
+    except (ValueError, OSError, EOFError):
+        return None
+    return str(receipt.get("steps_started_at") or "") or None
+
+
 def failing_output(lines: Sequence[str]) -> str:
     """What a build-failed answer carries of the build's output (0.41.0).
 
@@ -1023,6 +1035,8 @@ class BuilderServe:
     #: 0.101.0: the GNU build ids of the current build's symbol files, sent
     #: with its answer (the controller keeps them in the images' provenance).
     symbol_ids: list[str] = field(default_factory=list)
+    #: 0.142.0: what the current build's steps' ``start_seconds`` count from.
+    steps_started_at: str | None = None
     #: 0.101.0: the build ids the controller's environments run
     #: (``controller.symbols_deployed``) as last applied to the store;
     #: ``None``: not applied yet (or a symbol was kept since).
@@ -1674,6 +1688,7 @@ class BuilderServe:
         tail: deque[str] = deque(maxlen=TAIL_LINES)
         self.signals = []
         self.steps = []
+        self.steps_started_at = None
         self.repaired = {}
         self.symbol_ids = []
         self._progress = self._reporter(build, tail)
@@ -1703,6 +1718,10 @@ class BuilderServe:
                     cause=error.cause,  # 0.75.0: engine or source
                     # 0.76.0: the steps that ran (none before the first)
                     steps=() if error.early else self.steps,
+                    # 0.142.0: for the build's trace (OpenTelemetry)
+                    started_at=_iso(began),
+                    finished_at=_iso(self.clock()),
+                    steps_started_at=None if error.early else self.steps_started_at,
                 )
             )  # fmt: skip
             self.answered.add(build)
@@ -1735,6 +1754,8 @@ class BuilderServe:
             "platforms": list(entry.get("platforms") or ()),
             "commits": _commits(entry),
         }
+        if self.steps_started_at:  # 0.142.0: what `start_seconds` counts from
+            receipt["steps_started_at"] = self.steps_started_at
         if self.toolchains:  # 0.22: what the build installed, for provenance
             receipt["toolchains"] = dict(self.toolchains)
         if self.symbol_ids:  # 0.101.0: kept in the provenance, pinned on deploy
@@ -2386,10 +2407,12 @@ class BuilderServe:
             if code != 0 or not receipt_line:
                 # 0.76.0: a failed build's last line lists the steps that ran.
                 self.steps = _failed_steps(receipt_line[-1:])
+                self.steps_started_at = _steps_start(receipt_line[-1:])
                 raise BuildFailed(f"the build exited {code}", "\n".join(tail))
             receipt = decode_receipt(receipt_line[-1][len(RECEIPT_MARKER) :])
             self.toolchains = dict(receipt.get("toolchains") or {})
             self.steps = _receipt_steps(receipt, entry)
+            self.steps_started_at = str(receipt.get("steps_started_at") or "") or None
             if early is not None and early.error is not None:
                 raise early.error  # 0.114.0: a failed early push fails the build
             self._keep_symbols(entry, out)

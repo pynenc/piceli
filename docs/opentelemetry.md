@@ -125,7 +125,7 @@ cancelled run or build. Only a build that failed carries
 
 ### Times
 
-Every start and end is a recorded time, never an estimate:
+Every start and end of a deploy's spans is a recorded time, never an estimate:
 
 - `plan`, `restore point`, `pre-rollout`, `apply` and `checks`: the run
   journal's `started_at` and `finished_at` of that stage;
@@ -175,12 +175,81 @@ Stage spans carry `cicd.pipeline.task.name`, `cicd.pipeline.task.run.id`,
 `cancellation`), `cicd.pipeline.task.type`, `piceli.stage`, `error.type`
 and the run's `cicd.pipeline.name`, `cicd.pipeline.run.id`,
 `deployment.environment.name` and `k8s.namespace.name`. Build spans add
-`piceli.image` and `piceli.image.digest`; check spans `piceli.check.name`,
+`piceli.image`, `piceli.image.digest` and, when a build made the image,
+`piceli.build.id` and `piceli.build.host` ({ref}`below <image-build-traces>`);
+check spans `piceli.check.name`,
 `piceli.check.type`, `piceli.check.attempts` and, when failed,
 `piceli.check.detail` (its short detail line, at most 300 characters);
 `rollback` adds `piceli.rollback.from`, `.to` and `.state`; `prune` adds
 `piceli.pruned` (`Kind/name`) and `piceli.pruned.count`; `apply` adds the
 `k8s.*` workloads and `piceli.release.id`.
+
+(image-build-traces)=
+## Image builds
+
+A build often makes several images: one compile, five images. So each build
+is a trace of its own (0.142.0), and the `build <image>` spans of the
+deploys that waited for it have a span link to its root. Count compile time
+on the build's trace, never on `build <image>`: those five spans cover the
+same work.
+
+This covers builds on a build host (`piceli builder serve`) and in-cluster
+build Jobs. A build is sent when it ends, once, also when several
+environments waited for it.
+
+| Span | When |
+| --- | --- |
+| `BUILD <composition>` | The build, from when it was asked for to its end. |
+| `queue` | Asked for, until a host claimed it (a Job: until its container started). |
+| `fetch` | The host fetched the sources and prepared the build. |
+| `shared-N`, `command-N`, `image-NAME`, … | One step of the build, for one platform. |
+| `deliver` | After the last step: pushes, symbols. |
+
+Every one of them carries `piceli.build.id`, `piceli.build.host` (the build
+host, or the node of the Job; also as `cicd.worker.name`), `cicd.pipeline.name`
+(`<composition>/build`) and `cicd.pipeline.run.id` (the build's id).
+
+| Attribute of the root | Value |
+| --- | --- |
+| `cicd.pipeline.result` | `success`; `failure`: one of the build's own commands failed; `error`: the machine did (out of memory, the container engine, a fetch, a push); `timeout`; `cancellation`. |
+| `error.type` | `command-failed`, `killed` (exit code 137, what a memory limit does), `timeout`, `build-engine`, `build-source`, `build-failed`. |
+| `piceli.build.builder` | `host` or `cluster-job`. |
+| `piceli.build.platforms`, `piceli.build.images`, `piceli.image.digests` | What it built. |
+| `piceli.build.environments` | The environments that waited for it. |
+| `piceli.build.queue.wait` | Seconds in the queue. |
+| `piceli.build.steps`, `piceli.build.steps.reused` | How many steps it had, and how many a stored output replaced. |
+| `piceli.build.failed_step`, `piceli.build.stage` | Where it failed. |
+| `piceli.sources`, `piceli.source.revisions` | The commits it was built from. |
+
+| Attribute of a step | Value |
+| --- | --- |
+| `cicd.pipeline.task.name`, `cicd.pipeline.task.run.result` | `command-1`; the same results as above. |
+| `piceli.build.step.kind` | `shared`, `command`, `image`, … |
+| `piceli.build.platform` | `linux/amd64`, …; `any` for a shared command. |
+| `piceli.build.step.tool`, `piceli.build.step.seconds`, `piceli.build.step.exit_code` | What ran, how long, how it ended. |
+| `piceli.build.step.reuse`, `piceli.build.step.reuse.name` | `reused` (a stored output replaced the command) or `built`; empty for a command that stores nothing. |
+
+The minutes of compile per platform of each build are then one query on the
+spans, with no join (here for a table with the attributes as a map):
+
+```sql
+SELECT attributes['piceli.build.id']       AS build,
+       attributes['piceli.build.platform'] AS platform,
+       sum(duration_seconds) / 60          AS minutes
+FROM spans
+WHERE attributes['piceli.build.step.kind'] IN ('command', 'shared')
+GROUP BY 1, 2
+```
+
+Steps of different platforms can run at the same time, so their sum can be
+longer than the build.
+
+Not sent: a build whose host disappeared and never answered, an in-cluster
+Job that a newer commit replaced, and images a merge train had already built.
+A builder image before 0.142.0 does not say when its first step started: the
+steps are then placed from the build's start. One before 0.78.0 gives no
+start for each step: they are laid out one after the other and carry
+`piceli.build.step.start_estimated`.
 
 ## Events
 

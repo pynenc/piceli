@@ -698,6 +698,9 @@ def build_failed_request(
     stage: str | None = None,
     cause: str | None = None,
     steps: Sequence[Mapping[str, Any]] = (),
+    started_at: str | None = None,
+    finished_at: str | None = None,
+    steps_started_at: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The wanted build ``build`` failed on ``host`` (its output's tail).
 
@@ -708,8 +711,17 @@ def build_failed_request(
     ``push``). 0.75.0: ``cause`` of an early failure, ``engine`` or
     ``source`` (a controller before 0.75.0 ignores it). 0.76.0: ``steps``,
     those that ran when the build ran commands (a controller before 0.76.0
-    ignores them)."""
+    ignores them). 0.142.0: when the host started it, ended it and started
+    its first step, for the build's trace (an older controller ignores
+    them)."""
     extra: dict[str, Any] = _steps_field(steps)
+    for name, value in (
+        ("started_at", started_at),
+        ("finished_at", finished_at),
+        ("steps_started_at", steps_started_at),
+    ):
+        if value:
+            extra[name] = str(value)[:40]
     if early:
         extra["early"] = True
         if source:

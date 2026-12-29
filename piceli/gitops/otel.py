@@ -76,6 +76,8 @@ BUILD_TAIL_LINES = 80  # 20 before 0.17.0
 #: The reason of a step that waits for a build host
 #: (``piceli.infra.remote_builds.WAITING``): no failure, the run stays open.
 BUILD_WAITING = "build-waiting"
+#: 0.142.0: images whose build is remembered, for the links to it.
+MAX_IMAGE_BUILDS = 512
 #: Seconds between heartbeats.
 HEARTBEAT_SECONDS = 15.0
 
@@ -1320,6 +1322,56 @@ class ControllerTelemetry:
                     break
             self.store.save(self._data)
 
+    def image_build(self, build: Mapping[str, Any]) -> None:
+        """An image build ended (0.142.0): one trace, ``BUILD <composition>``,
+        with its queue, its fetch, a span per step and its delivery
+        (:func:`piceli.gitops.build_spans.describe`)."""
+        if not self.enabled:
+            return
+        with self._guard("image build"):
+            from piceli.gitops.build_spans import describe
+
+            root, children = describe(
+                build, pipeline=f"{self.composition}/build", at=_iso_ns, now=self._now()
+            )
+            began = build.get("claimed_at") or build.get("started_at") or ""
+            attempt = f"{build.get('id')}/{build.get('host')}/{began}"
+            trace_id = trace_id_of(self.cluster, "build", attempt)
+            run = {"trace_id": f"{trace_id:032x}", "record": "build", "run": attempt}
+            for item in (root, *children):
+                top = item is root
+                self._span(
+                    run, item.path, item.name, item.start, item.end, item.attributes,
+                    ok=item.ok, root=top, parent=None if top else "root",
+                    message=item.message,
+                )  # fmt: skip
+            known = self._data.setdefault("image_builds", {})
+            for name, digest in _dict(build.get("images")).items():
+                key = f"{name}@{digest or 'failed'}"
+                known.pop(key, None)  # the newest last
+                known[key] = {
+                    "id": _text(build.get("id"), 80),
+                    "host": _text(build.get("host"), 64),
+                    "trace_id": run["trace_id"],
+                    "span_id": f"{span_id_of(trace_id, 'root'):016x}",
+                    "end": root.end,
+                }
+            for key in list(known)[:-MAX_IMAGE_BUILDS]:
+                del known[key]
+            self.store.save(self._data)
+
+    def _build_of(
+        self, image: Mapping[str, Any], outcome: str, start: int
+    ) -> dict[str, Any]:
+        """The build that made (or failed to make) a run's ``image``."""
+        known = _dict(self._data.get("image_builds"))
+        if image.get("digest"):
+            return _dict(known.get(f"{image['image']}@{image['digest']}"))
+        found = _dict(known.get(f"{image['image']}@failed"))
+        if outcome == "failure" and int(found.get("end") or 0) >= start:
+            return found
+        return {}
+
     def git_failed(self, source: str, code: str, detail: str) -> None:
         """A source's Git remote started failing (0.19.0): one error event
         (``piceli.controller.git.failed``, the masked message) and one
@@ -2157,9 +2209,17 @@ class ControllerTelemetry:
         parent: str | None = "root",
         root: bool = False,
         message: str | None = None,
+        links: Sequence[tuple[int, int]] = (),
     ) -> None:
         from opentelemetry.context import Context
-        from opentelemetry.trace import SpanKind, Status, StatusCode
+        from opentelemetry.trace import (
+            Link,
+            SpanContext,
+            SpanKind,
+            Status,
+            StatusCode,
+            TraceFlags,
+        )
 
         assert self.providers is not None
         trace_id = int(run["trace_id"], 16)
@@ -2175,6 +2235,10 @@ class ControllerTelemetry:
             context=context,
             kind=SpanKind.SERVER if root else SpanKind.INTERNAL,
             attributes=_attrs(attributes),
+            links=[
+                Link(SpanContext(*ids_, True, TraceFlags(TraceFlags.SAMPLED)))
+                for ids_ in links
+            ],
             start_time=start,
         )
         ids.local.trace = ids.local.span = None
@@ -2196,6 +2260,7 @@ class ControllerTelemetry:
         extra: Mapping[str, Any] | None = None,
         *,
         parent: str = "root",
+        links: Sequence[tuple[int, int]] = (),
     ) -> None:
         self._span(
             run,
@@ -2214,6 +2279,7 @@ class ControllerTelemetry:
             ok=None if result == "skip" else result == "success",
             parent=parent,
             message=_text(_dict(extra).get("error.type"), 64),
+            links=links,
         )
 
     def _spans(
@@ -2243,6 +2309,7 @@ class ControllerTelemetry:
                 if result == "superseded" or build.get("result") == "cancellation"
                 else "failure"
             )
+            made = self._build_of(build, outcome, first)  # 0.142.0
             self._task(
                 run,
                 f"build:{build['image']}:{build.get('step')}",
@@ -2259,7 +2326,12 @@ class ControllerTelemetry:
                     else reason  # controller-restarted
                     if outcome == "error"
                     else None,
+                    "piceli.build.id": made.get("id"),
+                    "piceli.build.host": made.get("host"),
                 },
+                links=[(int(made["trace_id"], 16), int(made["span_id"], 16))]
+                if made
+                else (),
             )
             if self.instruments is not None:
                 self.instruments.build_duration.record(

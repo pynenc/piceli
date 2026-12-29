@@ -414,7 +414,10 @@ def _failed_receipt(error: Exception) -> Iterator[None]:
 
             from piceli.artifacts.cluster_build import encode_receipt
 
-            receipt = {"state": "failed", "steps": steps}
+            receipt: dict[str, Any] = {"state": "failed", "steps": steps}
+            began = getattr(error, "steps_started_at", None)
+            if began:  # 0.142.0
+                receipt["steps_started_at"] = began
             sys.stdout.write("\n" + encode_receipt(receipt) + "\n")
             sys.stdout.flush()
 
