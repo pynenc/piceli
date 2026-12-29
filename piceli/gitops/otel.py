@@ -93,12 +93,14 @@ RESULTS = {
     "interrupted": "error",
     "superseded": "cancellation",
 }
-#: Journal stages that become spans: (span name, task type).
-STAGES = {
+#: Journal stages that become spans: (span name, task type). One release is one
+#: deployment, its root span: no stage has the type ``deploy`` (0.144.0), which
+#: a reader of the CI/CD conventions counts as a deployment of its own.
+STAGES: dict[str, tuple[str, str | None]] = {
     "prerollout": ("pre-rollout", "test"),
-    "backup": ("restore point", "deploy"),
-    "plan": ("plan", "deploy"),
-    "apply": ("apply", "deploy"),
+    "backup": ("restore point", None),
+    "plan": ("plan", None),
+    "apply": ("apply", None),
     "checks": ("checks", "test"),
 }
 _STAGE_RESULT = {
@@ -2225,7 +2227,7 @@ class ControllerTelemetry:
         run: Mapping[str, Any],
         path: str,
         name: str,
-        task_type: str,
+        task_type: str | None,
         start: int,
         end: int,
         result: str,
@@ -2322,7 +2324,7 @@ class ControllerTelemetry:
                 run,
                 "approval",
                 "approval wait",
-                "deploy",
+                None,
                 int(approval["start"]),
                 waited_end,
                 "success"
@@ -2458,7 +2460,7 @@ class ControllerTelemetry:
                         run,
                         f"s{step}/prune",
                         "prune",
-                        "deploy",
+                        None,
                         _iso_ns(timed.get("started_at")) or begin,
                         _iso_ns(timed.get("finished_at")) or finish,
                         "success",
@@ -2533,7 +2535,7 @@ class ControllerTelemetry:
                 run,
                 f"s{step}/rollback",
                 "rollback",
-                "deploy",
+                None,
                 _iso_ns(rollback.get("started_at")) or cursor,
                 _iso_ns(rollback.get("finished_at")) or finish,
                 "success" if ready else "failure",

@@ -230,11 +230,17 @@ class Signals:
         return [s for s in self.spans.get_finished_spans() if s.parent is None]
 
     def tree(self, root: Any) -> dict[str, Any]:
-        return {
+        found = {
             s.name: s
             for s in self.spans.get_finished_spans()
             if s.context.trace_id == root.context.trace_id
         }
+        # 0.144.0: one release is one deployment, its root: a stage typed
+        # ``deploy`` would count as another one.
+        for span in found.values():
+            kind = span.attributes.get("cicd.pipeline.task.type")
+            assert kind in (None, "build", "test"), (span.name, kind)
+        return found
 
     def events(self, name: str | None = None) -> list[Any]:
         found = [item.log_record for item in self.logs.get_finished_logs()]
@@ -315,6 +321,10 @@ def _main_root(signals: Signals) -> Any:
     return roots[0]
 
 
+def checks_type(tree: dict[str, Any]) -> Any:
+    return tree["checks"].attributes["cicd.pipeline.task.type"]
+
+
 def _child_of(span: Any, parent: Any) -> bool:
     return (
         span.parent is not None
@@ -371,6 +381,7 @@ def test_a_successful_deploy_is_one_trace_with_a_span_per_stage(
         assert build.attributes["cicd.pipeline.task.type"] == "build"
         assert build.attributes["piceli.image.digest"].startswith("sha256:")
         assert build.end_time - build.start_time == 30 * 10**9 or image == "cache"
+    assert checks_type(tree) == "test"
     for stage in ("plan", "apply", "checks"):
         assert _child_of(tree[stage], root), stage
         assert tree[stage].attributes["cicd.pipeline.task.run.result"] == "success"

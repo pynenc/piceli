@@ -4,6 +4,14 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.144.0
+
+- **One release counts as one deployment in tools that read OpenTelemetry's CI/CD names.** Piceli marked the stages of a
+  release (approval wait, restore point, plan, apply, prune, rollback) with `cicd.pipeline.task.type = deploy`, so such
+  a tool could count one release up to seven times. They no longer have that attribute. The root span is the deployment
+  and is unchanged, and so are the types `build` and `test`. If a query of yours finds these stages by that type, use
+  `piceli.stage` or the span's name.
+
 ## Version 0.143.0
 
 Why a build was slow or was stopped, without reading its log. Everything here only records; what runs, when and where
