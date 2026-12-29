@@ -307,20 +307,28 @@ def test_the_wrapper_imports_nothing_but_the_standard_library() -> None:
         "except ImportError:\n"
         "    from piceli.dev import rust_paths\n"
     )
-    for block in (bundled, outputs, names):
+    # 0.143.0: and what measures memory and load.
+    measure = (
+        "try:  # 0.143.0: bundled the same way (jobs.wrapper_source)\n"
+        "    import piceli_dev_measure as measure  # type: ignore[import-not-found]\n"
+        "except ImportError:\n"
+        "    from piceli.dev import measure\n"
+    )
+    for block in (bundled, outputs, names, measure):
         assert source.count(block) == 1
         source = source.replace(block, "")
     assert "import piceli" not in source and "from piceli" not in source
-    for name in ("toolchains.py", "outputs.py", "rust_paths.py"):
+    for name in ("toolchains.py", "outputs.py", "rust_paths.py", "measure.py"):
         shared = Path(pod.__file__).with_name(name).read_text()
         assert "import piceli" not in shared and "from piceli" not in shared
     # Shipped as one compressed `python3 -c` argument (Linux caps one
     # argument at 128 KiB); the source itself may grow. 0.77.0: 63 KB;
-    # 0.103.0: 73 KB with the outputs module; 0.128.0: 82 KB; 0.131.0: 90 KB.
+    # 0.103.0: 73 KB with the outputs module; 0.128.0: 82 KB; 0.131.0: 90 KB;
+    # 0.143.0: 101 KB with the measuring module.
     from piceli.dev.jobs import wrapper_source
 
     source = wrapper_source()
-    assert len(source) < 100_000
+    assert len(source) < 110_000
     assert "piceli_dev_outputs" in source
 
 

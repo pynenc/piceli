@@ -300,7 +300,8 @@ class BuildHost:
         endpoints that get a trace of each run and each hold of this host.
         The client sends them (``piceli dev run`` and ``piceli dev hold``
         where they run), so an endpoint, and its ``headers_file``, must be
-        reachable from the client's machine. The cluster's builder node
+        reachable from the client's machine (0.143.0: ``HostReport(machine=)``
+        names the one machine that uses it). The cluster's builder node
         reports through the GitOps controller's own telemetry.
     """
 
@@ -503,7 +504,12 @@ class BuildHost:
                     "ssh": self.ssh,  # 0.105.0: only when set
                     # 0.142.0: only when set; never a header's value.
                     "report": [
-                        {**item.describe(), "insecure": item.insecure}
+                        {
+                            **item.describe(),
+                            "insecure": item.insecure,
+                            # 0.143.0: only when set
+                            **({"machine": item.machine} if item.machine else {}),
+                        }
                         for item in self.report or ()
                     ],
                     # 0.22.0: only when changed, so earlier declarations keep
@@ -557,6 +563,7 @@ class BuildHost:
                     str(item["endpoint"]),
                     headers_file=item.get("headers_file"),
                     insecure=bool(item.get("insecure")),
+                    machine=item.get("machine"),
                 )
                 for item in value.get("report") or ()
             ]

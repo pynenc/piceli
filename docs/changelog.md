@@ -4,6 +4,30 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.143.0
+
+Why a build was slow or was stopped, without reading its log. Everything here only records; what runs, when and where
+does not change.
+
+- **An `--artifact` pattern that matches nothing says so.** `piceli dev run` ended green and the file was just not
+  there. Now one line on stderr names the pattern, and the result lists it in `artifacts_unmatched`. The run does not
+  fail for it. A pattern that is a bare directory, such as `--artifact target`, no longer breaks the run.
+- **The memory a development run needed.** The result and the run's trace have its peak, measured by the kernel, next
+  to its limit. A run killed for memory said its limit was its peak; it now says what was measured.
+- **The machine's load, free memory and memory pressure** at the start and the end of each run.
+- **Why a cache was cold**: a first build, another command, another toolchain, a lineage another run held, or one that
+  was evicted, with the reason and the run it made room for.
+- **Who was ahead in the queue**, and which run or hold a run waited for.
+- **`HostReport(..., machine="laptop-1")`.** When several machines start runs on one build host, each has its own way to
+  the collector. A client now sends only to the reports of its own machine.
+- **The same for image builds**, on a build host or as a build Job: the peak memory of each step, the machine's load,
+  what was removed from the build cache and why, and whether a compile started cold because its cache was evicted. A
+  build on a build host also says how many builds were ahead and which one, or which hold, kept its host busy.
+- **A replaced build shows what it had done.** Its trace now has the steps it finished and the one it was stopped in.
+  Update both the controller and the builder image; an older one of either still works and sends what it sent before.
+
+Names and examples: {doc}`opentelemetry` and {doc}`dev_builds`.
+
 ## Version 0.142.0
 
 - **A replaced image build stops within a minute.** When a newer commit replaced a build, or you cancelled it, the

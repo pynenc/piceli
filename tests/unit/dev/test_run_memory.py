@@ -160,7 +160,11 @@ def test_a_compiler_killed_at_the_limit_ends_the_run_as_out_of_memory(
     result, _ = _run(tmp_path, data, _spec(data, ["sh", "-c", killed]))
     assert (result["state"], result["reason"]) == ("failed", "dev-run-out-of-memory")
     assert result["cause"] == "out-of-memory" and result["exit_code"] == 101
-    assert result["memory"] == {"limit_bytes": 10 * GIB, "peak_bytes": 10 * GIB}
+    assert result["memory"] == {
+        "limit_bytes": 10 * GIB,
+        "peak_bytes": 10 * GIB,
+        "source": "limit",  # 0.143.0: this kernel measured nothing
+    }
     assert "10.0 GiB" in result["message"]
     assert "--env CARGO_BUILD_JOBS=2" in result["message"]  # it had 5
     # That build is not finished: the next one is as careful.
@@ -265,7 +269,8 @@ def test_the_status_shows_the_reason_and_the_limit(
     status = Scheduler(port, _dev(1), clock=lambda: 1000.0).tick()
     entry = status["recent"][0]
     assert (entry["state"], entry["reason"]) == ("error", "dev-run-out-of-memory")
-    assert entry["memory"] == {"limit_bytes": 10 * GIB, "peak_bytes": 10 * GIB}
+    assert entry["memory"]["peak_bytes"] == entry["memory"]["limit_bytes"] == 10 * GIB
+    assert entry["memory"]["source"] == "limit"
 
     away = Unreadable([job("r1", suspend=False, done="Failed")])
     status_away = Scheduler(away, _dev(1), clock=lambda: 1000.0).tick()

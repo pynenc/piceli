@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -327,11 +327,11 @@ def job_run(
                 )
         except BuildSpecError as error:
             _say_tail(error)
-            with _failed_receipt(error):
+            with _failed_receipt(error, budget):
                 reject(error.code, str(error))
         except PipelineError as error:
             _say_tail(error)
-            with _failed_receipt(error):
+            with _failed_receipt(error, budget):
                 reject(error.code, str(error), exit_code=EXIT_FAILED)
         sys.stdout.write("\n" + encode_receipt(_with_fetch(receipt, budget)) + "\n")
         sys.stdout.flush()
@@ -401,10 +401,13 @@ def job_run(
 
 
 @contextlib.contextmanager
-def _failed_receipt(error: Exception) -> Iterator[None]:
+def _failed_receipt(
+    error: Exception, budget: Mapping[str, Any] | None = None
+) -> Iterator[None]:
     """0.75.0: after a failed build's rejection, its steps as the Job's last
     line (a receipt with ``state`` ``failed``), so the controller keeps the
-    times of the steps that ran (``piceli gitops builds``)."""
+    times of the steps that ran (``piceli gitops builds``). 0.143.0: with the
+    cache check (``budget``) and the machine's load."""
     try:
         yield
     finally:
@@ -418,6 +421,11 @@ def _failed_receipt(error: Exception) -> Iterator[None]:
             began = getattr(error, "steps_started_at", None)
             if began:  # 0.142.0
                 receipt["steps_started_at"] = began
+            load = getattr(error, "host_load", None)
+            if load:  # 0.143.0
+                receipt["host_load"] = load
+            if budget is not None:
+                receipt["cache"] = dict(budget)
             sys.stdout.write("\n" + encode_receipt(receipt) + "\n")
             sys.stdout.flush()
 

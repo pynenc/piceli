@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from piceli.dev.measure import load_attributes, memory_attributes
 from piceli.gitops.otel import (
     SCHEMA_URL,
     _attrs,
@@ -102,6 +103,47 @@ class Trace:
     event: Event | None = None
 
 
+def _count(value: Any) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**63 else None
+
+
+def machine_attributes(record: Mapping[str, Any]) -> dict[str, Any]:
+    """0.143.0: what the machine did to a run: its ``memory``, the machine's
+    ``host_load`` at both ends, why its cache was cold (``cache.cold``) and
+    who was ahead of it in the ``queue``. What is not known is left out."""
+    cold = _dict(_dict(record.get("cache")).get("cold"))
+    queue = _dict(record.get("queue"))
+    behind = _dict(queue.get("waited_for"))
+    ahead = [_dict(item) for item in queue.get("ahead") or ()][:10]
+    running, waiting = _count(queue.get("running")), _count(queue.get("waiting"))
+    prefix, hold = "piceli.dev.queue", behind.get("hold")
+    return {
+        **memory_attributes("piceli.dev.memory", record.get("memory")),
+        **load_attributes("piceli.dev.host.load", record.get("host_load")),
+        "piceli.dev.cache.cold.cause": _text(cold.get("cause"), 32),
+        "piceli.dev.cache.cold.lineage": _text(cold.get("lineage"), 128),
+        "piceli.dev.cache.cold.evicted_for": _text(cold.get("evicted_for"), 32),
+        "piceli.dev.cache.cold.evicted_run": _text(cold.get("evicted_run"), 64),
+        "piceli.dev.cache.cold.evicted_at": _text(cold.get("evicted_at"), 40),
+        f"{prefix}.ahead.count": None
+        if running is None or waiting is None
+        else running + waiting,
+        f"{prefix}.ahead.running": running,
+        f"{prefix}.ahead.waiting": waiting,
+        f"{prefix}.ahead.runs": [
+            f"{_text(i.get('run'), 64)} {_text(i.get('requester'), 64)} "
+            f"{_text(i.get('priority'), 16)}"
+            for i in ahead
+        ]
+        or None,
+        f"{prefix}.waited_for.kind": None if not behind else "hold" if hold else "run",
+        f"{prefix}.waited_for.run": _text(behind.get("run"), 64),
+        f"{prefix}.waited_for.hold": _text(hold, 200),
+        f"{prefix}.waited_for.requester": _text(behind.get("requester"), 64),
+        f"{prefix}.waited_for.priority": _text(behind.get("priority"), 16),
+    }
+
+
 def pipeline_result(record: Mapping[str, Any]) -> str:
     """A finished run as a ``cicd.pipeline.result``: ``success``;
     ``failure``, the change's own red; ``error``, the machine's (memory,
@@ -129,7 +171,8 @@ def describe_run(
     ``record``: ``run``, ``requester``, ``priority``, ``profile``,
     ``created_at``, ``started_at``, ``finished_at``, ``state``,
     ``exit_code``, ``reason``, ``durations``, ``timeline``, ``tests``,
-    ``cache``, ``health``; and ``host`` (a build host's description) or
+    ``cache``, ``health``, 0.143.0: ``memory``, ``host_load``, ``queue``
+    (:func:`machine_attributes`); and ``host`` (a build host's description) or
     ``node``, and ``traceparent`` (checked here; an invalid one is ignored).
     ``cluster`` scopes the ids."""
     from piceli.dev.nix_verify import traceparent_ids
@@ -178,6 +221,7 @@ def describe_run(
         "piceli.dev.host.kind": _text(host.get("kind"), 16),
         "piceli.dev.host.machine": _text(host.get("machine"), 64),
         "cicd.pipeline.result": result,
+        **machine_attributes(record),
         **common,
     }
     name = f"DEV {record.get('profile') or 'run'} {record.get('requester') or ''}"
@@ -353,8 +397,17 @@ def describe_drain(
 
 
 def reports_of(host: Any) -> tuple[Any, ...]:
-    """The endpoints a docker or native host reports to (none: ``()``)."""
-    return tuple(getattr(host, "report", None) or ())
+    """The endpoints this machine sends a docker or native host's runs and
+    holds to (none: ``()``); 0.143.0: not those of other machines
+    (``HostReport(machine=)``)."""
+    from piceli.dev.model import local_machine, short_name
+
+    here = local_machine()
+    return tuple(
+        item
+        for item in getattr(host, "report", None) or ()
+        if item.machine is None or short_name(item.machine) == here
+    )
 
 
 def scope_of(host: str) -> str:
@@ -611,7 +664,8 @@ class RunReport:
                     key: result.get(key)
                     for key in (
                         "state", "exit_code", "reason", "durations", "tests",
-                        "cache", "timeline", "health",
+                        "cache", "timeline", "health", "memory", "host_load",
+                        "queue",
                     )
                 },
                 "started_at": None

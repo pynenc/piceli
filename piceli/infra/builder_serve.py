@@ -153,6 +153,7 @@ from typing import Any
 
 from piceli import cli_contract
 from piceli.artifacts.host_execution import MOVE_SYMBOLS_ENV
+from piceli.artifacts.step_records import STEP_LINES_ENV, StepLines
 from piceli.infra import builds
 
 #: The container engine's named volume of the build cache (cargo targets,
@@ -286,6 +287,18 @@ def _failed_steps(lines: Sequence[str]) -> list[dict[str, Any]]:
     if receipt.get("state") != "failed" or not isinstance(found, list):
         return []
     return [dict(item) for item in found if isinstance(item, Mapping)]
+
+
+def _failed_facts(lines: Sequence[str]) -> dict[str, Any]:
+    """0.143.0: the cache check and the machine's load, from the same line."""
+    from piceli.artifacts.cluster_build import RECEIPT_MARKER, decode_receipt
+    from piceli.infra.remote_builds import build_facts
+
+    try:
+        found = decode_receipt(lines[-1][len(RECEIPT_MARKER) :]) if lines else {}
+    except (ValueError, OSError, EOFError):
+        return {}
+    return build_facts(found)
 
 
 def _steps_start(lines: Sequence[str]) -> str | None:
@@ -1041,6 +1054,10 @@ class BuilderServe:
     symbol_ids: list[str] = field(default_factory=list)
     #: 0.142.0: what the current build's steps' ``start_seconds`` count from.
     steps_started_at: str | None = None
+    #: 0.143.0: the current build's cache check and host load, and its steps
+    #: as they start and end (a stopped build prints no receipt).
+    facts: dict[str, Any] = field(default_factory=dict)
+    step_lines: StepLines = field(default_factory=StepLines)
     #: 0.101.0: the build ids the controller's environments run
     #: (``controller.symbols_deployed``) as last applied to the store;
     #: ``None``: not applied yet (or a symbol was kept since).
@@ -1693,6 +1710,8 @@ class BuilderServe:
         self.signals = []
         self.steps = []
         self.steps_started_at = None
+        self.facts = {}
+        self.step_lines = StepLines(self.clock)
         self.repaired = {}
         self.symbol_ids = []
         self._progress = self._reporter(build, tail)
@@ -1725,6 +1744,7 @@ class BuilderServe:
                     started_at=_iso(began),
                     finished_at=_iso(self.clock()),
                     steps_started_at=None if error.early else self.steps_started_at,
+                    facts=None if error.early else self.facts,  # 0.143.0
                 )
             )  # fmt: skip
             self.answered.add(build)
@@ -1759,6 +1779,7 @@ class BuilderServe:
         }
         if self.steps_started_at:  # 0.142.0: what `start_seconds` counts from
             receipt["steps_started_at"] = self.steps_started_at
+        receipt.update(self.facts)  # 0.143.0: its cache check, the host's load
         if self.toolchains:  # 0.22: what the build installed, for provenance
             receipt["toolchains"] = dict(self.toolchains)
         if self.symbol_ids:  # 0.101.0: kept in the provenance, pinned on deploy
@@ -1806,8 +1827,15 @@ class BuilderServe:
 
     def _stopped(self, build: str, began: float) -> None:
         """The build is no longer wanted and stopped: tell the controller when
-        (0.142.0), for its trace; a report that fails changes nothing."""
+        (0.142.0) and what it had done (0.143.0), for its trace; a report that
+        fails changes nothing."""
         from piceli.gitops.state import build_stopped_request
+        from piceli.infra.pipelines import _iso_ms
+        from piceli.infra.remote_builds import MAX_STEPS
+
+        started = self.steps_started_at
+        if started is None and self.step_lines.began is not None:
+            started = _iso_ms(self.step_lines.began)
 
         self.answered.add(build)
         self.say(f"builder: {build} was cancelled; stopped")
@@ -1819,6 +1847,10 @@ class BuilderServe:
                     started_at=_iso(began),
                     stopped_at=_iso(self.clock()),
                     stage=self._progress.current if self._progress else None,
+                    # Its receipt's steps when it had ended, else its lines'.
+                    steps=self.steps or self.step_lines.stopped(MAX_STEPS),
+                    steps_started_at=started,
+                    facts=self.facts,
                 )
             )
         except Exception:
@@ -2346,6 +2378,7 @@ class BuilderServe:
 
     def build(self, entry: Mapping[str, Any], tail: deque[str]) -> dict[str, Any]:
         from piceli.artifacts.cluster_build import RECEIPT_MARKER, decode_receipt
+        from piceli.infra.remote_builds import build_facts
         from piceli.tempfiles import temporary_directory
 
         urls = dict(entry.get("urls") or {})
@@ -2415,6 +2448,9 @@ class BuilderServe:
                     if early is not None:
                         early.seen(text)
                     return
+                stopping = self._progress is not None and bool(self._progress.dropped)
+                if self.step_lines.take(text, stopping=stopping):  # 0.143.0
+                    return
                 tail.append(text)
                 self.say(text)
                 self._report()
@@ -2449,10 +2485,12 @@ class BuilderServe:
                 # 0.76.0: a failed build's last line lists the steps that ran.
                 self.steps = _failed_steps(receipt_line[-1:])
                 self.steps_started_at = _steps_start(receipt_line[-1:])
+                self.facts = _failed_facts(receipt_line[-1:])
                 raise BuildFailed(f"the build exited {code}", "\n".join(tail))
             receipt = decode_receipt(receipt_line[-1][len(RECEIPT_MARKER) :])
             self.toolchains = dict(receipt.get("toolchains") or {})
             self.steps = _receipt_steps(receipt, entry)
+            self.facts = build_facts(receipt)
             self.steps_started_at = str(receipt.get("steps_started_at") or "") or None
             if early is not None and early.error is not None:
                 raise early.error  # 0.114.0: a failed early push fails the build
@@ -2934,6 +2972,7 @@ def docker_container(
             "-v", f"{cache_volume}:/cache", "-e", "HOME=/work/out/.home",
             "-v", f"{DEV_CACHE_VOLUME}:/dev-cache:ro",
             "-e", f"{OUTPUTS_ENV}=/dev-cache/{OUTPUTS}",
+            "-e", f"{STEP_LINES_ENV}=1",  # 0.143.0: what a stopped build did
             *(("-e", f"{MOVE_SYMBOLS_ENV}=1") if move_symbols else ()),
             *(
                 item

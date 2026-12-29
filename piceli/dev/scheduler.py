@@ -65,7 +65,7 @@ from __future__ import annotations
 
 import collections
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -212,6 +212,52 @@ def admit(
     return picked
 
 
+#: 0.143.0: the runs ahead a waiting run names.
+MAX_AHEAD = 10
+
+
+def _brief(job: Mapping[str, Any]) -> dict[str, Any]:
+    labels = _labels(job)
+    return {
+        "run": run_of(job),
+        "requester": labels.get(REQUESTER_LABEL),
+        "priority": _priority(job),
+    }
+
+
+def who_is_ahead(
+    running: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """0.143.0: what a run found when it asked for a slot: how many runs
+    held one (``running``), how many waited in front of it (``waiting``),
+    and the first :data:`MAX_AHEAD` of them (``ahead``)."""
+    return {
+        "running": len(running),
+        "waiting": len(before),
+        "ahead": [_brief(job) for job in [*running, *before][:MAX_AHEAD]],
+    }
+
+
+def freed_by(
+    hold: Mapping[str, Any] | None,
+    before: Iterable[Mapping[str, Any]],
+    running: Iterable[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """0.143.0: what a run that starts now waited for in the end: the
+    ``hold`` that was there at the last look, else the runs that had a slot
+    then (``before``) and have none now (``running``)."""
+    if hold is not None:
+        return {
+            "waited_for": {
+                "hold": hold.get("reason") or hold.get("message"),
+                "requester": hold.get("by"),
+            }
+        }
+    left = {run_of(job) for job in running}
+    ended = [_brief(job) for job in before if run_of(job) not in left]
+    return {"waited_for": ended[0]} if ended else {}
+
+
 def auto_slots(dev: DevBuilds, node: Mapping[str, Any] | None) -> int:
     """``DevBuilds(slots=)``, or what the node's allocatable CPU and memory hold."""
     if isinstance(dev.slots, int):
@@ -326,6 +372,10 @@ class Scheduler:
         self._hold: dict[str, Any] | None = None
         #: 0.142.0: each run's caller's ``traceparent``, from its Job.
         self._callers: dict[str, str] = {}
+        #: 0.143.0: who was ahead of each run (:func:`who_is_ahead`), and the
+        #: hold and the running runs at the last tick.
+        self._queued: dict[str, dict[str, Any]] = {}
+        self._before: tuple[Any, list[Any]] = (None, [])
         self._git_checked = 0.0
         self.port = port
         self.dev = dev
@@ -572,7 +622,10 @@ class Scheduler:
         run = run_of(job)
         entry = {**self.seen.get(run, {}), **run_summary(job, now)}
         result = self.port.result(run) if state != "cancelled" else None
+        load = result.get("host_load") if result is not None else None
         if result is not None:
+            if result.get("memory"):  # 0.143.0: what it needed, measured
+                entry["memory"] = result["memory"]
             entry.update(
                 {
                     key: result.get(key)
@@ -611,6 +664,7 @@ class Scheduler:
         self.record(entry)
         self.seen.pop(run, None)
         caller = self._callers.pop(run, None)
+        ahead = self._queued.pop(run, None)
         try:
             self.on_finished(
                 {
@@ -618,6 +672,9 @@ class Scheduler:
                     # 0.142.0: for its trace; not in the published status.
                     **({"node": self.dev.node} if self.dev.node else {}),
                     **({"traceparent": caller} if caller else {}),
+                    # 0.143.0: the same.
+                    **({"queue": ahead} if ahead else {}),
+                    **({"host_load": load} if load else {}),
                 }
             )
         except Exception:  # telemetry never stops the queue
@@ -655,6 +712,8 @@ class Scheduler:
             self._finish({"metadata": {"labels": {RUN_LABEL: run}}}, "cancelled", now)
         for run in [r for r in self._callers if r not in current]:
             del self._callers[run]  # its Job is gone and its end was told
+        for run in [r for r in self._queued if r not in current]:
+            del self._queued[run]
         queued, running = [], []
         for job in jobs:
             state = state_of(job)
@@ -698,13 +757,26 @@ class Scheduler:
         self._held = held
         if self._hold_read:  # a failed read says nothing about the hold
             self._watch_hold((held or {}).get("hold"), running, waiting, now)
+        was_running = list(running)
         for job in admit(waiting, running, free):
+            known = self._queued.get(run_of(job))
+            if known is None:  # it never waited
+                self._queued[run_of(job)] = who_is_ahead([], [])
+            else:
+                known.update(freed_by(*self._before, was_running))
             self.port.unsuspend(run_of(job))
             self._record_start(job, now)  # 0.103.0
             job["spec"]["suspend"] = False
             running.append(job)
             self.say(f"dev run {run_of(job)}: started")
         waiting = [job for job in waiting if (job.get("spec") or {}).get("suspend")]
+        for index, job in enumerate(waiting):
+            if run_of(job) not in self._queued:
+                self._queued[run_of(job)] = who_is_ahead(running, waiting[:index])
+        self._before = (
+            None if held is None else {**held, **(held.get("hold") or {})},
+            list(running),
+        )
         for job in running:
             self.seen[run_of(job)] = run_summary(job, now)
         for job in waiting:

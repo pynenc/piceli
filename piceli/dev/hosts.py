@@ -408,19 +408,30 @@ def acquire(
     sleep: Callable[[float], None] = time.sleep,
     poll: float = 1.0,
     host: str = "host",
+    queued: dict[str, Any] | None = None,
 ) -> int:
     """Wait for ``entry``'s turn and a free slot, then ``claim`` it.
 
     ``entry`` is already registered as waiting. Returns the slot. 0.103.0:
     while the host is held it waits (its line says who holds it, until when
-    and why).
+    and why). 0.143.0: ``queued`` gets who was ahead of it and what it waited
+    for (:func:`piceli.dev.scheduler.who_is_ahead`).
 
     :raises DevError: ``dev-queue-timeout``.
     """
-    from piceli.dev.scheduler import admit, round_running, run_of
+    from piceli.dev.scheduler import (
+        admit,
+        freed_by,
+        round_running,
+        run_of,
+        who_is_ahead,
+    )
 
     deadline = clock() + timeout
     shown = ""
+    queued = {} if queued is None else queued
+    queued.update(who_is_ahead([], []))
+    before: tuple[Any, Any] | None = None  # the hold and the runs it saw last
     while True:
         hold = queue.hold()  # 0.103.0: nothing starts on a held host
         running = queue.running()
@@ -437,7 +448,12 @@ def acquire(
         if any(run_of(job) == entry.run for job in starts):
             for slot in free:
                 if claim(slot):
+                    if before is not None:
+                        queued.update(freed_by(*before, running_jobs))
                     return slot
+        if before is None:
+            queued.update(who_is_ahead(running_jobs, ordered[:place]))
+        before = (hold, running_jobs)
         state = (
             f"queued #{place + 1} of {len(waiting)} on {host} "
             f"({len(running)}/{slots} busy)"
@@ -535,9 +551,9 @@ def _hold_report(host: BuildHost | None) -> Any:
     """0.142.0: what sends ``host``'s holds, or ``None`` without ``report``."""
     if host is None or not host.report:
         return None
-    from piceli.dev.telemetry import HoldReport
+    from piceli.dev.telemetry import HoldReport, reports_of
 
-    return HoldReport(host)
+    return HoldReport(host) if reports_of(host) else None
 
 
 class ClusterQueue(HostQueue):
@@ -1205,6 +1221,8 @@ class DockerPort:
         self.platform = platform
         self.jobs: dict[str, dict[str, Any]] = {}
         self.started: dict[str, _Started] = {}
+        #: 0.143.0: who was ahead of each run, and what it waited for.
+        self.queued: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------ setup
     def _image(self, job: Mapping[str, Any]) -> str:
@@ -1273,6 +1291,7 @@ class DockerPort:
                 sleep=self.sleep,
                 poll=self.poll,
                 host=self.host.name,
+                queued=self.queued.setdefault(run, {}),
             )
         finally:
             self._stop_waiting(waiter)
@@ -1644,6 +1663,7 @@ class NativePort:
         self.python = python
         self.jobs: dict[str, dict[str, Any]] = {}
         self.slots: dict[str, int] = {}
+        self.queued: dict[str, dict[str, Any]] = {}  # 0.143.0
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.cancelled: set[str] = set()
 
@@ -1706,6 +1726,7 @@ class NativePort:
                 sleep=self.sleep,
                 poll=self.poll,
                 host=self.host.name,
+                queued=self.queued.setdefault(run, {}),
             )
         finally:
             self.queue.unregister(run)

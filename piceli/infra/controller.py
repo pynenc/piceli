@@ -2125,7 +2125,9 @@ class CompositionController:
             f"({dropped['why']} at {dropped['at']}, stopped at "
             f"{body.get('finished_at')})"
         )
-        self._host_build_span(entry, body.get("host"), "cancelled", body)
+        # 0.143.0: with the steps it had done (none from an older host).
+        steps = remote_builds.host_steps(body.get("steps"))
+        self._host_build_span(entry, body.get("host"), "cancelled", body, steps)
 
     def _host_build_span(
         self,
@@ -2170,6 +2172,10 @@ class CompositionController:
                 "stage": told.get("stage"),
                 "dropped_at": (asked.get("dropped") or {}).get("at"),
                 "dropped_why": (asked.get("dropped") or {}).get("why"),
+                # 0.143.0
+                "queue": asked.get("queue"),
+                "waited_for": asked.get("waited_for"),
+                **remote_builds.build_facts(told),
             }
         )
 
@@ -2222,6 +2228,7 @@ class CompositionController:
                 "steps_started_at": getattr(builder, "steps_started_at", None),
                 "finished_at": record.get("finished_at") or _iso(self.clock()),
                 "steps": steps,
+                **(getattr(builder, "facts", None) or {}),  # 0.143.0
             }
         )
 

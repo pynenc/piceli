@@ -110,6 +110,7 @@ from piceli.artifacts.oci_layers import (
     write_layer,
 )
 from piceli.artifacts.process import ProcessLimits
+from piceli.artifacts.step_records import STEP_LINES_ENV, StepMemory, step_line
 
 MAX_ARCHIVE_BYTES = 16 * 1024**3
 #: What a failed command keeps of its output (:attr:`BuildSpecError.output_tail`).
@@ -288,6 +289,18 @@ def _takes_cancel(runner: Any) -> bool:
     )
 
 
+class _Steps(list[dict[str, Any]]):
+    """The steps that ended; ``said`` gets each one as it is added."""
+
+    def __init__(self, said: Callable[[str, dict[str, Any]], None]) -> None:
+        super().__init__()
+        self.said = said
+
+    def append(self, item: dict[str, Any]) -> None:
+        super().append(item)
+        self.said("ended", item)
+
+
 class _Stopped(Exception):
     """A side of an overlapped build stopped because the other one failed."""
 
@@ -404,7 +417,8 @@ class HostExecution:
         self.log: Any = log  # 0.78.0: a _SideLog when overlapped
         self.cancel = cancel
         self.client_factory = client_factory
-        self.steps: list[dict[str, Any]] = []
+        #: 0.143.0: each one is said when it is added (:meth:`_say_step`).
+        self.steps: list[dict[str, Any]] = _Steps(self._say_step)
         # 0.22.0: a cached blob whose bytes no longer match its digest is
         # discarded and made again; the line marks the build host's health
         # (piceli.dev.pod.HEALTH_SIGNATURES, kind cache-corrupt).
@@ -444,10 +458,21 @@ class HostExecution:
             self.log = self.logs[False]
         self._lock = threading.Lock()
         self._runner_stops = _takes_cancel(runner)
+        #: 0.143.0: for the build host, which may have to stop this build.
+        self._step_lines = os.environ.get(STEP_LINES_ENV) == "1"
+        #: 0.143.0: why a target directory starts empty, by ``shared``, until
+        #: the first command that builds in it takes it into its record.
+        self.cold: dict[bool, dict[str, Any]] = {}
 
     def _offset(self) -> float:
         """0.78.0: seconds since the build started (a step's ``start_seconds``)."""
         return round(max(0.0, time.time() - self.build_start), 3)
+
+    def _say_step(self, event: str, step: dict[str, Any]) -> None:
+        """0.143.0: one line per step that ``started`` or ``ended``, when the
+        builder reads them (:mod:`piceli.artifacts.step_records`)."""
+        if self._step_lines:
+            self.log.say(step_line(event, step, self.build_start))
 
     def _stop(self, label: str | None) -> None:
         """Stop the other side of an overlapped build; the first label wins."""
@@ -485,6 +510,7 @@ class HostExecution:
         )
         try:
             with self.group.prepare if self.group is not None else nullcontext():
+                self._note_cold()
                 self._stage_once()
                 self.target.mkdir(parents=True, exist_ok=True)
                 environment = self._environment()
@@ -529,6 +555,15 @@ class HostExecution:
         if self.plan.symbols is not None:
             outputs["symbols"] = self._symbols(output_dir, self.plan.symbols)
         return outputs
+
+    def _note_cold(self) -> None:
+        """0.143.0: before anything makes them: the targets that start empty."""
+        from piceli.artifacts.cache_budget import why_cold
+
+        found = {False: why_cold(self.cache, self.target)}
+        if self.plan.shared_commands and self.run_shared:
+            found[True] = why_cold(self.cache, self.shared_target)
+        self.cold = {key: value for key, value in found.items() if value}
 
     def _symbols(self, output_dir: Path, declared: str) -> dict[str, Any]:
         """0.100.0: copy the ELF files with a GNU build id of ``[output]
@@ -602,7 +637,16 @@ class HostExecution:
                 side.wait(needed)
             start = self._offset()
             began = time.monotonic()
-            images[image.name] = self._image(image, images_dir, bases)
+            self._say_step(
+                "started",
+                {
+                    "platform": self.plan.platform,
+                    "kind": f"image-{image.name}",
+                    "start_seconds": start,
+                },
+            )
+            with StepMemory() as memory:  # 0.143.0
+                images[image.name] = self._image(image, images_dir, bases)
             if image.collector is not None:  # 0.94.0
                 from piceli.artifacts.host_collector import summary
 
@@ -617,6 +661,7 @@ class HostExecution:
                     "state": "succeeded",
                     "seconds": round(time.monotonic() - began, 3),
                     "start_seconds": start,
+                    **memory.record(),
                 }
             )
         return files, details, images
@@ -833,6 +878,14 @@ class HostExecution:
 
         start = self._offset()
         began = time.monotonic()
+        self._say_step(
+            "started",
+            {
+                "platform": self.plan.platform,
+                "kind": "toolchains",
+                "start_seconds": start,
+            },
+        )
         try:
             self.toolchains = provision(
                 self.cache,
@@ -956,20 +1009,23 @@ class HostExecution:
             {"cancel": self.stop} if stoppable and self._runner_stops else {}
         )
         start = self._offset()
-        receipt, stdout, stderr = self.runner(
-            [str(path), *command[1:]],
-            cwd,
-            ProcessLimits(self.spec.timeout_seconds, PROCESS_OUTPUT_BUDGET),
-            dict(env),
-            self.grant.expires_at,
-            on_output=output,
-            **stop,
-        )
+        self._say_step("started", {**step, "start_seconds": start})
+        with StepMemory() as memory:  # 0.143.0
+            receipt, stdout, stderr = self.runner(
+                [str(path), *command[1:]],
+                cwd,
+                ProcessLimits(self.spec.timeout_seconds, PROCESS_OUTPUT_BUDGET),
+                dict(env),
+                self.grant.expires_at,
+                on_output=output,
+                **stop,
+            )
         if not tail.data:  # a runner that only returns the output
             tail.feed(bytes(stdout or b"") + bytes(stderr or b""))
         self._verify_tools()
         state = receipt["state"]
         seconds = round(float(receipt["seconds"]), 3)
+        cold = self.cold.pop(shared, None)
         self.steps.append(
             {
                 **step,
@@ -978,6 +1034,8 @@ class HostExecution:
                 "seconds": seconds,
                 "start_seconds": start,
                 **({"reuse": reused} if reused is not None else {}),
+                **memory.record(),
+                **({"cache": cold} if cold else {}),
             }
         )
         log.end_step()

@@ -1047,12 +1047,55 @@ in the environment of `piceli dev run` puts the run in its caller's trace.
   `artifact_max_bytes` (`--artifact-max`), each with its `name` and `bytes`.
   The run then ends as `failed` with `dev-artifacts-too-large`, also when the
   command passed (`exit_code` stays `0`). The files that fit are copied.
+- `artifacts_unmatched` (0.143.0): the `--artifact` patterns that named no
+  file. The run says so on stderr too and does not fail for it. A pattern counts
+  from the command's directory; `target/...` is cargo's target directory. A
+  directory is not a file: use `target/report/*`.
+- `memory` (0.143.0): `peak_bytes`, the most memory the run held, and
+  `limit_bytes`. `source` says how it is known: `kernel` (the container's own
+  peak), `sampled` (an older kernel, read twice a second) or `limit` (the run was
+  killed before it could tell, so its limit stands in). The kernel's peak
+  counts cached files, which it gives back when memory is short;
+  `anon_peak_bytes` (sampled) is what programs really held. Absent on a native
+  host: there is no container to measure.
+- `host_load` (0.143.0): the machine at the `start` and the `end` of the run:
+  `load1`, `load5`, `cpus`, `memory_total_bytes`, `memory_available_bytes`, and
+  its memory pressure: on Linux `memory_pressure_some` and
+  `memory_pressure_full` (percent of the last 10 seconds in which some or all
+  work waited for memory), on macOS `memory_pressure_level`. With Docker Desktop
+  it is the virtual machine's.
+- `cache.cold` (0.143.0): why the build did not start warm; see
+  {ref}`below <why-a-run-was-cold>`.
+- `queue` (0.143.0, docker and native hosts): how many runs were `running` and
+  `waiting` before this one when it asked for a slot, the first 10 of them
+  (`ahead`), and `waited_for`: the run whose end, or the hold whose release, let
+  it start.
 - `publish` and `published` (0.103.0): the outputs the run was asked to
   keep, their keys, and which were kept; see
   {ref}`dev-builds-publish`.
 
 Exit codes: `0` the command passed; `1` it failed, timed out, ran out of
 memory, was cancelled or the run broke; `2` refused before anything ran.
+
+(why-a-run-was-cold)=
+### Why a run was cold
+
+`cache.cold.cause` (0.143.0) is one of:
+
+| Cause | The run did not start warm because |
+| --- | --- |
+| `new` | it is the first build of this source and profile |
+| `command` | the lineage was built before, but never with this command |
+| `toolchain` | only lineages of another toolchain are there (`lineage` names one) |
+| `other-lineage` | another run held the lineage (`lineage`) |
+| `evicted` | the lineage had to go: `evicted_for` is `over-budget`, `filesystem-low` or `over-cap` (it grew too large itself), `evicted_run` the run the room was for, `evicted_at` when |
+| `cleared` | `piceli dev cache clear` emptied it |
+| `unfinished` | the last run in it was killed before it ended |
+| `damaged` | its files were damaged and it was removed |
+
+A run that starts from a copy of another lineage (`warm` is `"seeded"`) has a
+cause too. Lineages removed before 0.143.0 left no note, so a run after them says
+`new`.
 
 ## For coding agents
 

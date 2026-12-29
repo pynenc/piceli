@@ -82,6 +82,10 @@ try:  # 0.128.0: bundled the same way (jobs.wrapper_source)
     import piceli_dev_rust_paths as rust_paths  # type: ignore[import-not-found]
 except ImportError:
     from piceli.dev import rust_paths
+try:  # 0.143.0: bundled the same way (jobs.wrapper_source)
+    import piceli_dev_measure as measure  # type: ignore[import-not-found]
+except ImportError:
+    from piceli.dev import measure
 
 RESULT_MARKER = "PICELI-DEV-RESULT "
 SCHEMA = "piceli.dev-pod-result.v1"
@@ -1040,6 +1044,112 @@ def _listed(path: Path, meta: dict[str, Any], *, busy: bool) -> dict[str, Any]:
     }
 
 
+#: 0.143.0: a note per lineage that is gone (``<key>--<n>.json``): when, why
+#: and for which run. Only to say why a later run is cold.
+GONE = ".piceli-gone"
+MAX_GONE = 256
+
+
+def _commands(meta: Mapping[str, Any]) -> list[str]:
+    found = meta.get("commands")
+    return [str(key) for key in found] if isinstance(found, dict) else []
+
+
+def note_gone(
+    cache: Path, name: str, why: str, run: Any = None, commands: Iterable[str] = ()
+) -> None:
+    """0.143.0: remember that the lineage ``name`` (``KEY/N``) was removed:
+    ``why`` is ``over-budget`` or ``filesystem-low`` (an eviction, for
+    ``run``), ``over-cap`` (its own run grew it too much) or ``damaged``."""
+    folder = cache / GONE
+    note = folder / f"{name.replace('/', '--')}.json"
+    body = {
+        "lineage": name, "at": time.time(), "why": why,
+        "run": None if run is None else str(run), "commands": list(commands),
+    }  # fmt: skip
+    try:
+        folder.mkdir(exist_ok=True)
+        partial = note.with_suffix(f".{os.getpid()}.partial")
+        partial.write_text(json.dumps(body, sort_keys=True))
+        os.replace(partial, note)
+        notes = [(item.stat().st_mtime, item) for item in folder.glob("*.json")]
+        for _at, item in sorted(notes, reverse=True)[MAX_GONE:]:
+            item.unlink(missing_ok=True)
+    except OSError:
+        pass  # a note, never a reason to fail a run
+
+
+def _gone(cache: Path, pattern: str) -> list[dict[str, Any]]:
+    """The notes of the lineages of a key, newest first."""
+    found = []
+    for path in (cache / GONE).glob(pattern):
+        try:
+            note = json.loads(path.read_text())
+            found.append((float(note["at"]), str(note["lineage"]), note))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return [item[2] for item in sorted(found, key=lambda i: i[:2], reverse=True)]
+
+
+def cold_cause(
+    cache: Path, lineage: Lineage, spec: Mapping[str, Any], base: str
+) -> dict[str, Any] | None:
+    """0.143.0: why the run's build does not start warm; ``None`` when it does.
+
+    ``cause``:
+
+    - ``other-lineage``: another run held the lineage that built this command
+      (``lineage``), or all the lineages there were;
+    - ``evicted``: the lineage was removed (``evicted_for``: ``over-budget``,
+      ``filesystem-low`` or ``over-cap``; ``evicted_run``: for which run, or
+      by it; ``evicted_at``);
+    - ``damaged``: it was removed because its files were damaged;
+    - ``cleared``: ``piceli dev cache clear`` emptied it;
+    - ``unfinished``: the last run in it was killed before it ended;
+    - ``command``: built before, but never with this command;
+    - ``toolchain``: only lineages of another toolchain are there
+      (``lineage``, one of them);
+    - ``new``: the first build of this source and profile.
+
+    ``base``: the lineage key before the toolchain's digest."""
+    if lineage.warm and lineage.command_warm is not False:
+        return None
+    if lineage.elsewhere:
+        return {"cause": "other-lineage", "lineage": lineage.elsewhere}
+    if not lineage.created and not lineage.warm:
+        return {"cause": "cleared" if lineage.emptied else "unfinished"}
+    key, command = str(spec["lineage_key"]), command_key(dict(spec))
+    notes = _gone(cache, f"{key}--*.json")
+    same = [note for note in notes if command in (note.get("commands") or ())]
+    if same or (lineage.created and notes and not lineage.beside):
+        note = (same or notes)[0]
+        if note.get("why") == "damaged":
+            return {"cause": "damaged", "lineage": note["lineage"]}
+        return {
+            "cause": "evicted",
+            "lineage": note["lineage"],
+            "evicted_for": note.get("why"),
+            "evicted_run": note.get("run"),
+            "evicted_at": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(note["at"]))
+            ),
+        }
+    if lineage.warm:
+        return {"cause": "command"}
+    if lineage.beside:
+        return {"cause": "other-lineage", "lineage": lineage.beside}
+    variant = re.compile(re.escape(base) + r"-[0-9a-f]{10}")
+    others = {
+        path.parent.name
+        for path in (cache / "lineages").glob("*/*")
+        if path.name.isdigit()
+    } | {str(n["lineage"]).split("/")[0] for n in _gone(cache, f"{base}-*.json")}
+    others = {name for name in others if name != key and variant.fullmatch(name)}
+    if others:
+        return {"cause": "toolchain", "lineage": max(others)}
+    return {"cause": "new"}
+
+
 def evict(
     cache: Path,
     limit: int,
@@ -1049,6 +1159,7 @@ def evict(
     reserve: int = 0,
     spare: Iterable[str] = (),
     now: float | None = None,
+    run: Any = None,
 ) -> dict[str, Any]:
     """Keep the development cache within its budget (0.35.0: everything in
     it counts, not only the lineages' recorded bytes).
@@ -1073,6 +1184,9 @@ def evict(
     oldest first; ``evicted`` names them so.
 
     0.131.0: ``reserve`` and ``spare``: see :func:`shrink`.
+
+    0.143.0: ``run``: whom the room is for; each evicted lineage leaves a
+    note (:func:`note_gone`), so a later cold run can say why it is cold.
     """
     now = time.time() if now is None else now
     cache.mkdir(parents=True, exist_ok=True)
@@ -1080,6 +1194,7 @@ def evict(
     units: list[tuple[float, int, str, Callable[[], bool]]] = []
     locks: list[int] = []
     listed: list[dict[str, Any]] = []
+    built: dict[str, list[str]] = {}  # 0.143.0: the commands each one finished
     lineages = cache / "lineages"
     try:
         for path in sorted(lineages.glob("*/*")):
@@ -1117,6 +1232,7 @@ def evict(
                     meta["last_run"] = meta.pop("run")
                 _write_meta(path, meta)
             listed.append(_listed(path, meta, busy=False))
+            built[f"{path.parent.name}/{path.name}"] = _commands(meta)
 
             def remove(path: Path = path) -> bool:
                 _remove_tree(path)
@@ -1152,6 +1268,9 @@ def evict(
         for descriptor in locks:
             os.close(descriptor)
     gone = set(report["evicted"])
+    for name in report["evicted"]:
+        if name in built:
+            note_gone(cache, name, str(report.get("evicted_for")), run, built[name])
     report.update(
         at=now,
         other_at=other_at,
@@ -1392,6 +1511,10 @@ class Lineage:
         *,
         command_warm: bool | None = None,
         waited: float = 0.0,
+        created: bool = False,
+        emptied: bool = False,
+        elsewhere: str | None = None,
+        beside: str | None = None,
     ) -> None:
         self.path = path
         self.descriptor = descriptor
@@ -1403,6 +1526,13 @@ class Lineage:
         self.command_warm = command_warm
         #: 0.61.0: seconds the run waited for a busy lineage warm for it.
         self.waited = waited
+        #: 0.143.0, for :func:`cold_cause`: made for this run; emptied by
+        #: ``piceli dev cache clear``; the busy lineage that finished this
+        #: command; any busy one.
+        self.created = created
+        self.emptied = emptied
+        self.elsewhere = elsewhere
+        self.beside = beside
 
     def give_back(self) -> None:
         """0.131.0: the run was refused before it touched the lineage: as it
@@ -1628,6 +1758,7 @@ def take_lineage(
                         _remove_tree(path)
                     finally:
                         os.close(descriptor)
+                    note_gone(cache, f"{key}/{index}", "damaged", None, _commands(meta))
                     existing.remove(index)
                     taken_numbers.discard(index)
                     continue
@@ -1691,6 +1822,17 @@ def take_lineage(
                     seed,
                     command_warm=_finished(meta, command) if command else None,
                     waited=round(clock() - started, 3),
+                    created=_index not in existing,
+                    emptied=meta.get("runs") == 0,
+                    elsewhere=next(
+                        (
+                            f"{key}/{i}"
+                            for i in busy
+                            if command and _finished(_read_meta(root / str(i)), command)
+                        ),
+                        None,
+                    ),
+                    beside=f"{key}/{busy[0]}" if busy else None,
                 )
         finally:
             os.close(select)
@@ -1986,6 +2128,7 @@ class Admission:
             self.limit,
             min_free_ratio=self.ratio,
             reserve=grow + self.running[0],
+            run=self.spec.get("run"),
             spare=() if source is None else (f"{source.parent.name}/{source.name}",),
         )
         self.idle = max(
@@ -2878,6 +3021,8 @@ def quarantine_lineage(
         "moved_to": None,
         "marked": False,
     }
+    # 0.143.0: ``commands`` unknown: the damaged folder is never read.
+    note_gone(cache, f"{key}/{index}", "damaged", run)
     shelf = cache / QUARANTINE
     try:
         shelf.mkdir(parents=True, exist_ok=True)
@@ -3172,7 +3317,12 @@ def out_of_memory(limit: int | None, jobs: str | None = None) -> dict[str, Any]:
         "cause": "out-of-memory",
         "message": f"the run reached {size} and the kernel ended it; "
         + (f"run again with --env {_JOBS_ENV}={fewer}, or {more}" if fewer else more),
-        **({"memory": {"limit_bytes": limit, "peak_bytes": limit}} if limit else {}),
+        # 0.143.0: ``source``: not measured (the wrapper's own reading wins).
+        **(
+            {"memory": {"limit_bytes": limit, "peak_bytes": limit, "source": "limit"}}
+            if limit
+            else {}
+        ),
     }
 
 
@@ -3282,6 +3432,41 @@ def left_out_message(left_out: list[dict[str, Any]], limit: int) -> str:
     )
 
 
+def _matching(pattern: str, cwd: Path, target: Path) -> dict[str, Path]:
+    """The files ``pattern`` names, by the name they get in the archive."""
+    if pattern.startswith("/") or ".." in Path(pattern).parts:
+        return {}
+    if pattern == "target" or pattern.startswith("target/"):
+        base, rest, prefix = target, pattern[len("target/") :], "target/"
+    else:
+        base, rest, prefix = cwd, pattern, ""
+    try:
+        paths = sorted(base.glob(rest))
+    except (ValueError, NotImplementedError):  # "target", "": no pattern of files
+        return {}
+    return {
+        prefix + str(path.relative_to(base)): path
+        for path in paths
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def unmatched(patterns: list[str], cwd: Path, target: Path) -> list[str]:
+    """0.143.0: the ``--artifact`` patterns that name no file."""
+    return [item for item in patterns if not _matching(item, cwd, target)]
+
+
+def unmatched_message(patterns: list[str]) -> str:
+    """0.143.0: said once, naming the patterns; never a failure."""
+    shown = [f"'{item[:200]}'" for item in patterns[:20]]
+    if len(patterns) > len(shown):
+        shown.append(f"{len(patterns) - len(shown)} more")
+    return (
+        f"--artifact matched no file: {', '.join(shown)} (a pattern counts from "
+        "the command's directory; target/... is cargo's target directory)"
+    )
+
+
 def collect(
     patterns: list[str], cwd: Path, target: Path, out: Path, limit: int
 ) -> tuple[list[str], list[dict[str, Any]]]:
@@ -3290,15 +3475,7 @@ def collect(
     because it did not fit in ``limit`` bytes with those before it."""
     found: dict[str, Path] = {}
     for pattern in patterns:
-        if pattern.startswith("/") or ".." in Path(pattern).parts:
-            continue
-        if pattern == "target" or pattern.startswith("target/"):
-            base, rest, prefix = target, pattern[len("target/") :], "target/"
-        else:
-            base, rest, prefix = cwd, pattern, ""
-        for path in sorted(base.glob(rest)):
-            if path.is_file() and not path.is_symlink():
-                found[prefix + str(path.relative_to(base))] = path
+        found.update(_matching(pattern, cwd, target))
     if not found:
         return [], []
     out.mkdir(parents=True, exist_ok=True)
@@ -3588,6 +3765,9 @@ def main(
     began = clock()
     timeline = Timeline()
     timeline.phase("upload")
+    # 0.143.0: what the machine did to the run; the container is the run's own.
+    memory = measure.MemoryWatch(whole=True, cgroup=CGROUP).start()
+    load = {"start": measure.host_load()}
     durations: dict[str, float] = {}
     result: dict[str, Any] = {
         "schema": SCHEMA,
@@ -3689,6 +3869,7 @@ def main(
         timeline.phase("lineage")
         limit = int(spec.get("cache_max_bytes") or 1 << 62)
         share = float(spec.get("cache_free_share") or 0)
+        base = str(spec["lineage_key"])
         if toolchain != "none":
             spec = {**spec, "lineage_key": f"{spec['lineage_key']}-{toolchain}"}
         near = sources[0] if sources else None
@@ -3699,6 +3880,7 @@ def main(
             free_share=share,
             # 0.131.0: never this run's own lineage for the disk's sake.
             spare=preferred(cache, spec, near),
+            run=spec.get("run"),
         )
         if share > 0:
             # 0.90.0: the run's budget, fixed for the run: the smaller of the
@@ -3724,6 +3906,7 @@ def main(
         set_aside: dict[str, Any] | None = None
         while True:
             lineage = take_lineage(cache, spec, clock, near)
+            cold = cold_cause(cache, lineage, spec, base)  # 0.143.0
             # 0.38.1: the lineage's cap is the budget less what the rest of the
             # cache held (other lineages, toolchains, cargo's home, mirrors).
             taken = _read_meta(lineage.path)
@@ -3789,6 +3972,7 @@ def main(
                     {"warm_wait_seconds": lineage.waited} if lineage.waited >= 1 else {}
                 ),
                 **({"seed": seeded} if seeded else {}),
+                **({"cold": cold} if cold else {}),
                 **({"admission": admission.report} if admission.report else {}),
                 "evicted": budget["evicted"],
                 "used_bytes": budget["used_bytes"],
@@ -4046,7 +4230,7 @@ def main(
 
         def make_room(lineage_bytes: int) -> int:
             """Evict free lineages; the run's new cap."""
-            report = evict(cache, limit, min_free_ratio=min_free)
+            report = evict(cache, limit, min_free_ratio=min_free, run=spec.get("run"))
             room.update(report, lineage_bytes=lineage_bytes)
             if report["evicted"]:
                 emit(
@@ -4361,6 +4545,10 @@ def main(
             result.update(state="failed", reason="dev-command-failed")
         passed = result["state"] == "passed"
         timeline.phase("artifacts")
+        missed = unmatched(list(spec.get("artifacts") or ()), cwd, target)
+        if missed:  # 0.143.0: said, not a failure
+            emit(f"[piceli-dev] {unmatched_message(missed)}")
+            result["artifacts_unmatched"] = missed
         max_bytes = int(spec.get("artifact_max_bytes") or ARTIFACT_MAX_BYTES)
         result["artifacts"], left_out = collect(
             list(spec.get("artifacts") or ()), cwd, target, work / "out", max_bytes
@@ -4410,10 +4598,18 @@ def main(
                     lineage.give_back()
                 elif watch is not None and watch.stopped:
                     held = dropped = lineage.drop()
+                    note_gone(
+                        cache, f"{lineage.path.parent.name}/{lineage.path.name}",
+                        "over-cap", spec.get("run"), built,
+                    )  # fmt: skip
                 elif result["cache"].get("damaged"):
                     # 0.69.0: still damaged after its cold retry (or no time
                     # for one): removed, the next run starts a new lineage.
                     dropped = lineage.drop()
+                    note_gone(
+                        cache, f"{lineage.path.parent.name}/{lineage.path.name}",
+                        "damaged", spec.get("run"), built,
+                    )  # fmt: skip
                     emit(
                         "[piceli-dev] the lineage is still damaged; it is "
                         "removed and the next run starts a new one"
@@ -4443,7 +4639,7 @@ def main(
             # 0.38.1: trim at the end of every run too, so the cache never
             # sits over its budget until the next run starts.
             try:
-                trim = evict(cache, limit, min_free_ratio=min_free)
+                trim = evict(cache, limit, min_free_ratio=min_free, run=spec.get("run"))
             except OSError:
                 trim = None
             if trim is not None:
@@ -4486,6 +4682,10 @@ def main(
             if ended_by["name"] == "SIGKILL" and memory_kills() > kills:
                 # 0.138.0: the kernel counted it, so it was its memory limit.
                 result.update(out_of_memory(memory_limit(), build_jobs))
+    measured = memory.stop()
+    if measured:
+        result["memory"] = measured
+    result["host_load"] = {**load, "end": measure.host_load()}
     durations["total"] = round(clock() - began, 3)
     result["timeline"] = timeline.close()
     emit(RESULT_MARKER + json.dumps(result, sort_keys=True))

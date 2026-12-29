@@ -631,5 +631,8 @@ def _run(
     body["timeline"] = phases + [
         item for item in result.get("timeline") or () if item.get("phase") != "upload"
     ]
+    ahead = getattr(port, "queued", {}).get(run_id)
+    if ahead:  # 0.143.0: a docker or native host's queue, as this client saw it
+        body["queue"] = ahead
     body.setdefault("log_tail", [])
     return body
