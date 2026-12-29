@@ -26,12 +26,15 @@ jobs:
           commit: ${{ github.event.workflow_run.head_sha }}
           name: coverage-html
           path: coverage-html
+          # A push to main whose tests ran in its pull request has no report.
+          if_no_artifact_found: ignore
 
       # Smokeshow refuses a site over 50 MiB, and the full report is larger.
       # Keep the index, assets and status.json, then the file pages of the
       # least covered files first, up to 45 MB; the full report stays the
       # coverage-html artifact of the CI run.
       - name: Fit the coverage site within smokeshow's size limit
+        if: hashFiles('coverage-html/status.json') != ''
         shell: python3 {0}
         run: |
           import json
@@ -65,7 +68,8 @@ jobs:
               f"(least covered first), {dropped} left out"
           )
 
-      - run: smokeshow upload coverage-html/
+      - if: hashFiles('coverage-html/status.json') != ''
+        run: smokeshow upload coverage-html/
         env:
           SMOKESHOW_GITHUB_STATUS_DESCRIPTION: Coverage {coverage-percentage}
           SMOKESHOW_GITHUB_COVERAGE_THRESHOLD: 80 # increase to 100
