@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.150
+## What's new in 0.151
 
-- **A build that hangs tells you.** An image build that says nothing for 20 minutes raises an alarm with its last line, and
+- **Reserve a machine, and it stays quiet.** Holding your cluster's build machine now also holds the image builds that the
+  cluster would start on it; they wait and say until when
+  ([how](https://docs.pynenc.org/projects/piceli/en/stable/dev_builds.html)).
+- **A build that hangs tells you.** (0.150) An image build that says nothing for 20 minutes raises an alarm with its last line, and
   restarting a build host's service no longer leaves a build behind
   ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
 - **Did waiting for another build help?** (0.149) When a build step waits for a run that makes the same output, its trace now shows

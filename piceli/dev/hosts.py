@@ -223,6 +223,11 @@ def live_hold(
     }
 
 
+def hold_end(hold: Mapping[str, Any]) -> float:
+    """0.151.0: when a live hold ends (seconds since the epoch)."""
+    return _epoch(hold.get("until")) or 0.0
+
+
 def hold_text(hold: Mapping[str, Any]) -> str:
     """0.103.0: ``held by <who> until <t>: <reason>``."""
     return f"held by {hold.get('by')} until {hold.get('until')}: {hold.get('reason')}"
@@ -584,6 +589,11 @@ class ClusterQueue(HostQueue):
 
     def waiting(self) -> list[Entry]:
         return []
+
+    def builds(self) -> list[str]:
+        """0.151.0: the image build Jobs of the GitOps controller."""
+        listed = getattr(self.port, "image_builds", None)
+        return list(listed()) if callable(listed) else []
 
     def hold(self) -> dict[str, Any] | None:
         return live_hold(self.port.hold())

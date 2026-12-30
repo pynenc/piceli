@@ -1065,6 +1065,8 @@ class HostBuilds:
         urls: Mapping[str, str] | None = None,
         nodes: Mapping[str, str] | None = None,
         cluster_blocked: Callable[[], str | None] = lambda: None,
+        cluster_held: Callable[[], tuple[str, float] | None] = lambda: None,
+        hold_ended: Callable[[], float] = lambda: 0.0,
         owner: Callable[[], str | None] = lambda: None,
         hosts: Sequence[str] = (),
         rank: Callable[[str], int] = lambda env: 0,
@@ -1080,6 +1082,10 @@ class HostBuilds:
         #: 0.22.0: why the in-cluster builder may not take the fallback (its
         #: node is quarantined), or ``None``.
         self.cluster_blocked = cluster_blocked
+        #: 0.151.0: the hold of the cluster's builder node (its text, its end)
+        #: and when the last one ended.
+        self.cluster_held = cluster_held
+        self.hold_ended = hold_ended
         self.urls = dict(urls or {})
         self.nodes = dict(nodes or {})
         self.inner = inner
@@ -1346,6 +1352,17 @@ class HostBuilds:
         return None
 
     def _fallback_time(self, entry: Mapping[str, Any]) -> float:
+        """When the in-cluster fallback may take ``entry``. 0.151.0: after a
+        hold of the builder node, the hosts held with it may claim first, for
+        :data:`HANDOVER_SECONDS`."""
+        at, ended = self._fallback_unheld(entry), self.hold_ended()
+        if ended <= float(entry.get("requested_epoch") or 0) or (
+            self._eligible(entry) == []
+        ):
+            return at
+        return max(at, ended + HANDOVER_SECONDS)
+
+    def _fallback_unheld(self, entry: Mapping[str, Any]) -> float:
         """When the in-cluster fallback may take ``entry``: ``host_wait``
         after the request; after a hand-over (0.29.0) at once when no other
         host may take it, else within :data:`HANDOVER_SECONDS`.
@@ -1440,6 +1457,9 @@ class HostBuilds:
         claimed = live_claim(entry, self.clock())
         if claimed is not None:
             return f"claimed by {claimed.get('host')} since {claimed.get('at')}"
+        on_hold = self.cluster_held()
+        if on_hold is not None:  # 0.151.0: nothing new starts on that machine
+            return on_hold[0]
         preferred = self._preferred_hold(entry)
         if preferred is not None:
             return (
@@ -1466,6 +1486,9 @@ class HostBuilds:
         if self._no_fallback(entry, method) is None:
             return self._fallback_time(entry)
         if live_claim(entry, self.clock()) is None:
+            on_hold = self.cluster_held()
+            if on_hold is not None:
+                return on_hold[1]  # 0.151.0: looked at again when the hold ends
             preferred = self._preferred_hold(entry)
             if preferred is not None:
                 return preferred[1]  # 0.42.0: looked at again when it expires
@@ -1550,6 +1573,8 @@ class HostBuilds:
                         f"and restarts on {coming.get('to')} (since "
                         f"{coming.get('since')})"
                     )
+        elif claimed is None and self.cluster_held() is not None:
+            text += f"; the in-cluster fallback waits: {why}"  # 0.151.0
         elif why.startswith("offered first"):
             text += f"; {why}"
         elif claimed is None or not why.startswith("claimed by"):

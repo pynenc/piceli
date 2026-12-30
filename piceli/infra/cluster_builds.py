@@ -53,6 +53,9 @@ class ClusterBuilds:
         :class:`~piceli.infra.builders.JobBuilder`); one without
         ``builds_async`` builds while the step waits, as before.
     :param owner: The environment whose step asks (its key).
+    :param held: 0.151.0: the hold of the builder node (``piceli dev hold``):
+        its text and when it ends. No Job starts meanwhile; one that runs
+        goes on.
     """
 
     def __init__(
@@ -63,12 +66,14 @@ class ClusterBuilds:
         platforms: Sequence[str],
         clock: Callable[[], float],
         owner: Callable[[], str | None] = lambda: None,
+        held: Callable[[], tuple[str, float] | None] = lambda: None,
     ) -> None:
         self.inner = inner
         self.state = state
         self.platforms = tuple(platforms)
         self.clock = clock
         self.owner = owner
+        self.held = held
 
     def __getattr__(self, name: str) -> Any:
         if name == "inner":
@@ -146,13 +151,26 @@ class ClusterBuilds:
         stop(self.inner, record)
         return str(record.get("job"))
 
+    def _wait_for_hold(self, names: Sequence[str]) -> None:
+        """0.151.0. :raises BuildPending: the builder node is held."""
+        found = self.held()
+        if found is not None:
+            raise BuildPending(
+                f"waiting to build {', '.join(names)} in the cluster: {found[0]}",
+                retry_at=found[1],
+            )
+
     def build_spec(self, request: Any, checkout: Any) -> Any:
         if not request.images or not self.asynchronous:
+            if request.images:
+                self._wait_for_hold(sorted(request.images))
             return self.inner.build_spec(request, checkout)
         return self._run("spec", request, sorted(request.images))
 
     def build(self, items: Sequence[Any], checkout: Any) -> Any:
         if not items or not self.asynchronous:
+            if items:
+                self._wait_for_hold(sorted(i.component for i in items))
             return self.inner.build(items, checkout)
         return self._run("components", items, sorted(i.component for i in items))
 
@@ -165,6 +183,7 @@ class ClusterBuilds:
         owner = self.owner()
         record = jobs.get(found)
         if record is None:
+            self._wait_for_hold(names)
             record = dict(self.inner.start(kind, work))
             record.update(
                 id=found,

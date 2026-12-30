@@ -1149,6 +1149,7 @@ class CompositionController:
         #: 0.28.0: when the step's record began waiting for a build host.
         self._waited_since: str | None = None
         self._poll_started = 0.0
+        self._hold_unread = False
         self._history_digest: str | None = None
         self._runs: Any = None
         self._candidates_live: Any = None  # 0.83.0: piceli.gitops.candidates
@@ -3125,6 +3126,7 @@ class CompositionController:
             platforms=self.config.platforms,
             clock=self.clock,
             owner=lambda: self._step_env,
+            held=self._builder_hold,
         )
         if "hosts" not in order:
             if blocked is not None:
@@ -3151,6 +3153,12 @@ class CompositionController:
             if getattr(controller, "delivery", "registry") == "nodes"
             else None,
             cluster_blocked=self._cluster_quarantine,
+            cluster_held=self._builder_hold,
+            hold_ended=lambda: (
+                float(self.state.get("builder_hold_ended") or 0)
+                if self._held_node() is not None
+                else 0.0
+            ),
             owner=lambda: self._step_env,
             rank=self._build_rank,
             # 0.27.1: who the build is offered to (the waiting status says).
@@ -3211,6 +3219,70 @@ class CompositionController:
             f"build health: {kind} {name}: {signal.get('kind')}"
             + (f"; QUARANTINED: {found['reason']}" if found else "")
         )
+
+    def _held_node(self) -> str | None:
+        """0.151.0: the node that ``piceli dev hold`` holds through the cluster
+        (``DevBuilds.node``), when build Jobs may run on it; ``None``: the
+        composition declares none, or the Jobs run on other nodes."""
+        from piceli.infra.cluster import BUILDER_LABEL, node_labels
+
+        cluster = getattr(self._composition, "cluster", None)
+        node = getattr(getattr(cluster, "dev", None), "node", None)
+        if not node:
+            return None
+        pinned = dict(self.config.builder_selector or {}).get("kubernetes.io/hostname")
+        if pinned:
+            return str(node) if pinned == node else None
+        builders = {
+            item.name
+            for item in getattr(cluster, "nodes", None) or ()
+            if BUILDER_LABEL in node_labels(item)
+        }
+        return str(node) if not builders or node in builders else None
+
+    def _read_builder_hold(self, now: float) -> None:
+        """0.151.0, once per poll: the hold of the builder node
+        (``piceli-dev-hold``), kept in the state with the time the last one
+        ended. One that cannot be read now lasts until its own end."""
+        from piceli.dev.hosts import hold_text, live_hold
+
+        read = getattr(self.channel, "read_hold", None)
+        if not callable(read):
+            return
+        before = self.state.get("builder_hold")
+        try:
+            found = live_hold(read(), now)
+            self._hold_unread = False
+        except Exception as error:  # a read never stops the poll
+            found = live_hold(before, now)
+            if not self._hold_unread:
+                self._hold_unread = True
+                self.log(f"the hold of the builder node is not readable: {error}")
+        if found == before:
+            return
+        if found is not None:
+            self.state["builder_hold"] = found
+            if self._held_node() is not None:
+                self.log(
+                    f"the builder node is {hold_text(found)}; no image build Job "
+                    "starts there"
+                )
+        else:
+            del self.state["builder_hold"]
+            self.state["builder_hold_ended"] = now
+            if self._held_node() is not None:
+                self.log("the builder node is no longer held")
+
+    def _builder_hold(self) -> tuple[str, float] | None:
+        """0.151.0: the builder node's live hold as a sentence and its end;
+        ``None``: not held, or build Jobs do not run on the held node."""
+        from piceli.dev.hosts import hold_end, hold_text, live_hold
+
+        found = live_hold(self.state.get("builder_hold"), self.clock())
+        node = self._held_node() if found is not None else None
+        if found is None or node is None:
+            return None
+        return f"builder node {node} is {hold_text(found)}", hold_end(found)
 
     def _cluster_quarantine(self) -> str | None:
         """Why the cluster's builder node makes no images now, or ``None``."""
@@ -5297,6 +5369,7 @@ class CompositionController:
         if self._composition is None:  # nothing to deploy before the first import
             self._alarms()
             return self._publish()
+        self._read_builder_hold(now)
         self._preview_poll()
         self._requests()
         self._completing()  # 0.114.0: early applies whose build goes on
@@ -6062,6 +6135,12 @@ class CompositionController:
                 **(
                     {"build_hosts": seen_hosts}
                     if (seen_hosts := _build_hosts(self.state))
+                    else {}
+                ),
+                # Added in 0.151.0: the builder node's hold, while it lasts.
+                **(
+                    {"builder_hold": dict(self.state["builder_hold"])}
+                    if self._builder_hold() is not None
                     else {}
                 ),
                 # Added in 0.29.0: the build hosts the composition declares
