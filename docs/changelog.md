@@ -4,6 +4,16 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.151.1
+
+- **Fixed: an image build and a release of the same source, started together on one build host, could fail** with
+  `Unable to create ... index.lock`. Two `piceli builder serve` services used one checkout per source. Worse, one could
+  have switched the commit while the other still had to read it. Now each job has a checkout of its own until it ends:
+  releases use `checkouts/release/`, and a second job of the same kind takes `checkouts/2/`. Fetches into the shared
+  mirror take turns.
+- A lock file that Git left behind, for example when a service was killed, no longer fails every later build. A busy one
+  is waited for, and one older than a minute is removed.
+
 ## Version 0.151.0
 
 - **Holding the cluster's builder node also holds the image builds in the cluster.** `piceli dev hold` stopped

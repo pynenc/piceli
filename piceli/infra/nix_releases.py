@@ -1913,15 +1913,17 @@ def tag_commit(
     mirror (:func:`piceli.infra.builder_serve.export_source`'s) with its own
     Git access; ``None`` when the source has no such tag."""
     from piceli.infra.builder_serve import _slug, fetch_env, fetch_urls
+    from piceli.infra.checkouts import mirror_turn
 
     mirror = mirrors / f"{_slug(url)}.git"
     ref = f"refs/tags/{tag}"
     for source in fetch_urls(url):
-        run(
-            ["git", "--git-dir", str(mirror), "fetch", "--quiet", source,
-             f"+{ref}:{ref}"],
-            check=False, capture_output=True, timeout=600, env=fetch_env(),
-        )  # fmt: skip
+        with mirror_turn(mirror):  # 0.151.1
+            run(
+                ["git", "--git-dir", str(mirror), "fetch", "--quiet", source,
+                 f"+{ref}:{ref}"],
+                check=False, capture_output=True, timeout=600, env=fetch_env(),
+            )  # fmt: skip
         found = run(
             ["git", "--git-dir", str(mirror), "rev-parse", "--verify", "-q",
              f"{ref}^{{commit}}"],

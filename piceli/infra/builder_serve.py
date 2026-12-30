@@ -156,6 +156,7 @@ from piceli import cli_contract
 from piceli.artifacts.host_execution import MOVE_SYMBOLS_ENV
 from piceli.artifacts.step_records import STEP_LINES_ENV, StepLines
 from piceli.infra import builds
+from piceli.infra.checkouts import mirror_turn, own_checkout, settle_git
 
 #: The container engine's named volume of the build cache (cargo targets,
 #: blobs, stage), per build host.
@@ -459,8 +460,22 @@ def export_source(
     aside when it cannot be) and checked out once more; the repair then
     also carries ``"check": "readable"``.
 
+    0.151.1: one job at a time writes the mirror; the others wait.
+
     :raises BuildFailed: the commit cannot be fetched or checked out.
     """
+    with mirror_turn(mirrors / f"{_slug(url)}.git"):
+        return _export_source(url, commit, into, mirrors, run)
+
+
+def _export_source(
+    url: str,
+    commit: str,
+    into: Path,
+    mirrors: Path,
+    run: Callable[..., subprocess.CompletedProcess[bytes]],
+) -> dict[str, str] | None:
+    """:func:`export_source` in this job's turn on the mirror."""
     mirror = mirrors / f"{_slug(url)}.git"
     _drop_broken(into)
     unreadable: str | None = None
@@ -665,9 +680,10 @@ def export_verified(
     mirror = mirrors / f"{_slug(url)}.git"
     first = problem
     for clear in ((into,), (into, mirror)):
-        for path in clear:
-            shutil.rmtree(path, ignore_errors=True)
-        _export(url, commit, into, mirror, run)
+        with mirror_turn(mirror):  # 0.151.1
+            for path in clear:
+                shutil.rmtree(path, ignore_errors=True)
+            _export(url, commit, into, mirror, run)
         problem = checkout_problem(into, commit, name)
         if problem is None:
             break
@@ -744,6 +760,7 @@ def _export(
         shutil.rmtree(into, ignore_errors=True)
         into.mkdir(parents=True)
         git("init", "--quiet")
+    settle_git(into)  # 0.151.1: a lock file that is only busy is waited for
     git("remote", "remove", "origin")
     git("remote", "add", "origin", url)
     # Files whose recorded times went stale (make_readable below changes their
@@ -1953,9 +1970,12 @@ class BuilderServe:
 
     def release(self, entry: Mapping[str, Any]) -> str:
         """Fetch, check the tag, build and publish a NixRelease (0.25.0);
-        answer ``nix-published`` or ``build-failed`` with the output's tail."""
-        import contextlib
+        answer ``nix-published`` or ``build-failed`` with the output's tail.
+        0.151.1: the checkout is this release's own until it ends."""
+        with contextlib.ExitStack() as taken:
+            return self._release(entry, taken)
 
+    def _release(self, entry: Mapping[str, Any], taken: contextlib.ExitStack) -> str:
         from piceli.gitops.state import nix_published_request
         from piceli.infra import nix_releases
 
@@ -1990,7 +2010,11 @@ class BuilderServe:
             url = str((entry.get("urls") or {}).get(source) or "")
             if not url or commit != plan["commit"]:
                 raise BuildFailed("the publish names no source at the plan's commit")
-            checkout = self.root / "checkouts" / f"{source}-{_slug(url)}"
+            checkout = taken.enter_context(
+                own_checkout(
+                    self.root / "checkouts", f"{source}-{_slug(url)}", "release"
+                )
+            )
             with stage("fetch"):
                 repaired = export_source(
                     url, commit, checkout, self.root / "git", self.git
@@ -2204,7 +2228,9 @@ class BuilderServe:
 
         self.say(f"builder: candidate step {entry.get('label') or build} ({build})")
         self._progress = self._reporter(build, tail)
-        with self._progress.alive():  # the claim stays live through the command
+        # The claim stays live through the command; 0.151.1: the checkout is
+        # this step's own until it ends.
+        with self._progress.alive(), contextlib.ExitStack() as taken:
             try:
                 why = self._undeclared_step(entry)
                 if why is not None:
@@ -2212,7 +2238,9 @@ class BuilderServe:
                 own = self.candidate_steps[str(entry["step"])]
                 source, head = next(iter(sorted((entry.get("commits") or {}).items())))
                 url = own.url or str((entry.get("urls") or {}).get(source) or "")
-                checkout = self.root / "checkouts" / f"step-{source}-{_slug(url)}"
+                checkout = taken.enter_context(
+                    own_checkout(self.root / "checkouts", f"step-{source}-{_slug(url)}")
+                )
                 self._stage("fetch")
                 export_source(url, head, checkout, self.root / "git", self.git)
                 secrets = load_secrets(own.step.secrets)
@@ -2469,7 +2497,11 @@ class BuilderServe:
         from piceli.tempfiles import temporary_directory
 
         urls = dict(entry.get("urls") or {})
-        with temporary_directory("builder") as scratch:
+        # 0.151.1: the checkouts are this build's own until it ends.
+        with (
+            temporary_directory("builder") as scratch,
+            contextlib.ExitStack() as taken,
+        ):
             out = Path(scratch) / "out"
             out.mkdir(parents=True)
             os.chmod(out, 0o777)  # the image's user writes here
@@ -2482,7 +2514,9 @@ class BuilderServe:
                         f"no URL for source {name}", early=True, source=name
                     )
                 self.say(f"builder: source {name} at {commit[:12]}")
-                checkout = self.root / "checkouts" / f"{name}-{_slug(url)}"
+                checkout = taken.enter_context(
+                    own_checkout(self.root / "checkouts", f"{name}-{_slug(url)}")
+                )
                 try:
                     repaired, problem = export_verified(
                         url, commit, checkout, self.root / "git", name, self.git
