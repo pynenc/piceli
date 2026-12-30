@@ -524,6 +524,7 @@ class HostExecution:
                 for key, value in environment.items()
                 if before.get(key) != value
             )
+            self._output_folder(output_dir)
             cwd = self.stage.joinpath(*PurePosixPath(self.spec.workdir).parts)
             self._rust_paths(cwd, environment, self.target)
             if self.plan.shared_commands:
@@ -556,6 +557,23 @@ class HostExecution:
         if self.plan.symbols is not None:
             outputs["symbols"] = self._symbols(output_dir, self.plan.symbols)
         return outputs
+
+    def _output_folder(self, output_dir: Path) -> None:
+        """0.150.0: after the wait for the build's turn, before its first
+        command: the output folder can be written. A mounted one may have been
+        deleted meanwhile, and tools whose ``HOME`` is in it then loop."""
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            probe = output_dir / f".piceli-{os.urandom(6).hex()}"
+            probe.touch()
+            probe.unlink()
+        except OSError as error:
+            raise BuildSpecError(
+                "build-output-gone",
+                f"the output folder {output_dir} cannot be written "
+                f"({error.strerror}); no command ran",
+                steps=tuple(self.steps),
+            ) from None
 
     def _note_cold(self) -> None:
         """0.143.0: before anything makes them: the targets that start empty."""

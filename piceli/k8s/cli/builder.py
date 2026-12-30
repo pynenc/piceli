@@ -190,6 +190,7 @@ def serve(
         VersionMismatch,
         clean_stale_scratch,
         docker_container,
+        end_leftovers,
         ensure_image,
         node_importer,
         prepare_cache,
@@ -292,8 +293,12 @@ def serve(
         try:
             if images and cli is not None:
                 ensure_image(cli, str(builder_image), say)
+                # 0.150.0: before the scratch folders, which they may use;
+                # --check changes nothing that runs.
+                left = [] if check else end_leftovers(cli, chosen.name, say)
                 prepare_cache(cli, str(builder_image))
-                clean_stale_scratch(cli, str(builder_image), say)
+                if not left:
+                    clean_stale_scratch(cli, str(builder_image), say)
         except DevError as error:
             reject(error.code, str(error))
         except BuildFailed as error:

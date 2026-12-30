@@ -210,6 +210,8 @@ DYNAMIC |= {
     "build-host-engine-failed",
     "build-host-source-failed",
     "build-host-fallback-only",
+    # gitops/alarms.py: the reason of the build-quiet alarm (0.150.0)
+    "build-quiet",
     # gitops/candidate_releases.py and candidate_steps.py: reasons a
     # candidate's release, rehearsal or step records (0.99.0), kept as
     # module constants

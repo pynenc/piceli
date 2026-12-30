@@ -978,10 +978,16 @@ def build_cancel_request(
 
 
 def build_progress_request(
-    build: str, host: str, stage: str, log_tail: str, at: str
+    build: str,
+    host: str,
+    stage: str,
+    log_tail: str,
+    at: str,
+    output_at: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """A build host's stage and log tail while it builds (0.26.0), and
-    (0.28.0) its Piceli version."""
+    """A build host's stage and log tail while it builds (0.26.0),
+    (0.28.0) its Piceli version and (0.150.0) when the build last said
+    something: a report without a new line only says that the host lives."""
     import re
 
     if not re.fullmatch(r"[a-z]{1,16}", stage):
@@ -994,6 +1000,7 @@ def build_progress_request(
         log_tail=str(log_tail)[-4000:],
         at=str(at)[:40],
         version=_piceli_version(),
+        **({"output_at": str(output_at)[:40]} if output_at else {}),
     )
 
 

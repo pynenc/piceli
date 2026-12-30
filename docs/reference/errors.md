@@ -86,7 +86,9 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 | [`build-host-fallback-only`](#error-build-host-fallback-only) | composition | yes |
 | [`build-host-quarantined`](#error-build-host-quarantined) | composition | yes |
 | [`build-host-source-failed`](#error-build-host-source-failed) | composition | yes |
+| [`build-output-gone`](#error-build-output-gone) | build-spec | yes |
 | [`build-platforms-invalid`](#error-build-platforms-invalid) | host-build | no |
+| [`build-quiet`](#error-build-quiet) | composition | yes |
 | [`build-timed-out`](#error-build-timed-out) | build-spec | yes |
 | [`builder-cache-busy`](#error-builder-cache-busy) | dev | yes |
 | [`builder-cache-clear-failed`](#error-builder-cache-clear-failed) | dev | yes |
@@ -1615,6 +1617,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 - **Fix:** Re-run with `--log FILE` and read the step output there.
 - **Retry-safe:** no
 
+(error-build-output-gone)=
+### `build-output-gone`
+
+**Build output folder gone.** The folder a build writes its images to cannot be written right before its first command (0.150.0): on a build host it was deleted while the build waited for its turn. No command ran.
+
+- **Fix:** On a build host: restart `piceli builder serve`, which ends build containers that nobody reads any more, then `piceli gitops sync ENV`. Elsewhere: check the output folder's permissions and disk.
+- **Retry-safe:** yes
+
 (error-build-timed-out)=
 ### `build-timed-out`
 
@@ -1658,7 +1668,7 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 (error-context-missing)=
 ### `context-missing`
 
-**Build context missing.** A build context root is not a readable real directory.
+**Build context missing.** A build context root is not a readable real directory, or (0.150.0) it was removed while the build ran.
 
 - **Fix:** Fix the context path in the spec.
 - **Retry-safe:** no
@@ -7202,6 +7212,14 @@ Codes never contain paths, secret values or server messages. See {doc}`../agents
 **Build host could not fetch a source.** A build host could not fetch a source of a build before its first command (0.29.0): it hands the build over and claims no build that needs that source. 0.75.0: the block ends after 24 hours, when the host tries the source again; `piceli gitops hosts` shows it, and `piceli gitops alarms` raises `build-host-blocked`. 0.115.0: the first block lasts 10 minutes, each next failure in a row twice as long (at most 24 hours); a build the host delivers clears the count.
 
 - **Fix:** Check that the host reaches the source's repository (its URL, its credentials, its local mirror), then `piceli gitops release-host HOST`.
+- **Retry-safe:** yes
+
+(error-build-quiet)=
+### `build-quiet`
+
+**Image build says nothing.** An image build that a build host claimed has printed no line and started or ended no step for `Alarms(quiet_after=)` (20 minutes by default, 0.150.0), while its host still reports. A command may hang, or wait for a lock or another run that never ends. It is not stopped: a long link can be silent too.
+
+- **Fix:** Look at the build's container on the host (`docker ps`, `docker top`). `piceli gitops cancel ENV` stops it, `piceli gitops sync ENV` offers it again. Raise `Alarms(quiet_after=)` when a step of yours is silent for longer.
 - **Retry-safe:** yes
 
 (error-component-build-failed)=

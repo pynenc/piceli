@@ -4,6 +4,20 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.150.0
+
+- **Fixed: restarting `piceli builder serve` left its build container running** without an output folder. It kept the
+  build cache's locks, could loop for hours, and deleted the sources of the next build when it ended. Now a service that
+  stops ends its container first. One that starts ends the containers of a service that is gone, and leaves those of a
+  service that runs. A container removes only its own copy of the sources.
+- **Fixed: a build that failed and was offered again was sometimes never claimed**, without a word: when the host was
+  held (`piceli dev hold`) or built something else meanwhile. Each offer is told apart now, and a host says so when it
+  passes over a build that it answered.
+- **A build that says nothing is an alarm.** `build-quiet`: an image build on a build host printed no line and started
+  or ended no step for `Alarms(quiet_after=)` (20 minutes). `piceli gitops status` says it too. The build is not stopped.
+- An output folder that is gone when the build's turn comes is the error `build-output-gone`, before the first command.
+  A source folder that is gone is `context-missing` with its path, not a Python error.
+
 ## Version 0.149.0
 
 - **The trace of an image build shows when a step waited for a development run.** A step can wait for a run that is

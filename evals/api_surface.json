@@ -198,6 +198,8 @@
     "fallback_for",
     "filtered",
     "from_dict",
+    "quiet_after",
+    "quiet_seconds",
     "secret",
     "sent",
     "targets",
@@ -209,6 +211,7 @@
    "init": [
     "fallback_after",
     "fallback_for",
+    "quiet_after",
     "secret",
     "targets",
     "waiting_after"
@@ -16051,7 +16054,9 @@
    "build-host-fallback-only",
    "build-host-quarantined",
    "build-host-source-failed",
+   "build-output-gone",
    "build-platforms-invalid",
+   "build-quiet",
    "build-timed-out",
    "builder-cache-busy",
    "builder-cache-clear-failed",
@@ -19338,5 +19343,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.149.0"
+ "version": "0.150.0"
 }
