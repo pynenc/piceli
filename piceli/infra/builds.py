@@ -208,15 +208,17 @@ def branch_contains(
     ancestor), fetched into the build host's mirror with its own Git access:
     a build host publishes a branch's pointer only for a commit of it."""
     from piceli.infra.builder_serve import _slug, fetch_env, fetch_urls
+    from piceli.infra.checkouts import mirror_turn
 
     mirror = mirrors / f"{_slug(url)}.git"
     ref = f"refs/heads/{branch}"
     for source in fetch_urls(url):
-        run(
-            ["git", "--git-dir", str(mirror), "fetch", "--quiet", source,
-             f"+{ref}:{ref}"],
-            check=False, capture_output=True, timeout=600, env=fetch_env(),
-        )  # fmt: skip
+        with mirror_turn(mirror):  # 0.151.1
+            run(
+                ["git", "--git-dir", str(mirror), "fetch", "--quiet", source,
+                 f"+{ref}:{ref}"],
+                check=False, capture_output=True, timeout=600, env=fetch_env(),
+            )  # fmt: skip
         found = run(
             ["git", "--git-dir", str(mirror), "merge-base", "--is-ancestor",
              commit, ref],

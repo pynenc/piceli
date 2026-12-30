@@ -162,7 +162,7 @@ def test_a_corrupt_mirror_is_cloned_again_once_and_the_repair_returned(
     url, mirrors = str(bigger), tmp_path / "git"
     commit = _git(bigger, "rev-parse", "HEAD")
     assert export_source(url, commit, tmp_path / "first", mirrors) is None
-    (mirror,) = mirrors.iterdir()
+    (mirror,) = mirrors.glob("*.git")
     _corrupt_packs(mirror)
 
     into = tmp_path / "second"
@@ -202,7 +202,7 @@ def test_a_network_failure_keeps_the_mirror(repo: Path, tmp_path: Path) -> None:
     mirrors = tmp_path / "git"
     commit = _git(repo, "rev-parse", "HEAD")
     export_source(str(repo), commit, tmp_path / "c", mirrors)
-    (mirror,) = mirrors.iterdir()
+    (mirror,) = mirrors.glob("*.git")
     objects = sorted(p.name for p in (mirror / "objects").rglob("*") if p.is_file())
 
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
@@ -435,7 +435,7 @@ def test_an_unreadable_checkout_is_cloned_again_once(
     _refuse_chmod(monkeypatch, {"kept.rs": errno.EPERM}, times=1)
 
     repaired = export_source(url, commit, into, mirrors, _narrowing(into))
-    (mirror,) = mirrors.iterdir()
+    (mirror,) = mirrors.glob("*.git")
     assert repaired == {
         "mirror": mirror.name,
         "error": f"{into / 'kept.rs'}: {os.strerror(errno.EPERM)}",

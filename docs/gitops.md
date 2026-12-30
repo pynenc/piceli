@@ -1091,6 +1091,13 @@ to its ownership check. Files a commit does not change keep their times in
 the checkout and the copy, so incremental builds (cargo) rebuild only what
 changed.
 
+**One checkout per job** (0.151.1). Several `builder serve` services may share
+one state directory, for example one for images and one with `--publish`. A job
+has its checkout for itself until it ends, so no other job can change its
+commit: images use `checkouts/`, releases `checkouts/release/`, and a second
+job of the same source at the same time takes `checkouts/2/`. They are kept for
+the next build. The mirrors are shared: jobs fetch into one after the other.
+
 (build-host-cargo-home)=
 **Rust downloads** (0.129.0). The crates cargo downloads stay in the cache volume
 (`CARGO_HOME` is `/cache/cargo-home`), as they do in an in-cluster build. Before, every

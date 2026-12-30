@@ -19022,6 +19022,7 @@
   "piceli.infra.builds",
   "piceli.infra.candidate_step_runner",
   "piceli.infra.chart_env",
+  "piceli.infra.checkouts",
   "piceli.infra.cluster",
   "piceli.infra.cluster_builds",
   "piceli.infra.cluster_init",
@@ -19343,5 +19344,5 @@
   "update_forward_refs",
   "validate"
  ],
- "version": "0.151.0"
+ "version": "0.151.1"
 }
