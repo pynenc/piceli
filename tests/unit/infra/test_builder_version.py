@@ -208,11 +208,11 @@ def serve_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setattr(hosts, "ContainerCli", Cli)
     monkeypatch.setattr(builder_serve, "ensure_image", lambda *_a: None)
     monkeypatch.setattr(builder_serve, "prepare_cache", lambda *_a: None)
-    world_ended: list[str] = []
+    ended: list[str] = []
     monkeypatch.setattr(
         builder_serve,
         "end_leftovers",
-        lambda _cli, host, _say: world_ended.append(host),
+        lambda _cli, host, _say: ended.append(host) or [],
     )
     monkeypatch.setattr(health.Health, "of", classmethod(lambda cls, *_a: None))
     monkeypatch.setattr(
@@ -220,7 +220,7 @@ def serve_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
         "resolve",
         lambda _name: SimpleNamespace(kubeconfig=None, context=None),
     )
-    return {"channel": channel, "tmp": tmp_path}
+    return {"channel": channel, "tmp": tmp_path, "ended": ended}
 
 
 def test_builder_serve_exits_75_and_writes_the_version_file(
@@ -247,6 +247,7 @@ def test_builder_serve_exits_75_and_writes_the_version_file(
     assert found["version_file"] == str(version_file)
     assert version_file.read_text() == "99.0.0\n"
     assert [key.split(".")[0] for key in channel.requests()] == ["build-host-version"]
+    assert serve_world["ended"] == ["builder-1"]  # 0.150.0: a gone service's builds
 
 
 def test_builder_serve_check_reports_both_versions(
@@ -277,6 +278,7 @@ def test_builder_serve_check_reports_both_versions(
     result = CliRunner().invoke(app, argv)
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout.strip().splitlines()[-1])["version"]["matches"]
+    assert serve_world["ended"] == []  # 0.150.0: --check ends no container
 
 
 def _image_worker(tmp_path: Path, channel: Any, **extra: Any) -> BuilderServe:
