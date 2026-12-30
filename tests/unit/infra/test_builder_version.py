@@ -208,6 +208,12 @@ def serve_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setattr(hosts, "ContainerCli", Cli)
     monkeypatch.setattr(builder_serve, "ensure_image", lambda *_a: None)
     monkeypatch.setattr(builder_serve, "prepare_cache", lambda *_a: None)
+    world_ended: list[str] = []
+    monkeypatch.setattr(
+        builder_serve,
+        "end_leftovers",
+        lambda _cli, host, _say: world_ended.append(host),
+    )
     monkeypatch.setattr(health.Health, "of", classmethod(lambda cls, *_a: None))
     monkeypatch.setattr(
         profiles,
