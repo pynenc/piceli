@@ -151,6 +151,27 @@ class DevCluster:
         )
         return [i for i in (found or {}).get("items") or () if isinstance(i, dict)]
 
+    def image_builds(self) -> list[str]:
+        """0.151.0: the controller's image build Jobs that run now, by name:
+        a hold waits for them and says when they still run. None when this
+        account may not list them."""
+        from piceli.artifacts.cluster_build import BUILD_LABEL
+        from piceli.infra.cluster_init import NAMESPACE as SYSTEM
+
+        query = f"?labelSelector={quote(f'{BUILD_LABEL}=true')}"
+        try:
+            found = self.api.call(
+                f"/apis/batch/v1/namespaces/{SYSTEM}/jobs{query}", "GET"
+            )
+        except Exception:
+            return []
+        return [
+            str(job["metadata"]["name"])
+            for job in (found or {}).get("items") or ()
+            if (job["metadata"].get("labels") or {}).get(BUILD_LABEL) == "true"
+            and (job.get("status") or {}).get("active")
+        ]
+
     def job(self, run: str) -> dict[str, Any] | None:
         found = self.jobs(f"{RUN_LABEL}={run}")
         return found[0] if found else None

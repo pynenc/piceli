@@ -1329,6 +1329,18 @@ class ConfigMapChannel:
         raw = response[0] if isinstance(response, tuple) else response
         return json.loads(raw.data or b"null")
 
+    def read_hold(self) -> dict[str, Any] | None:
+        """0.151.0: what ``piceli dev hold`` wrote for the cluster's builder
+        node, live or not (``None``: nothing, or nothing readable)."""
+        from piceli.dev.model import HOLD_CONFIG_MAP
+
+        data = (self._read(HOLD_CONFIG_MAP) or {}).get("data") or {}
+        try:
+            value = json.loads(data.get("hold.json") or "null")
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
+
     def _read(self, name: str) -> dict[str, Any] | None:
         value = self._call(self._path(name), "GET")
         return value if isinstance(value, dict) else None

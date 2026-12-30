@@ -755,7 +755,10 @@ that sent no claim or progress report for 10 minutes is taken for dead, so
 the fallback may take the build and another host may claim it. A host
 reports every 2 minutes while it builds, even when the build prints
 nothing for a long time (0.70.0; before, only output lines renewed the
-claim, so a long silent compile let it lapse).
+claim, so a long silent compile let it lapse). While `piceli dev hold` holds
+the cluster's builder node, the fallback waits for the end of the hold
+(0.151.0, *Hold the builder node* in {doc}`dev_builds`); the status has the
+hold as `controller.builder_hold`.
 
 (build-identity)=
 **A build is named by its inputs, not its commit (0.42.0).** A wanted build

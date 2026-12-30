@@ -595,6 +595,19 @@ touched. `machine` is a host name (letters, digits, `.`, `_`, `-`); without
 it nothing changes. A hold of a docker or native host alone holds only that
 host.
 
+**Image builds in the cluster wait for the hold too** (0.151.0). While the
+builder node is held, the GitOps controller starts no image build Job on it:
+not the in-cluster fallback of a build that waits for a build host, and not a
+build of a controller with `builds=("cluster",)`. The environment says
+`the in-cluster fallback waits: builder node builder-1 is held by WHO until
+TIME: REASON`. `dev hold` waits for a build Job that already runs, as for a
+run, and never stops it; one that outlasts the wait is listed as
+`build NAME` (your account must be allowed to list Jobs in `piceli-system`). When the hold ends, the build hosts may claim the build first,
+for one minute; then the fallback takes it. When `Cluster(nodes=)` gives the
+role `builder` to other nodes only, build Jobs do not run on the held node and
+nothing waits. A controller that cannot read the hold goes by the last one it
+read, until its own end.
+
 **Each host keeps its queue history** (0.103.0). When a run takes a slot,
 one record is kept: the run, its requester, priority and profile, when it
 asked for a slot (`queued_at`), when it got one (`started_at`) and the

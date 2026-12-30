@@ -4,6 +4,15 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.151.0
+
+- **Holding the cluster's builder node also holds the image builds in the cluster.** `piceli dev hold` stopped
+  development runs and the build hosts of that machine, but not the in-cluster fallback: a build that waited for a held
+  host started as a Job on the same machine, in the middle of the measurement. Now no image build Job starts there until
+  the hold ends, and the environment says who holds the node, until when and why. After the hold, the build hosts get
+  one minute to claim the build first. A Job that already runs goes on, and `dev hold` waits for it as it waits for runs:
+  {doc}`how <dev_builds>`.
+
 ## Version 0.150.0
 
 - **Fixed: restarting `piceli builder serve` left its build container running** without an output folder. It kept the
