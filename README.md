@@ -63,9 +63,12 @@ objects).
 > experimental); the [roadmap](https://docs.pynenc.org/projects/piceli/en/stable/roadmap.html)
 > lists them all.
 
-## What's new in 0.149
+## What's new in 0.150
 
-- **Did waiting for another build help?** When a build step waits for a run that makes the same output, its trace now shows
+- **A build that hangs tells you.** An image build that says nothing for 20 minutes raises an alarm with its last line, and
+  restarting a build host's service no longer leaves a build behind
+  ([how](https://docs.pynenc.org/projects/piceli/en/latest/gitops.html)).
+- **Did waiting for another build help?** (0.149) When a build step waits for a run that makes the same output, its trace now shows
   the run, the time and whether it got the output
   ([how](https://docs.pynenc.org/projects/piceli/en/stable/opentelemetry.html)).
 - **See every build machine's runs, with no secret on it.** (0.148) A build host can report its runs through your cluster's

@@ -54,7 +54,10 @@ alarms it already sent and sends what is new (:func:`observe`,
   ``build-host-fallback-only``): no build host builds for it. 0.115.0: it
   says the cost (its last build times in the cluster and on a host, when
   both are known) and the cause (each build host blocked for a source or
-  backed off, until when, and the ``release-host`` command).
+  backed off, until when, and the ``release-host`` command);
+- ``build-quiet`` (0.150.0): an image build on a build host has printed
+  nothing and started or ended no step for ``quiet_after``: it may hang, or
+  wait for something that never comes.
 
 Each alarm is sent once: the alarms already sent are kept in the
 controller's state (they survive a restart). When the condition ends, one
@@ -115,6 +118,7 @@ EVENTS: Mapping[str, str] = {
     "cache-over-budget": CONTROLLER,
     "build-host-blocked": CONTROLLER,
     "builds-fallback": ENVIRONMENT,
+    "build-quiet": ENVIRONMENT,
     "release-failed": CONTROLLER,  # 0.133.0: a release run (piceli gitops release)
     "release-waiting": CONTROLLER,
 }
@@ -123,6 +127,8 @@ RUN_EVENTS = frozenset({"release-failed", "release-waiting"})
 #: 0.75.0: the defaults of ``Alarms(fallback_after=, fallback_for=)``.
 FALLBACK_AFTER = 3
 FALLBACK_FOR = "6h"
+#: 0.150.0: the default of ``Alarms(quiet_after=)``.
+QUIET_AFTER = "20m"
 #: The reason code of a failed send.
 FAILED_CODE = "gitops-alarm-failed"
 #: Failed sends the status keeps.
@@ -171,6 +177,9 @@ class Alarms:
     :param fallback_for: How long (``6h``) an environment's image builds may
         all go to the in-cluster fallback (at least two) before it is an
         alarm (0.75.0).
+    :param quiet_after: How long an image build on a build host may print
+        nothing and start or end no step before it is an alarm
+        (``build-quiet``, 0.150.0). Longer than your longest silent step.
     """
 
     targets: Sequence[Any] = ()
@@ -178,8 +187,10 @@ class Alarms:
     secret: str | None = None
     fallback_after: int = FALLBACK_AFTER
     fallback_for: str = FALLBACK_FOR
+    quiet_after: str = QUIET_AFTER
     _seconds: int = field(default=0, init=False, repr=False, compare=False)
     _fallback_seconds: int = field(default=0, init=False, repr=False, compare=False)
+    _quiet_seconds: int = field(default=0, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         from piceli.gitops import GitOpsError
@@ -219,6 +230,13 @@ class Alarms:
         if fallback < 60:
             raise AlarmsError("Alarms(fallback_for=) must be at least 1m")
         object.__setattr__(self, "_fallback_seconds", fallback)
+        try:
+            quiet = parse_duration(self.quiet_after)
+        except (GitOpsError, TypeError):
+            raise AlarmsError("Alarms(quiet_after=) must be like 20m or 1h") from None
+        if quiet < 60:
+            raise AlarmsError("Alarms(quiet_after=) must be at least 1m")
+        object.__setattr__(self, "_quiet_seconds", quiet)
         if self.secret is not None and not (
             isinstance(self.secret, str) and _SECRET.fullmatch(self.secret)
         ):
@@ -249,6 +267,11 @@ class Alarms:
         return self.fallback_after, float(self._fallback_seconds)
 
     @property
+    def quiet_seconds(self) -> int:
+        """``quiet_after`` in seconds (0.150.0)."""
+        return self._quiet_seconds
+
+    @property
     def filtered(self) -> bool:
         """Whether a target takes only some alarms (0.132.0)."""
         return any(item.filtered for item in self.targets)
@@ -276,6 +299,13 @@ class Alarms:
             "secret": self.secret,
             "fallback_after": self.fallback_after,
             "fallback_for": self.fallback_for,
+            # Only when it is not the default: a controller before 0.150.0
+            # does not know it.
+            **(
+                {"quiet_after": self.quiet_after}
+                if self.quiet_after != QUIET_AFTER
+                else {}
+            ),
         }
 
     @classmethod
@@ -295,6 +325,7 @@ class Alarms:
             secret=value.get("secret"),
             fallback_after=int(value.get("fallback_after") or FALLBACK_AFTER),
             fallback_for=str(value.get("fallback_for") or FALLBACK_FOR),
+            quiet_after=str(value.get("quiet_after") or QUIET_AFTER),
         )
 
 
@@ -385,6 +416,8 @@ class Alarm:
                 if self.event == "build-host-blocked"
                 else "builds on a host again"
                 if self.event == "builds-fallback"
+                else "build no longer silent"
+                if self.event == "build-quiet"
                 else "no longer waiting"
             )
         return {
@@ -399,6 +432,7 @@ class Alarm:
             "cache-over-budget": f"piceli: cache {self.subject} over budget",
             "build-host-blocked": f"piceli: build host {self.subject} blocked",
             "builds-fallback": f"piceli: {self.subject} builds only in the cluster",
+            "build-quiet": f"piceli: {self.subject} build says nothing",
             "release-failed": f"piceli: release {self.subject} failed",
             "release-waiting": f"piceli: release {self.subject} waits for you",
         }.get(self.event, f"piceli: {self.subject}")
@@ -417,6 +451,8 @@ class Alarm:
                 what = "claims builds again"
             if self.event == "builds-fallback":
                 what = "builds on a build host again"
+            if self.event == "build-quiet":
+                what = "has no silent build any more"
             return f"{self.subject} {what} (was {self.reason}). Next: {self.next}"
         detail = f": {self.detail}" if self.detail else ""
         if self.event == "env-failed":
@@ -657,11 +693,13 @@ def observe(
     now: float,
     waiting: float,
     fallback: tuple[int, float] | None = None,
+    quiet: float | None = None,
 ) -> dict[str, Alarm]:
     """The alarms whose condition holds in ``status`` (a GitOps status
     document) at ``now``, by :attr:`Alarm.key`. ``fallback`` (0.75.0):
     ``(builds, seconds)`` of ``builds-fallback``; ``None``: the status's
-    ``controller.alarms``, else :data:`FALLBACK_AFTER` and 6 hours."""
+    ``controller.alarms``, else :data:`FALLBACK_AFTER` and 6 hours. The limit
+    of ``build-quiet`` (0.150.0) is the status's, else :data:`QUIET_AFTER`."""
     found: list[Alarm] = []
     controller = _dict(status.get("controller"))
     repo = _dict(controller.get("composition_repo"))
@@ -688,6 +726,7 @@ def observe(
     found += storage_alarms(_dict(controller.get("storage")))
     found += host_block_alarms(controller)
     found += fallback_alarms(controller, now, fallback or fallback_policy(controller))
+    found += quiet_alarms(controller, now, quiet or quiet_policy(controller))
     return {item.key: item for item in found}
 
 
@@ -770,6 +809,46 @@ def fallback_alarms(
                 f"in-cluster fallback since {item.get('since')}: no build host "
                 f"built them; {fallback_cost(item)}"
                 + "".join(f"; {cause}" for cause in fallback_causes(controller)),
+            )
+        )  # fmt: skip
+    return found
+
+
+def quiet_policy(controller: Mapping[str, Any]) -> float:
+    """The seconds of ``build-quiet`` from the controller's status
+    (``controller.alarms``, 0.150.0), else the default."""
+    seconds = _dict(controller.get("alarms")).get("quiet_after_seconds")
+    return float(seconds) if isinstance(seconds, int | float) else 20 * 60.0
+
+
+def quiet_alarms(
+    controller: Mapping[str, Any], now: float, limit: float
+) -> list[Alarm]:
+    """0.150.0: an environment whose image build, claimed by a build host,
+    has said nothing for ``limit`` seconds (``controller.builds_wanted``)
+    while its host reports."""
+    from piceli.infra.remote_builds import quiet
+
+    found: list[Alarm] = []
+    for entry in controller.get("builds_wanted") or ():
+        entry = _dict(entry)
+        silent = quiet(entry, now)
+        if silent is None or silent[1] < limit:
+            continue
+        since, seconds = silent
+        host = _dict(entry.get("claimed")).get("host")
+        lines = str(_dict(entry.get("progress")).get("log_tail") or "").splitlines()
+        last = _short(lines[-1]) if lines else None
+        name = str(entry.get("owner") or entry.get("id"))
+        found.append(
+            Alarm(
+                "build-quiet", name, "build-quiet",
+                f"look at the build's container on {host}, or stop it: "
+                f"piceli gitops cancel {name}",
+                fingerprint=f"{entry.get('id')}:{since}", since=since,
+                detail=f"the image build {entry.get('id')} of {name} on {host} has "
+                f"printed nothing and ended no step for {_minutes(seconds)} min"
+                + (f"; its last line: {last}" if last else ""),
             )
         )  # fmt: skip
     return found
@@ -907,6 +986,7 @@ def changes(
     now: float,
     waiting: float,
     fallback: tuple[int, float] | None = None,
+    quiet: float | None = None,
 ) -> list[Alarm]:
     """The alarms to send now, updating ``memory`` (``{"open": {...},
     "version": ...}``, kept between polls and restarts).
@@ -917,7 +997,7 @@ def changes(
     A new controller version than the one remembered fires
     ``controller-restarted``.
     """
-    current = observe(status, now, waiting, fallback)
+    current = observe(status, now, waiting, fallback, quiet)
     opened: dict[str, Any] = _dict(memory.get("open"))
     out: list[Alarm] = []
     for key, alarm in current.items():
@@ -1041,7 +1121,7 @@ class AlarmSender:
         before = _dict(memory.get("open"))
         found = changes(
             memory, status, now, float(self.alarms.waiting_seconds),
-            self.alarms.fallback,
+            self.alarms.fallback, float(self.alarms.quiet_seconds),
         )  # fmt: skip
         composition = _dict(status.get("controller")).get("composition")
         failures = list(memory.get("failures") or ())
@@ -1165,6 +1245,7 @@ def status_view(alarms: Alarms, memory: Mapping[str, Any]) -> dict[str, Any]:
         "waiting_after_seconds": alarms.waiting_seconds,
         "fallback_after": alarms.fallback_after,  # 0.75.0
         "fallback_for_seconds": alarms.fallback[1],
+        "quiet_after_seconds": alarms.quiet_seconds,  # 0.150.0
         "open": [
             {
                 "alarm": key,

@@ -140,6 +140,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import time
@@ -180,6 +181,9 @@ SOURCES = "/cache/builder-src"
 #: publish and a candidate's rehearsal; 0.133.0: a release run's read of a
 #: host's report; 0.135.0: and its going back.
 NIX_KINDS = ("nix-publish", "nix-rehearse", "nix-await", "nix-back")
+#: 0.150.0: how long an answered build may stay offered before this host says
+#: that it passes it over.
+ANSWER_SECONDS = 120.0
 #: 0.99.0: seconds between two status reads of a rehearsal host (as
 #: ``piceli host wait --interval``), and the wait when the plan names none.
 REHEARSE_POLL_SECONDS = 10.0
@@ -974,6 +978,12 @@ class BuilderServe:
     #: 0.146.0: builds offered once more after a step's time limit, that this
     #: host has seen offered so.
     again: set[str] = field(default_factory=set)
+    #: 0.150.0: when each offered build was asked for (``requested_at``), as
+    #: last seen: another time is another offer of the same build, which an
+    #: answer to the one before does not settle. And when this host first
+    #: passed over each build it answered.
+    _offers: dict[str, Any] = field(default_factory=dict)
+    _passed: dict[str, float] = field(default_factory=dict)
     #: The current build's toolchain versions (``{tool: version}``), from
     #: its receipt.
     toolchains: dict[str, str] = field(default_factory=dict)
@@ -1246,9 +1256,43 @@ class BuilderServe:
         self.image, self.container, self._image_said = wanted, container, None
         return True
 
+    def _forget_answered(self, entries: Sequence[Mapping[str, Any]]) -> None:
+        """0.22.0: what this host answered stays until the controller drops
+        it (its next poll), so it is never built again meanwhile. 0.150.0:
+        read on every poll, also while the host is held, and an offer asked
+        for at another time is a new one: a build that was dropped and
+        offered again while this host was held, or built something else, was
+        passed over for good."""
+        offers = {str(entry.get("id")): entry.get("requested_at") for entry in entries}
+        for known in (self.answered, self.again):
+            known &= {
+                build
+                for build, at in offers.items()
+                if self._offers.get(build, at) == at
+            }
+        self._offers = offers
+        self._passed = {k: v for k, v in self._passed.items() if k in self.answered}
+
+    def _pass_over(self, entry: Mapping[str, Any]) -> None:
+        """0.150.0: say it when a build this host answered is still offered
+        after :data:`ANSWER_SECONDS` (the controller takes an answer within
+        its poll). One it handed over stays offered to the others."""
+        build = str(entry.get("id"))
+        if any(i.get("host") == self.host for i in entry.get("handed_over") or ()):
+            self._skip(build, "this host handed it over")
+            return
+        now = self.clock()
+        if now - self._passed.setdefault(build, now) >= ANSWER_SECONDS:
+            self._skip(
+                build,
+                "this host answered it already and the controller still offers "
+                "it; piceli gitops cancel, then sync, offers it anew",
+            )
+
     def pick(self) -> dict[str, Any] | None:
         self._serving = False
         entries = self.wanted()
+        self._forget_answered(entries)
         self.check_version()  # 0.33.0: never claim on another version
         if not self.follow_image():
             return None
@@ -1268,10 +1312,6 @@ class BuilderServe:
         self._serving = True  # 0.89.0: it may claim: an idle one renews its lease
         if self.held() is not None:  # 0.103.0: nothing new starts while held
             return None
-        # 0.22.0: what this host answered stays until the controller drops
-        # it (its next poll); never build it again meanwhile.
-        self.answered &= {str(entry.get("id")) for entry in entries}
-        self.again &= {str(entry.get("id")) for entry in entries}
         for entry in entries:
             if entry.get("failed"):
                 # a failed build is retried by `piceli gitops sync`
@@ -1287,6 +1327,7 @@ class BuilderServe:
                 self.again.add(str(entry.get("id")))
                 self.answered.discard(str(entry.get("id")))
             if str(entry.get("id")) in self.answered:
+                self._pass_over(entry)
                 continue
             stays = _kept(entry)
             if stays is not None:  # 0.146.0: its cluster Job ends sooner
@@ -2495,6 +2536,8 @@ class BuilderServe:
                         early.seen(text)
                     return
                 stopping = self._progress is not None and bool(self._progress.dropped)
+                if self._progress is not None:
+                    self._progress.heard()  # 0.150.0: also a step's start or end
                 if self.step_lines.take(text, stopping=stopping):  # 0.143.0
                     return
                 tail.append(text)
@@ -2834,10 +2877,14 @@ class BuilderServe:
 #: directories the container's user made there were left behind for good).
 #: 0.129.0: cargo's downloads stay on the cache volume, as in a build Job:
 #: ``HOME`` is new in every build, so each one downloaded every crate again.
+#: 0.150.0: the copy belongs to the container that made it (``.owner`` next to
+#: it): one that ends late leaves the copy of the build after it alone.
 _COPY_AND_RUN = f"""set -eu
 dest={SOURCES}
+me=${{PICELI_BUILD_CONTAINER:-$$}}
+echo "$me" > "$dest.owner"
 rm -rf "$dest"
-trap 'rm -rf "$dest"; chmod -R a+rwX /work/out 2>/dev/null || true' EXIT
+trap 'if [ "$(cat "$dest.owner" 2>/dev/null)" = "$me" ]; then rm -rf "$dest" "$dest.owner"; fi; chmod -R a+rwX /work/out 2>/dev/null || true' EXIT
 mkdir -p "$dest"
 for src in /work/src/*/; do
   name=$(basename "$src")
@@ -2950,6 +2997,86 @@ def _host_ssh(host: Any, values: Sequence[Any]) -> tuple[Any, Any]:
 #: 0.142.0: how many times a container's processes are asked to end (a few
 #: seconds apart) before it is killed.
 STOP_ATTEMPTS = 6
+#: 0.150.0: how long a container left by a stopping (or stopped) ``builder
+#: serve`` gets to end before it is removed.
+END_SECONDS = 10.0
+#: 0.150.0: the ``builder serve`` process a build container belongs to:
+#: ``<machine>:<pid>:<its start>``.
+PROCESS_LABEL = "piceli.io/builder-process"
+_BUILD_NAME = re.compile(r"piceli-build-[0-9a-f]{16}")
+#: Says ``gone`` in a container whose output folder was deleted.
+_OUT_TEST = "t=/work/out/.piceli-alive; (: > $t && rm $t) 2>/dev/null || echo gone"
+
+
+def _machine() -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "-", socket.gethostname())
+
+
+def _process(pid: int | None = None) -> str:
+    from piceli.k8s.owned_processes import process_identity
+
+    pid = os.getpid() if pid is None else pid
+    return f"{_machine()}:{pid}:{(process_identity(pid) or '?')[:16]}"
+
+
+def end_container(cli: Any, name: str, wait: float = END_SECONDS) -> bool:
+    """0.150.0: end a build container: its processes are asked to end, so
+    what cargo compiled stays in the cache, and it is removed when it is still
+    there after ``wait`` seconds. Whether the engine did it (never raises)."""
+    try:
+        cli.run("exec", name, "sh", "-c", "kill -TERM -1", timeout=15)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if cli.run("container", "inspect", name, timeout=15).returncode != 0:
+                return True
+            time.sleep(0.5)
+        cli.run("rm", "-f", name, timeout=60)
+        return bool(cli.run("container", "inspect", name, timeout=15).returncode)
+    except Exception:  # the engine does not answer
+        return False
+
+
+def end_leftovers(cli: Any, host: str, say: Callable[[str], None]) -> list[str]:
+    """0.150.0, at ``builder serve`` start: end the build containers of
+    ``host`` whose ``builder serve`` is gone. Nobody reads them any more, they
+    hold the build cache's locks, and their output folder went with the
+    process. One whose process lives on this machine is left alone; one of
+    another machine, or of a Piceli before 0.150.0, is ended when its output
+    folder is gone. Returns the build containers of ``host`` still there."""
+    from piceli.dev.hosts import BUILD_LABEL, HOST_LABEL
+
+    listed = cli.run(
+        "ps", "--filter", f"label={HOST_LABEL}={host}",
+        "--filter", f"label={BUILD_LABEL}",
+        "--format", '{{.Names}} {{.Label "' + PROCESS_LABEL + '"}}',
+        timeout=60,
+    )  # fmt: skip
+    if listed.returncode != 0:
+        say(f"builder: cannot list the build containers of {host}: {_tail(listed)}")
+        return ["?"]
+    left = []
+    for row in listed.stdout.decode("utf-8", "replace").splitlines():
+        name, _, process = row.strip().partition(" ")
+        if not _BUILD_NAME.fullmatch(name):
+            continue
+        machine, _, rest = process.partition(":")
+        if process and machine == _machine():
+            pid = rest.partition(":")[0]
+            gone = not pid.isdigit() or _process(int(pid)) != process
+        else:
+            done = cli.run("exec", name, "sh", "-c", _OUT_TEST, timeout=30)
+            gone = done.returncode == 0 and done.stdout.split() == [b"gone"]
+        if not gone:
+            left.append(name)
+            say(f"builder: build container {name} belongs to another builder serve")
+        elif end_container(cli, name):
+            say(f"builder: ended build container {name}: its builder serve is gone")
+        else:
+            left.append(name)
+            say(
+                f"builder: cannot end build container {name}: its builder serve is gone"
+            )
+    return left
 
 
 def docker_container(
@@ -3019,6 +3146,7 @@ def docker_container(
             "-v", f"{DEV_CACHE_VOLUME}:/dev-cache:ro",
             "-e", f"{OUTPUTS_ENV}=/dev-cache/{OUTPUTS}",
             "-e", f"{STEP_LINES_ENV}=1",  # 0.143.0: what a stopped build did
+            "-e", f"PICELI_BUILD_CONTAINER={name}",  # 0.150.0: owns its copy
             *(("-e", f"{MOVE_SYMBOLS_ENV}=1") if move_symbols else ()),
             *(
                 item
@@ -3027,6 +3155,7 @@ def docker_container(
             ),
             *(("--label", f"{HOST_LABEL}={dev_host}") if dev_host else ()),
             *(("--label", f"{BUILD_LABEL}={build}") if dev_host else ()),
+            *(("--label", f"{PROCESS_LABEL}={_process()}") if dev_host else ()),
             "--entrypoint", "sh", image, "-c", _COPY_AND_RUN, "sh", *argv,
         )  # fmt: skip
         process = subprocess.Popen(
@@ -3037,8 +3166,16 @@ def docker_container(
             for raw in process.stdout:
                 line(raw.decode("utf-8", "replace").rstrip("\n"))
             return process.wait()
+        except BaseException:
+            # 0.150.0: the service stops, or reading failed. The container
+            # does not end with its client, and its output folder goes now.
+            end_container(cli, name)
+            raise
         finally:
             current.pop("name", None)
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
     def stop(attempt: int) -> None:
         name = current.get("name")

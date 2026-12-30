@@ -1505,6 +1505,12 @@ class HostBuilds:
             stage = (entry.get("progress") or {}).get("stage")
             if stage:
                 text += f" ({stage})"
+            silent = quiet(entry, now)
+            if silent is not None and silent[1] >= QUIET_SECONDS:  # 0.150.0
+                text += (
+                    f"; no output and no step ended since {silent[0]} "
+                    f"({int(silent[1] // 60)} min): look at the build's container"
+                )
             taken = entry.get("taken_over")
             if isinstance(taken, Mapping):  # 0.89.0
                 text += (
@@ -2134,6 +2140,30 @@ def failed(
     return False
 
 
+#: 0.150.0: how long a claimed image build may say nothing before the status
+#: names it (``Alarms(quiet_after=)`` is the alarm's own limit).
+QUIET_SECONDS = 20 * 60
+
+
+def quiet(entry: Mapping[str, Any], now: float) -> tuple[str, float] | None:
+    """0.150.0: since when (and for how many seconds) the image build
+    ``entry``, claimed and in its ``build`` stage, has printed no line and
+    neither started nor ended a step; ``None`` for any other build and one
+    whose host does not say (before 0.150.0)."""
+    from piceli.infra.nix_releases import NIX_KINDS
+
+    said = entry.get("progress")
+    if (
+        not entry.get("claimed")
+        or not isinstance(said, Mapping)
+        or said.get("stage") != "build"
+        or entry.get("kind") in (*NIX_KINDS, "candidate-step")
+    ):
+        return None
+    at = _epoch(said.get("output_at"))
+    return None if at is None else (str(said["output_at"]), max(0.0, now - at))
+
+
 def progress(
     state: dict[str, Any], body: Mapping[str, Any], now: float | None = None
 ) -> None:
@@ -2147,6 +2177,8 @@ def progress(
         "stage": str(body.get("stage") or "")[:16],
         "at": str(body.get("at") or "")[:40],
         "log_tail": str(body.get("log_tail") or "")[-4000:],
+        # 0.150.0: when the build last said something (:func:`quiet`).
+        **({"output_at": str(body["output_at"])[:40]} if body.get("output_at") else {}),
         # 0.27.1: when the controller heard it (keeps the claim alive).
         **({"epoch": now} if now is not None else {}),
     }

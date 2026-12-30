@@ -145,7 +145,8 @@ def test_stale_scratch_of_killed_builds_is_removed_through_the_container(
 def test_the_build_opens_its_scratch_to_the_host_user() -> None:
     from piceli.infra.builder_serve import _COPY_AND_RUN
 
-    assert "chmod -R a+rwX /work/out" in _COPY_AND_RUN.splitlines()[3]
+    (trap,) = [i for i in _COPY_AND_RUN.splitlines() if i.startswith("trap ")]
+    assert "chmod -R a+rwX /work/out" in trap and trap.endswith(" EXIT")
 
 
 def test_args_file_adds_its_arguments(tmp_path: Path) -> None:

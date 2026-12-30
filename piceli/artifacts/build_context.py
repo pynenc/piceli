@@ -242,7 +242,14 @@ def _hash_regular(fd: int) -> tuple[str, int]:
 
 def _open_relative(root: Path, path: str) -> int:
     """Open ``root/path`` without following any symlink on the way."""
-    parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise BuildContextError(
+            "context-missing",
+            f"the context folder {root} is gone: something removed it while the "
+            "build ran",
+        ) from None
     try:
         for part in PurePosixPath(path).parts[:-1]:
             child = os.open(

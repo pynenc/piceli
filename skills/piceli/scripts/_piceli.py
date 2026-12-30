@@ -28,7 +28,7 @@ def command() -> list[str]:
         return [sys.executable, "-m", "piceli"]
     found = shutil.which("piceli")
     if found is None:
-        raise SystemExit('piceli is not installed: pip install "piceli>=0.149,<0.150"')
+        raise SystemExit('piceli is not installed: pip install "piceli>=0.150,<0.151"')
     return [found]
 
 

@@ -258,9 +258,16 @@ class Progress:
         self.tail = tail
         self.current: str | None = None
         self._sent = 0.0
+        #: 0.150.0: when the build last said something (a line, a step's
+        #: start or end, a new stage); sent with every report.
+        self.output_at: float | None = None
         #: 0.142.0: set once :meth:`watch` found the build unwanted.
         self.dropped = False
         self._lock = threading.Lock()
+
+    def heard(self) -> None:
+        """0.150.0: the build said something now."""
+        self.output_at = self.clock()
 
     def report(self, force: bool = False) -> None:
         """Send the stage and log tail (never raises: progress is a view)."""
@@ -278,7 +285,12 @@ class Progress:
         try:
             self.channel.add_request(
                 *build_progress_request(
-                    self.build, self.host, self.current or "fetch", text, _iso(now)
+                    self.build,
+                    self.host,
+                    self.current or "fetch",
+                    text,
+                    _iso(now),
+                    output_at=None if self.output_at is None else _iso(self.output_at),
                 )
             )
         except Exception:  # a report never fails the build
@@ -387,6 +399,7 @@ class Progress:
         if not self.wanted():
             raise Cancelled(self.build)
         self.current = name
+        self.heard()
         self.report(force=True)
 
 

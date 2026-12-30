@@ -1598,6 +1598,14 @@ example because its step failed for another reason, is stopped only after 30
 seconds without being asked for again. The controller's log says when a
 build was replaced and when it stopped.
 
+A build container belongs to the `piceli builder serve` that started it
+(0.150.0). When the service stops, it ends its container; when it starts, it
+ends those of a service that is gone (killed, or a machine that lost power).
+The restarted service claims the build it held again and starts it anew. A
+build that prints nothing and starts or ends no step for 20 minutes is said in
+`piceli gitops status` and raises the alarm `build-quiet`
+(`Alarms(quiet_after=)`).
+
 `piceli gitops build NAME [--ref TAG|COMMIT]` starts a build by hand: a
 NixRelease plans the ref ({ref}`below <gitops-nix-releases>`), an
 environment rebuilds every image at the commit it follows and deploys it
@@ -2238,6 +2246,7 @@ controller = Controller(
         waiting_after="10m",
         fallback_after=3,  # 0.75.0: builds in a row in the cluster (builds-fallback)
         fallback_for="6h",
+        quiet_after="20m",  # 0.150.0: a build that says nothing (build-quiet)
     ),
 )
 ```
@@ -2264,6 +2273,7 @@ After every poll the controller sends an alarm when:
 | `cache-over-budget` (0.35.0) | a build cache is still over its budget after eviction, or its disk is nearly full (below) | `piceli dev cache clear` or `piceli gitops cache clear` |
 | `build-host-blocked` (0.75.0) | a build host claims no image build until `release-host`: its container engine failed 3 builds in a row (`build-host-engine-failed`), or it could not fetch a source (`build-host-source-failed`); see {ref}`engine backoff <build-host-engine-backoff>` | `check ... on HOST, then piceli gitops release-host HOST` |
 | `builds-fallback` (0.75.0) | `fallback_after` (3) image builds in a row of an environment went to the in-cluster fallback, or at least two did over `fallback_for` (`6h`): no build host built them (`build-host-fallback-only`). 0.115.0: it says the cost (`builds take ~45 min in the cluster instead of ~15 on a host`, from the last build of each kind) and names each blocked build host, until when, with `piceli gitops release-host HOST` | `piceli gitops hosts; piceli builder status` |
+| `build-quiet` (0.150.0) | an image build on a build host has printed no line and started or ended no step for `quiet_after` (`20m`), while its host still reports: a command may hang, or wait for something that never comes. The message has the build's last line. The build is not stopped | look at the build's container on the host, or `piceli gitops cancel ENV`, then `piceli gitops sync ENV` |
 | `release-failed` (0.133.0) | a release run failed: a publish, a host, a phase's time limit, or (0.135.0) a step, a check or going back (see {ref}`release runs <release-runs>`) | `piceli gitops release resume NAME` |
 | `release-waiting` (0.133.0) | a release run waits for a person: for a second signature, or because it stopped: at a plan that is not the approved one, or (0.135.0) a step nobody knows the end of, or a host with no way back | the `piceli host countersign` line, or `piceli gitops release resume NAME` |
 
@@ -2298,7 +2308,7 @@ alarms = Alarms(
 
 - `only=` takes environment names; `*` stands for any characters
   (`"wp-*"`). A branch environment has its branch's name.
-- `env-failed`, `env-waiting` and `builds-fallback` are about an environment.
+- `env-failed`, `env-waiting`, `builds-fallback` and `build-quiet` are about an environment.
   Every other event is not, and goes only to targets without `only=`.
 - With both, a target gets the alarms that match both.
 - The "recovered" message goes to the targets that got the alarm, also when
