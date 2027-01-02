@@ -189,12 +189,13 @@ def test_a_run_in_a_new_lineage_starts_seeded(tmp_path: Path) -> None:
         again, lines = _run(tmp_path, data, run_spec(data, command, run="r2"), "w2")
         # A budget too small for the copy: the third run starts cold.
         small = run_spec(
-            data, command, run="r3", cache_max_bytes=300_000, max_lineages=3
-        )
+            data, command, run="r3", cache_max_bytes=300_000, max_lineages=3,
+            warm_wait_seconds=0,
+        )  # fmt: skip
         busy_too = pod._try_lock(Path(again["cache"]["lineage_dir"]))
         assert busy_too is not None
         try:
-            cold, _ = _run(tmp_path, data, small, "w3")
+            cold, said = _run(tmp_path, data, small, "w3")
         finally:
             os.close(busy_too)
     finally:
@@ -206,6 +207,85 @@ def test_a_run_in_a_new_lineage_starts_seeded(tmp_path: Path) -> None:
     assert any("seeded from app-rust/0" in line for line in lines)
     assert cold["cache"]["warm"] is False and "seed" not in cold["cache"]
     assert cold["state"] == "failed"  # no blob: it started cold
+    # 0.151.2: and it says so.
+    assert cold["cache"]["lineage"] == "app-rust/2"
+    assert cold["cache"]["no_copy"]["limited_by"] == "budget"
+    assert any("/2 (cold; no room to copy app-rust/1: " in line for line in said)
+
+
+def test_a_copy_is_warm_for_what_its_source_had_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.151.2: what the source finished before the copy began counts; what it
+    finished meanwhile, or lost meanwhile, does not."""
+    cache = tmp_path / "cache"
+    before = {"tests": 1.0, "site": 2.0}
+    sibling = _lineage(cache, "shop-rust/0", runs=2, bytes=4096, commands=before)
+    _build(sibling)
+    copy_dir = pod._copy_dir
+    after = {"tests": 1.0, "site": 2.0, "docs": 3.0}
+
+    def copy_meanwhile(source: Path, dest: Path) -> str:
+        pod._write_meta(sibling, {**pod._read_meta(sibling), "commands": after})
+        return copy_dir(source, dest)
+
+    monkeypatch.setattr(pod, "_copy_dir", copy_meanwhile)
+    for number in ("1", "2"):
+        new = cache / "lineages/shop-rust" / number
+        new.mkdir()
+        pod._write_meta(sibling, {**pod._read_meta(sibling), "commands": before})
+        assert pod.seed_lineage(new, sibling, 10**9) is not None
+        kept = pod._read_meta(new).get("commands")
+        assert kept == (before if number == "1" else None)
+        after = {}  # the second time its target is removed during the copy
+
+
+def test_a_copy_whose_first_run_was_killed_is_warm(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    key = pod.command_key(_wasm())
+    _lineage(cache, "shop-rust/0", seeded_from="shop-rust/1", commands={key: 1.0})
+    # Emptied by an older Piceli, which left the commands there.
+    _lineage(cache, "site-rust/0", runs=0, commands={key: 1.0})
+    for name, warm in (("shop-rust", True), ("site-rust", False)):
+        taken = pod.take_lineage(cache, _wasm(lineage_key=name), time.monotonic)
+        os.close(taken.descriptor)
+        assert taken.path.name == "0" and taken.warm is warm
+
+
+def test_a_cleared_lineage_has_finished_nothing(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    path = _lineage(cache, "shop-rust/0", runs=3, commands={"tests": 1.0})
+    pod.clear_cache(cache)
+    assert pod._read_meta(path)["runs"] == 0
+    assert "commands" not in pod._read_meta(path)
+
+
+def test_a_run_builds_in_the_free_copy_of_the_busy_lineage(tmp_path: Path) -> None:
+    """0.151.2: the tests built in /0, which the site's build holds now; /1 is
+    a free copy of /0, and there is no room for a third."""
+    from tests.unit.dev.test_pod import _archive, _run
+    from tests.unit.dev.test_pod import _spec as run_spec
+
+    data = _archive({"app/a.txt": "x"})
+    blob = '"$CARGO_TARGET_DIR/blob"'
+    tests = ["sh", "-c", f"[ -f {blob} ] || head -c 200000 /dev/zero > {blob}"]
+    site = ["sh", "-c", f"test -f {blob}"]
+    first, _ = _run(tmp_path, data, run_spec(data, tests), "w1")
+    busy = pod._try_lock(Path(first["cache"]["lineage_dir"]))
+    assert busy is not None
+    try:
+        copy, _ = _run(tmp_path, data, run_spec(data, site, run="r2"), "w2")
+        full = {"cache_max_bytes": 500_000, "max_lineages": 3}
+        again, lines = _run(
+            tmp_path, data, run_spec(data, tests, run="r3", **full), "w3"
+        )
+    finally:
+        os.close(busy)
+    assert copy["cache"]["lineage"] == "app-rust/1"
+    assert copy["cache"]["warm"] == "seeded"
+    assert again["cache"]["lineage"] == "app-rust/1"
+    assert again["cache"]["warm"] is True and "cold" not in again["cache"]
+    assert any("lineage app-rust/1 (warm; seeded from app-rust/0" in x for x in lines)
 
 
 # ---------------------------------------------------------- pause, not kill
@@ -420,6 +500,59 @@ def test_with_room_a_new_lineage_copies_the_busy_warm_one(tmp_path: Path) -> Non
     finally:
         os.close(busy)
     assert taken.path.name == "2" and taken.seed_from == warm
+
+
+def test_without_room_for_a_copy_a_run_takes_the_free_sibling(tmp_path: Path) -> None:
+    """0.151.2: never a new, empty lineage beside a free one."""
+    cache = tmp_path / "cache"
+    key = pod.command_key(_wasm())
+    _lineage(cache, "shop-rust/0", runs=3, commands={"other": 1.0})
+    warm = _lineage(cache, "shop-rust/1", runs=3, bytes=5 * 2**30, commands={key: 1.0})
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += 10.0
+        return now[0]
+
+    spec = _wasm(warm_wait_seconds=60, poll_seconds=0.001)
+    busy = pod._try_lock(warm)
+    assert busy is not None
+    try:
+        taken = pod.take_lineage(cache, spec, clock, room=2**30)
+        os.close(taken.descriptor)
+    finally:
+        os.close(busy)
+    assert taken.path.name == "0" and taken.waited >= 60 and not taken.created
+    assert pod._warmth(taken) == (
+        f"cold for this command, built before by others, waited {taken.waited:.0f} s "
+        "for a warm one; no room to copy shop-rust/1: 5.0 GiB, the cache's budget "
+        "leaves 1.0 GiB"
+    )
+    assert not (cache / "lineages/shop-rust/2").exists()
+
+
+def test_without_room_for_a_copy_a_run_gets_the_warm_one_when_it_ends(
+    tmp_path: Path,
+) -> None:
+    cache = tmp_path / "cache"
+    key = pod.command_key(_wasm())
+    warm = _lineage(cache, "shop-rust/0", runs=3, bytes=5000, commands={key: 1.0})
+    busy = [pod._try_lock(warm)]
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += 10.0
+        if now[0] > 40 and busy:
+            held = busy.pop()
+            assert held is not None
+            os.close(held)
+        return now[0]
+
+    spec = _wasm(warm_wait_seconds=600, poll_seconds=0.001)
+    taken = pod.take_lineage(cache, spec, clock, room=4999)
+    os.close(taken.descriptor)
+    assert taken.path.name == "0" and taken.command_warm is True
+    assert "warm, waited" in pod._warmth(taken) and taken.no_copy is not None
 
 
 def test_at_the_limit_a_run_waits_a_while_for_the_busy_warm_one(

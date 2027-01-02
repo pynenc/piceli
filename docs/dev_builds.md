@@ -729,6 +729,15 @@ before at all, and `cache.command_key` names the key. The run logs
 `(warm)`, `(warm, waited 40 s for it)` or `(cold for this command, built
 before by others)`.
 
+0.151.2: a copy has finished what its source had finished when the copy
+began, so it is warm for those commands too. And **without room for the copy,
+a run does not start from nothing beside a free lineage**: it waits for the
+busy one as it does at `max_lineages`, then takes the nearest free one. Only
+when every lineage stays busy does it start an empty one. The log says so, for
+example `(cold for this command, built before by others, waited 120 s for a
+warm one; no room to copy shop-rust-1a2b3c4d5e/0: 59.8 GiB, the cache's budget
+leaves 17.1 GiB)`, and the result has `cache.no_copy`.
+
 **A new lineage starts warm** (0.53.0). When every lineage of the key is
 busy and a new one is made, it starts as a copy of its nearest sibling
 (same order: branch, then commits apart, then most recent): its tree and
@@ -742,7 +751,8 @@ the sibling (`env!("CARGO_BIN_EXE_shop")`, `env!("CARGO_MANIFEST_DIR")`) that
 cargo does not see as changed: a test that starts such a program failed with
 "No such file or directory". Downloaded crates stay built. A lineage that an
 older Piceli copied gets this once too. The copy is made only
-when the sibling fits the run's cap; otherwise the run starts cold. The
+when the sibling fits the run's cap and the disk has room for it (without
+room: above). The
 result says `cache.warm: "seeded"` and `cache.seed {from, bytes, seconds,
 method, dropped_units}`, and the run logs `[piceli-dev] lineage
 shop-rust-1a2b3c4d5e/2 (seeded from shop-rust-1a2b3c4d5e/0: ...)`. Later runs
@@ -1168,6 +1178,9 @@ in the environment of `piceli dev run` puts the run in its caller's trace.
   ({ref}`above <machine-ledger>`); absent when the machine has none.
 - `cache.cold` (0.143.0): why the build did not start warm; see
   {ref}`below <why-a-run-was-cold>`.
+- `cache.no_copy` (0.151.2): the run would have started from a copy of `lineage`,
+  but there was no room: the copy takes `bytes`, and the `budget` or the `disk`
+  (`limited_by`) left `room_bytes`.
 - `queue` (0.143.0, docker and native hosts): how many runs were `running` and
   `waiting` before this one when it asked for a slot, the first 10 of them
   (`ahead`), and `waited_for`: the run whose end, or the hold whose release, let

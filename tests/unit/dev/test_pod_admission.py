@@ -369,6 +369,31 @@ def test_a_copy_without_room_waits_for_the_run_it_copies(
             assert "seed" not in result["cache"]
 
 
+def test_a_copy_the_disk_has_no_room_for_leaves_the_free_sibling(
+    tmp_path: Path, disk: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.151.2: the disk refuses the copy after the lineage was chosen."""
+    monkeypatch.setattr(pod, "_reflinks", lambda _folder: False)
+    cache = tmp_path / "cache"
+    spec = _floor(max_lineages=3, warm_wait_seconds=0)
+    done = {pod.command_key(spec): 1.0}
+    warm = _idle(cache, "app-rust/0", 5 * MB, 1.0, commands=done, runs=1)
+    _idle(cache, "app-rust/1", 100_000, 2.0, commands={"other": 1.0}, runs=1)
+    _known(cache, spec, "new", 100_000)  # a build of its own is small
+    busy = pod._try_lock(warm)
+    assert busy is not None
+    try:
+        result, lines = _run(tmp_path, DATA, spec)
+    finally:
+        os.close(busy)
+    assert result["state"] == "passed", result
+    assert result["cache"]["lineage"] == "app-rust/1", lines
+    assert result["cache"]["no_copy"]["lineage"] == "app-rust/0"
+    assert result["cache"]["no_copy"]["limited_by"] == "disk"
+    assert any("the cache's disk can spare" in line for line in lines)
+    assert not (cache / "lineages/app-rust/2").exists()
+
+
 def test_a_copy_that_shares_its_blocks_needs_no_room(
     tmp_path: Path, disk: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
