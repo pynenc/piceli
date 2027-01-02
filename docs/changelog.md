@@ -4,6 +4,18 @@ The changelog documents the history of changes and version releases for Piceli.
 
 For detailed information on each version, please visit the [Piceli GitHub Releases page](https://github.com/pynenc/piceli/releases).
 
+## Version 0.151.2
+
+- **Fixed: a development run could compile everything again while a free lineage held its build.** Two causes:
+  - A lineage that starts as a copy of another did not know which commands the other had finished, so it counted as cold
+    for them. Now it takes them over. A lineage that an older Piceli copied learns a command when it next runs there.
+  - When there was no room for a copy, the run started in a new, empty lineage and did not say why. Now it waits for the
+    busy lineage that is warm for its command (`warm_wait_seconds`, 120 s), then takes the nearest free one. It starts
+    empty only when every lineage stays busy. The log and `cache.no_copy` in the result name the lineage it could not
+    copy, its size and the room there was: {doc}`how <dev_builds>`.
+- **Fixed: a lineage emptied by `piceli dev cache clear` still counted as warm** for the commands it had finished, so
+  runs preferred it, and its cold build did not get the lower number of parallel jobs that protects the memory.
+
 ## Version 0.151.1
 
 - **Fixed: an image build and a release of the same source, started together on one build host, could fail** with

@@ -1515,6 +1515,7 @@ class Lineage:
         emptied: bool = False,
         elsewhere: str | None = None,
         beside: str | None = None,
+        no_copy: dict[str, Any] | None = None,
     ) -> None:
         self.path = path
         self.descriptor = descriptor
@@ -1533,6 +1534,9 @@ class Lineage:
         self.emptied = emptied
         self.elsewhere = elsewhere
         self.beside = beside
+        #: 0.151.2: the copy there was no room for (:func:`no_room`), which
+        #: the run would have started from otherwise.
+        self.no_copy = no_copy
 
     def give_back(self) -> None:
         """0.131.0: the run was refused before it touched the lineage: as it
@@ -1697,13 +1701,44 @@ def _seeded(lineage: Path) -> str:
 
 
 def _warmth(lineage: Lineage) -> str:
-    """0.61.0: ``warm`` only when the lineage finished this very command."""
-    if not lineage.warm:
-        return "cold"
-    if lineage.command_warm is False:
-        return "cold for this command, built before by others"
-    waited = f", waited {lineage.waited:.0f} s for it" if lineage.waited >= 1 else ""
-    return "warm" + waited
+    """0.61.0: ``warm`` only when the lineage finished this very command.
+
+    0.151.2: and the copy there was no room for."""
+    warm = lineage.warm and lineage.command_warm is not False
+    text = (
+        "warm"
+        if warm
+        else "cold for this command, built before by others"
+        if lineage.warm
+        else "cold"
+    )
+    if lineage.waited >= 1:
+        text += f", waited {lineage.waited:.0f} s for {'it' if warm else 'a warm one'}"
+    if lineage.no_copy:
+        gib = 2**30
+        text += (
+            f"; no room to copy {lineage.no_copy['lineage']}: "
+            f"{lineage.no_copy['bytes'] / gib:.1f} GiB, the "
+            + (
+                "cache's disk can spare"
+                if lineage.no_copy["limited_by"] == "disk"
+                else "cache's budget leaves"
+            )
+            + f" {lineage.no_copy['room_bytes'] / gib:.1f} GiB"
+        )
+    return text
+
+
+def no_room(source: Path, size: int, room: int, limited_by: str) -> dict[str, Any]:
+    """0.151.2: why ``source`` was not copied (the result's ``cache.no_copy``):
+    its ``bytes``, and the ``room_bytes`` the ``budget`` or the ``disk``
+    (``limited_by``) left for a copy."""
+    return {
+        "lineage": f"{source.parent.name}/{source.name}",
+        "bytes": size,
+        "room_bytes": max(0, room),
+        "limited_by": limited_by,
+    }
 
 
 def take_lineage(
@@ -1711,12 +1746,20 @@ def take_lineage(
     spec: dict[str, Any],
     clock: Callable[[], float],
     near: DeltaSource | None = None,
+    room: int | None = None,
+    no_copy: dict[str, Any] | None = None,
 ) -> Lineage:
     """The free lineage this run builds in (waits while all are busy).
 
     0.53.0: ``near`` (the run's first source) ranks free lineages by how
     close their head is to the run's (:func:`nearest`); a new lineage names
-    the nearest sibling to seed from."""
+    the nearest sibling to seed from.
+
+    0.151.2: ``room`` is what that copy may take (``None``: any size), and
+    ``no_copy`` says that there is none (:func:`no_room`). A new lineage
+    without its copy builds everything, so the run then waits for the busy
+    lineage warm for its command, as at ``max_lineages``, and takes the
+    nearest free one; only when every one stays busy does it start empty."""
     key = str(spec["lineage_key"])
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", key):
         raise RunError("dev-run-invalid", "the lineage key is not a safe name")
@@ -1728,6 +1771,8 @@ def take_lineage(
     started = clock()
     deadline = started + float(spec.get("timeout_seconds") or 3600)
     patience = float(spec.get("warm_wait_seconds", WARM_WAIT_SECONDS) or 0)
+    refused = no_copy is not None
+    measured: dict[Path, int] = {}
     while True:
         select = os.open(root / ".select.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -1775,12 +1820,28 @@ def take_lineage(
                 and not any(_finished(item[1], command) for item in free)
                 and any(_finished(_read_meta(root / str(i)), command) for i in busy)
             )
+            wait = warm_elsewhere and clock() - started < patience
             grow = len(existing) < most and (not free or warm_elsewhere)
-            if (
-                free
-                and not grow
-                and not (warm_elsewhere and clock() - started < patience)
-            ):
+            if grow:
+                # 0.53.0: the nearest sibling with a build to copy.
+                siblings = [
+                    (_read_meta(root / str(i)), root / str(i))
+                    for i in existing
+                    if (root / str(i) / "target").is_dir()
+                    and not _read_meta(root / str(i)).get("damaged")
+                ]
+                found = nearest(siblings, hint, near, command)
+                if found and not refused:
+                    size = int(found[0].get("bytes") or 0) or measured.get(found[1], 0)
+                    if not size:
+                        size = measured[found[1]] = du(found[1])
+                    if room is None or size <= room:
+                        seed, no_copy = found[1], None
+                    else:
+                        no_copy = no_room(found[1], size, room, "budget")
+                if found and seed is None:  # 0.151.2: no room for the copy
+                    grow = not free and not wait
+            if free and not grow and not wait:
                 best = nearest(
                     [(item[1], item[2]) for item in free], hint, near, command
                 )
@@ -1793,15 +1854,6 @@ def take_lineage(
                 descriptor = _try_lock(path)
                 if descriptor is not None:
                     chosen = (index, {}, path, descriptor)
-                    # 0.53.0: the nearest sibling with a build to copy.
-                    siblings = [
-                        (_read_meta(root / str(i)), root / str(i))
-                        for i in existing
-                        if (root / str(i) / "target").is_dir()
-                        and not _read_meta(root / str(i)).get("damaged")
-                    ]
-                    found = nearest(siblings, hint, near, command)
-                    seed = found[1] if found else None
             for item in free:
                 if item is not chosen:
                     os.close(item[3])
@@ -1818,7 +1870,8 @@ def take_lineage(
                 return Lineage(
                     path,
                     descriptor,
-                    bool(meta.get("runs")),
+                    # 0.151.2: a copy whose first run was killed holds a build.
+                    bool(meta.get("runs", _commands(meta))),
                     seed,
                     command_warm=_finished(meta, command) if command else None,
                     waited=round(clock() - started, 3),
@@ -1833,6 +1886,7 @@ def take_lineage(
                         None,
                     ),
                     beside=f"{key}/{busy[0]}" if busy else None,
+                    no_copy=no_copy,
                 )
         finally:
             os.close(select)
@@ -2106,6 +2160,11 @@ class Admission:
         free, total = filesystem(self.cache)
         return free - int(total * self.ratio)
 
+    def spare(self) -> int:
+        """0.151.2: what the disk has left over its floor and what running
+        runs are still expected to write."""
+        return self._free() - self.running[0]
+
     def _fits(self, kind: str, grow: int, end: int) -> bool:
         """Whether there is room now, idle lineages evicted if that helps."""
         if grow <= self.slack:
@@ -2346,7 +2405,11 @@ def seed_lineage(lineage: Path, source: Path, cap: int) -> dict[str, Any] | None
 
     The new lineage's meta records ``seeded_from`` and the source's
     ``fetched``, and no ``materialized``: its first sync is full (unchanged
-    files keep their mtime)."""
+    files keep their mtime).
+
+    0.151.2: also the ``commands`` the source had finished when the copy
+    began, so the copy is warm for them too. One the source no longer lists
+    at the end (its target was removed meanwhile) does not count."""
     known = _read_meta(source)
     size = int(known.get("bytes") or 0) or du(source)
     if size > cap or not (source / "target").is_dir():  # gone since it was chosen
@@ -2373,6 +2436,10 @@ def seed_lineage(lineage: Path, source: Path, cap: int) -> dict[str, Any] | None
     meta.update(seeded_from=name, seeded_at=time.time(), bytes=held)
     if known.get("fetched"):
         meta["fetched"] = known["fetched"]
+    still = _commands(_read_meta(source))
+    done = {key: known["commands"][key] for key in _commands(known) if key in still}
+    if done:
+        meta["commands"] = done
     _write_meta(lineage, meta)
     return {
         "from": name,
@@ -3147,6 +3214,7 @@ def clear_cache(
             size = du(target)
             shutil.rmtree(target, ignore_errors=True)
             meta = {**_read_meta(path), "runs": 0, "bytes": du(path)}
+            meta.pop("commands", None)  # 0.151.2: nothing of them is left
             (path / "meta.json").write_text(json.dumps(meta))
             cleared.append({"lineage": name, "bytes": size})
         finally:
@@ -3904,8 +3972,16 @@ def main(
         # EIO: a damaged folder on the node's disk) is set aside and the run
         # continues once on a new lineage.
         set_aside: dict[str, Any] | None = None
+        no_copy: dict[str, Any] | None = None
         while True:
-            lineage = take_lineage(cache, spec, clock, near)
+            lineage = take_lineage(
+                cache,
+                spec,
+                clock,
+                near,
+                room=max(0, limit - int(budget["used_bytes"])),
+                no_copy=no_copy,
+            )
             cold = cold_cause(cache, lineage, spec, base)  # 0.143.0
             # 0.38.1: the lineage's cap is the budget less what the rest of the
             # cache held (other lineages, toolchains, cargo's home, mirrors).
@@ -3943,16 +4019,34 @@ def main(
                 }
                 cap = max(0, limit - (int(budget["used_bytes"]) - taken_bytes))
             seeded = None
+            copied = lineage.seed_from is None  # nothing to copy
             if admission.seed_from is not None:
                 # 0.53.0: a new lineage starts from a copy of its nearest sibling.
                 try:
                     seeded = seed_lineage(lineage.path, admission.seed_from, cap)
+                    copied = seeded is not None
                 except OSError as error:
+                    copied = True  # it says why, and starts cold
                     emit(
                         f"[piceli-dev] seeding the lineage failed, it starts cold: {error}"
                     )
                 if seeded is not None:
                     taken_bytes = int(seeded["bytes"])
+            if not copied:
+                # 0.151.2: no room for the copy after all (the disk's floor, or
+                # its source grew): an empty lineage is not the next best.
+                source = lineage.seed_from
+                assert source is not None
+                if (source / "target").is_dir():
+                    size = int(_read_meta(source).get("bytes") or 0) or du(source)
+                    no_copy = (
+                        no_room(source, size, cap, "budget")
+                        if size > cap
+                        else no_room(source, size, admission.spare(), "disk")
+                    )
+                lineage.give_back()
+                lineage = None
+                continue
             result["cache"] = {
                 "lineage": f"{lineage.path.parent.name}/{lineage.path.name}",
                 "lineage_dir": str(lineage.path),
@@ -3972,6 +4066,7 @@ def main(
                     {"warm_wait_seconds": lineage.waited} if lineage.waited >= 1 else {}
                 ),
                 **({"seed": seeded} if seeded else {}),
+                **({"no_copy": lineage.no_copy} if lineage.no_copy else {}),
                 **({"cold": cold} if cold else {}),
                 **({"admission": admission.report} if admission.report else {}),
                 "evicted": budget["evicted"],
